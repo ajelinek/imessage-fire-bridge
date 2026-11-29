@@ -1,0 +1,242 @@
+Project imessage_fire_bridge {
+  database_type: 'Firestore Enterprise (Native mode)'
+  Note: '''
+  # D03 — Common Data Model
+
+  Last updated: 2026-11-29. Inputs: D01, D02, domain-knowledge.md.
+
+  Five collections. Firestore Enterprise is a document store, so related data is embedded rather than
+  normalized:
+  - Contacts names live on chat participants.
+  - Reactions and attachments live on their message.
+  - Send attempts live on their outbox request.
+  - Settings and the trusted list are two documents in one system collection. There is no daemon heartbeat.
+
+  Conventions:
+  - Table = top-level collection. [pk] = document ID.
+  - json = an embedded map or array of maps. Its shape is given in the column note.
+  - ref = a logical reference the app checks. Firestore has no foreign keys.
+  - Names are camelCase, to match the TypeScript types in packages/shared.
+  - Every document carries schemaVersion, from packages/shared.
+
+  Access:
+  - Every write goes through the function's tRPC API (Admin SDK, owner check in code). There is no owner column.
+  - Clients may only read the outbox, as the owner UID, for the daemon's listener (Security Rules).
+
+  SENSITIVE fields (bodies, names, addresses) are stored in plaintext by design (D01) and are never logged.
+  '''
+}
+
+// ============================================================================
+// Messages (written only by the daemon, mirrored from chat.db)
+// ============================================================================
+
+Note messages_overview {
+  '''
+  Keyed by message.guid, which is unique in chat.db and the same on every device. New rows are inserted in
+  ROWID order. A message is rewritten in full when its date_edited, date_retracted, date_delivered or date_read
+  changes, or when a tapback targets it. A chat is rewritten when one of its messages is written.
+  Live sync never deletes. A rebuild (on demand or scheduled) wipes messages and chats, reloads them from
+  chat.db, and increments settings.syncEpoch.
+  '''
+}
+
+Enum service {
+  iMessage
+  SMS
+  MMS
+  RCS
+}
+
+Table chats {
+  chatGuid string [pk, note: 'chat.guid, for example "iMessage;-;+15551234567" for a DM or "iMessage;+;chat<hash>" for a group. Also the AppleScript send target']
+  service service [not null]
+  isGroup bool [not null]
+  displayName string [note: 'Group name, or the other participant\'s name for a DM. Full-text search index. SENSITIVE']
+  participants json [not null, note: '[{ handle: E.164 or lowercase email, name: Contacts name or null }]. SENSITIVE']
+  participantHandles "text[]" [not null, note: 'Copy of participants[].handle, for array-contains queries']
+  lastMessageAt timestamp
+  syncedAt timestamp [not null]
+
+  Indexes {
+    lastMessageAt
+    participantHandles [note: 'array-contains: the chats a person is in']
+    displayName [note: 'Enterprise full-text search index, for "find the chat with Jane" or "the soccer group"']
+  }
+  Note: 'One conversation. Doubles as the contacts directory for reading: names are resolved from participants.'
+}
+
+Table messages {
+  messageGuid string [pk, note: 'message.guid']
+  chatGuid string [not null, ref: > chats.chatGuid]
+  rowid int [not null, note: 'message.ROWID. Monotonic on one Mac, and the "new messages" cursor for messages_since. Committed in strict order. Cursors are only valid within one settings.syncEpoch']
+  isFromMe bool [not null]
+  senderHandle string [note: 'Null when isFromMe']
+  senderName string [note: 'Copied from Contacts so readers need no join. Rewritten by the sync if the name changes. SENSITIVE']
+  service service [not null]
+  text string [note: 'Decoded body (text or attributedBody), plus any attachment captions appended. Full-text search index. SENSITIVE']
+  isOtp bool [not null, default: false, note: 'Likely one-time code (short-code sender or code pattern). Omitted from MCP results by default']
+  sentAt timestamp [not null]
+  deliveredAt timestamp
+  readAt timestamp
+  editedAt timestamp
+  retractedAt timestamp [note: 'Unsent. text is cleared']
+  error int [note: 'message.error. Non-zero means a failed outbound send. Used to confirm outbox delivery']
+  replyToGuid string [ref: > messages.messageGuid, note: 'Inline reply target']
+  reactions json [note: '[{ from: handle or "me", type: love|like|dislike|laugh|emphasize|question|emoji, emoji?, at }]. Folded in from the tapback rows in chat.db; a removal deletes the entry']
+  attachments json [note: '[{ guid, name, mimeType, caption? }]. Metadata only; files are never uploaded to Firebase. caption comes from the optional configured command; the message waits up to 2 minutes for it before insert']
+  updatedAt timestamp [not null, note: 'Changes when the message is edited, unsent, delivered, read, or reacted to']
+
+  Indexes {
+    (chatGuid, sentAt) [note: 'Read a thread']
+    rowid [note: 'New messages since a cursor']
+    updatedAt [note: 'Changes since a cursor']
+    text [note: 'Enterprise full-text search index (Preview). Not a regular index']
+  }
+  Note: 'One real message. Tapback rows from chat.db are not stored as their own documents; they become entries in the target message\'s reactions.'
+}
+
+// ============================================================================
+// Sending
+// ============================================================================
+
+Note sending_overview {
+  '''
+  Created through tRPC, by an MCP tool or the menu-bar app. Only the daemon claims, sends, and finishes a request,
+  and it writes those changes through tRPC too. The daemon keeps a read-only onSnapshot listener on status in
+  (scheduled, queued, retry_wait, claimed, sending) and fires due items with local timers. Retry and SMS-fallback values
+  are copied from settings when the request is created (D01: 15 attempts, 5 as iMessage, then SMS; backoff 30s doubling
+  to a 1h cap). Sends never expire: late scheduled sends go out when the Mac returns.
+
+  Confirming a send: the daemon looks in chat.db for an is_from_me row with the same to, inside the attempt's time window,
+  with the same textHash. Failure means an AppleScript error, no matching row after a grace window, or message.error != 0.
+  A matched row with error = 0 is never sent again.
+
+  Recovery: on restart, a claimed or sending item whose claimedAt lease has expired is checked against chat.db first.
+  Found means sent. A claimed item with no match goes back to queued. A sending item with no match is retried only
+  after the grace window.
+  '''
+}
+
+Enum outbox_status {
+  scheduled [note: 'sendAt is in the future']
+  queued [note: 'Ready to send now']
+  claimed [note: 'Daemon took it in a transaction; claimedAt starts the lease']
+  sending [note: 'Written just before the AppleScript call']
+  retry_wait [note: 'Last attempt failed; nextAttemptAt is set']
+  sent [note: 'A matching is_from_me row with error = 0 is in chat.db']
+  delivered
+  failed [note: 'Attempts exhausted, or the target is invalid']
+  cancelled
+}
+
+Table outbox {
+  requestId string [pk, note: 'Client-supplied UUID. A create with an existing ID fails, so client retries never send twice']
+  to string [not null, note: 'Any handle (phone number or email address) or the chatGuid of an existing chat, including groups. No recipient or volume restriction']
+  text string [not null, note: 'Text only in v1. SENSITIVE']
+  textHash string [not null, note: 'Hash of text, used to match the sent row in chat.db']
+  status outbox_status [not null]
+  claimedAt timestamp [note: 'Lease start for claimed and sending; used for crash recovery']
+  sendAt timestamp [note: 'Null means now']
+  timezone string [note: 'IANA zone the requester meant, for display']
+  maxAttempts int [not null]
+  imessageAttemptsBeforeSms int [not null]
+  attempts json [not null, note: '[{ n, service, method: chat|participant|ui, at, result: sent|error|no_match|rejected, error? }]. At most maxAttempts entries; no body text']
+  nextAttemptAt timestamp
+  sentMessageGuid string [ref: > messages.messageGuid]
+  reason string [note: 'Why it failed or was rejected. Non-sensitive']
+  createdBy string [not null, note: 'oauthClients.clientId. The menu-bar app is a registered client too']
+  createdAt timestamp [not null]
+  updatedAt timestamp [not null]
+
+  Indexes {
+    (status, sendAt) [note: 'Daemon listener and the scheduled view']
+    createdAt [note: 'Send history; this collection is the send audit trail']
+  }
+  Note: '''
+  One text to send. Legal transitions:
+  - scheduled -> queued or cancelled
+  - queued -> claimed or cancelled
+  - claimed -> sending, or queued (lease expired before sending)
+  - sending -> sent, retry_wait, or failed
+  - retry_wait -> claimed or cancelled
+  - sent -> delivered or failed
+  Edits are allowed only while scheduled or queued. SMS fallback applies only when to is a phone handle.
+  '''
+}
+
+// ============================================================================
+// System and auth
+// ============================================================================
+
+Table system {
+  id string [pk, note: '"settings" or "trustedUsers"']
+  data json [not null, note: '''
+  settings: { sendsPaused, maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30,
+              backoffMaxSeconds: 3600, captioningEnabled, defaultPhoneRegion: "US",
+              ownerTimezone (IANA, written by the Mac app), syncEpoch, keepAwakeWhileSending: false,
+              rebuildSchedule (null = on demand only) }
+  trustedUsers: { entries: [{ id, fullName, email?, phone?, addedAt }] }. At least one of email or phone. phone is E.164,
+                  email is lowercase. SENSITIVE
+  ''']
+  updatedAt timestamp [not null]
+
+  Note: '''
+  Two small singleton documents. Each is read in a single get.
+  - settings: written by the owner only. Schedule tools read local times in ownerTimezone unless the caller passes a
+    zone; sendAt is always stored in UTC. syncEpoch increments on every rebuild, so agents know to reset their cursor.
+  - trustedUsers: an AI guard, NOT a send allowlist. It lists the people (full name, email, phone) the AI may
+    auto-respond to and do work for. A message sender is trusted when its handle matches an entry's email or phone. The function marks each message it returns with senderTrusted, computed when it reads the message,
+    so changing the list never rewrites messages. Skills use that flag to decide whether to act without asking.
+    Phone numbers match on the last 10 digits. Only the owner writes it, from the menu-bar app, inside a transaction.
+    MCP can only read it, so an injected text cannot make an agent trust its sender. The list stays small, far below the 1 MiB document limit.
+  The captioning command is never stored here. It stays in local daemon config, so a Firestore write cannot run code on the Mac.
+  '''
+}
+
+Table oauthClients {
+  clientId string [pk, note: 'Generated during Dynamic Client Registration. For CIMD, a hash of the metadata URL']
+  name string [note: 'client_name the app sent, for example "Claude"']
+  metadataUrl string [note: 'CIMD only']
+  redirectUris "text[]" [not null]
+  tokenVersion int [not null, default: 1, note: 'Included in every token. Incrementing it revokes this client\'s tokens']
+  createdAt timestamp [not null]
+  lastUsedAt timestamp [note: 'Updated at most hourly on token refresh, to show which apps are active']
+  revokedAt timestamp
+
+  Note: '''
+  One app registered to connect, for example Claude, ChatGPT, or the menu-bar app itself. Kept for troubleshooting (which apps
+  have connected, when each was last used) and for revoking one app at a time. When the owner signs in, the
+  function checks the app's redirect URI against this record. Function only: Security Rules deny all client access.
+  Codes and tokens are short-lived signed JWTs that carry tokenVersion, so they are not stored. The signing key
+  lives in Secret Manager.
+  '''
+}
+
+Note business_rules {
+  '''
+  1. Send check. Checked by the function when a request is created, and by the daemon before every attempt.
+     settings.sendsPaused must be false (if it is true, requests wait), and the target must be a valid handle or a known chatGuid.
+     There is no recipient or volume restriction (owner decision). An invalid target sets status = failed with a reason.
+  2. Security Rules for the owner client (the daemon, signed in with a custom token):
+     - Read only: outbox, for the listener.
+     - No access: everything else. All writes go through the function's tRPC API.
+  3. Idempotency. Messages and chats are keyed by Apple GUIDs. outbox is keyed by the requestId the client supplies.
+  4. Cursor. messages.rowid is valid for one Mac and one syncEpoch. The daemon runs on one Mac only. If the ROWID goes
+     backwards (restore or a new Mac), the owner runs a rebuild.
+  5. Normalization. Phone numbers are converted to E.164 using defaultPhoneRegion, by one function in packages/shared that every
+     component uses.
+  6. No live deletes. Messages deleted on the Mac stay in the cloud until the next rebuild, which wipes messages and
+     chats and reloads them from chat.db. The rebuild never touches outbox, system, or oauthClients.
+  7. Audit. outbox (with embedded attempts and reason) is the send history. There is no separate audit
+     log in v1.
+  8. One-time codes. Messages with isOtp = true are omitted from MCP results by default.
+  '''
+}
+
+Note open_questions {
+  '''
+  - Single-use authorization codes: a stateless code with a 60s expiry and PKCE cannot be redeemed exactly once.
+    If strict single use is required, add a small usedCodes collection.
+  '''
+}

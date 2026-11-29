@@ -1,0 +1,196 @@
+# D02 — System Architecture
+
+**Last updated**: 2026-11-29
+**Inputs**: [D01 Project Overview](D01-project-overview.md), [Domain Knowledge](../context/domain-knowledge.md)
+**Scope**: System shape, the three moving parts, and auth boundaries only. All TypeScript (owner decision, 2026-11-28; replaces the earlier Python decision). Each component gets its own detailed design later. Everything here is *proposed* unless marked **Confirmed**.
+
+## 1. Architectural Style & Patterns
+
+- **System shape**: Three cooperating parts around a shared Firestore database:
+  - **Mac daemon**: the only part that touches Apple software.
+  - **Bridge function**: a single Cloud Function serving a remote MCP server.
+  - **Firestore Enterprise**: the data store.
+
+  The function exposes one **tRPC** API. MCP tools and the menu-bar app call the same procedures, and every write goes through it. Firestore is both the message store and the command queue: sends wait in an **outbox** that the daemon listens to directly. Because of this, reads keep working while the Mac is offline, and sends queue until it returns (D01 decision). There is no heartbeat; the outbox status is the only send signal agents rely on.
+- **Key drivers** (D01):
+  - Single owner, bring-your-own Firebase, open-source setup.
+  - Any MCP client can connect.
+  - Search must work while the Mac sleeps.
+  - A thin send API: any recipient, any volume. `trustedUsers` is an AI guard that skills read, not a send gate.
+  - Low cost at personal scale.
+- **Expected demand**:
+  - One user.
+  - Tens to low hundreds of messages ingested per day.
+  - History of roughly 10⁴–10⁶ messages, which drives backfill time and index size.
+  - A handful of MCP calls per session.
+  - Sends are rare.
+- **Deployment**:
+  - The owner's Firebase project (Blaze plan) hosts the function and the Firestore Enterprise database.
+  - Exactly one of the owner's Macs runs the daemon as a **menu-bar app**, built from source and signed locally, registered to start at login and restart if it stops. **Confirmed** (see §2).
+  - The owner's iPhone relays SMS, MMS and RCS.
+  - The function scales to zero; a cold start on the first MCP call is acceptable.
+- **Communication & integrations**:
+
+  ```
+  MCP client (Claude / any) ──MCP + OAuth──▶ Bridge function (tRPC) ──Admin SDK──▶ Firestore Enterprise
+  Menu-bar daemon ─────────tRPC + OAuth──────────┘                                     │
+     ▲                                                                                  │
+     └──────────── onSnapshot (outbox, read-only, Firebase custom token) ◀─────────────┘
+     │ reads chat.db (FDA) · sends via AppleScript → Messages.app ──▶ iMessage / iPhone relay (SMS)
+     └ optional: configured caption command (Claude, Codex, or local model)
+  ```
+
+  - **MCP clients → function**: MCP over Streamable HTTP. Clients connect from their own cloud, not from the device, so the endpoint must be public HTTPS.
+  - **Function → Firestore**:
+    - Searches go through a Pipeline `search()` stage.
+    - All other reads and every write use Core operations.
+  - **Daemon → function**: All mutations, and all reads that aren't event-driven, go through tRPC.
+    - Batch procedures insert new messages and chats, and update changed ones, keyed by GUID.
+    - It writes send status and attempt records, settings, and the trusted list.
+  - **Daemon → Firestore**: Used only where an event is needed. The daemon holds a read-only `onSnapshot` listener on open outbox items (`scheduled`, `queued`, `retry_wait`, `claimed`, `sending`), so a send request arrives immediately with no polling. A query can't compare against "now", so the listener receives all scheduled items and the daemon fires each one with a local timer when it comes due.
+  - **Realtime "new message" feeds**: Any TypeScript client signed in as the owner, such as the menu-bar app or a future web view, can `onSnapshot` a query like "messages after cursor X" to get new texts as events. MCP clients cannot hold a listener over MCP, so they use a `messages_since(cursor)` tool instead.
+  - **Daemon → Apple**:
+    - It reads `chat.db` read-only. SQLite emits no cross-process change events, so changes are detected by watching `chat.db-wal` with FSEvents. Each event triggers a query for rows with `ROWID` greater than the last one seen, plus rows whose `date_edited`, `date_retracted`, `date_delivered` or `date_read` is later than the last scan. Tapback rows update their target message.
+    - It sends with AppleScript through Messages.app: to the chat first, then to the handle as a participant. For a new recipient that still fails, it opens an `imessage:`/`sms:` URL and presses Return through System Events. This needs Accessibility permission and an unlocked screen.
+    - It confirms a send by finding the `is_from_me` row for the same `to`, inside the attempt's time window, with the same text hash.
+- **Risks & safeguards**:
+  - **Prompt injection → unwanted send** (inbound texts are untrusted, and the system can send). By owner decision, the API does not restrict recipients or volume. Safeguards:
+    - Every message returned to an agent carries `senderTrusted`. Skills auto-respond or act only for trusted senders, and confirm everything else.
+    - Only the owner can change `trustedUsers`, from the menu-bar app. MCP exposes it read-only, so a malicious text cannot make an agent trust its sender.
+    - Tool descriptions mark message content as untrusted input.
+    - Residual risk, accepted by the owner: a compromised or careless agent can send to anyone.
+    - Every request and attempt is recorded on its outbox document, which serves as the send audit trail.
+    - A global pause flag stops all sends.
+    - Messages flagged as one-time codes are hidden from MCP, so an injected agent cannot read and forward a login code.
+  - **Credential theft**:
+    - No service-account key is ever stored on disk.
+    - The daemon's credential (the function's OAuth refresh token) lives in the macOS Keychain.
+    - The OAuth layer rejects any identity other than the owner's.
+  - **Duplicate or lost sends**:
+    - Each request carries a client-supplied request ID.
+    - The daemon claims an outbox item with a transaction, and marks it `sending` just before calling AppleScript.
+    - A send is confirmed against `chat.db`. A row that sent with no error is never sent again.
+    - Only hard errors count as failures: an AppleScript error, no matching row after the grace window, or a non-zero `message.error`. Retries use backoff and fall back to SMS (D01).
+    - On restart, a `claimed` or `sending` item whose lease has expired is checked against `chat.db` first. A `sending` item with no match is retried only after a grace window, because Messages may write the row late.
+  - **Two Macs**: Not supported. The setup guide states that the daemon runs on one Mac only; a second daemon would send twice.
+  - **Apple regressions in AppleScript or `chat.db`**: Keep Apple access behind narrow adapters inside the daemon, and run a "doctor" health check.
+  - **Firestore Enterprise search is still Preview**: Isolate search behind one function module, and do not use the emulator for search tests (it is not supported there).
+  - **Privacy**: Message bodies are stored as plaintext by design (D01). Firestore Security Rules allow **read-only** access **only for the owner's Firebase UID**, and only to the collections a listener needs (the outbox). All client writes are denied; writes go through the function, which bypasses rules through the Admin SDK and enforces the same owner check in code.
+
+## 2. Major System Components
+
+- **Mac daemon / menu-bar app** (TypeScript, on the owner's Mac): An Electron `.app` bundle, built from source and signed locally, that is both the macOS interface and the background worker. A rebuild changes the signature, so the owner re-grants permissions afterwards. Because the `.app` is the responsible process, it holds the Full Disk Access grant itself, so no separate launcher is needed. It is registered as a login item or LaunchAgent with KeepAlive (`SMAppService`, macOS 13+). It starts at **login**, not boot, because Messages needs a logged-in session. Unattended reboots need auto-login, which FileVault prevents. The menu shows status, pending and scheduled sends, sign-in, the pause switch, the trusted list, the rebuild (on demand or scheduled), the keep-awake toggle, and doctor. Problems such as a failed send, a lost permission or a sync error show as a menu-bar badge. It owns everything local:
+  - Change detection on `chat.db` and decoding: `attributedBody`, tapbacks, edits and unsends, threads, and one-time-code flags. System rows (group renames, member joins) are skipped.
+  - Contact names on messages.
+  - Insert and update sync, plus the rebuild (wipe and reload).
+  - The outbox listener and local scheduler for `sendAt`.
+  - AppleScript send with retries, backoff, SMS fallback, and the new-recipient fallback.
+  - Send confirmation and crash recovery.
+  - Optional attachment captioning through a configured command. A message with attachments waits for its caption (up to 2 minutes) before it is inserted.
+  - Setup and doctor commands.
+  - Optional keep-awake while sends are pending (a settings toggle, off by default).
+
+  It exposes no network port, apart from the short-lived loopback redirect during sign-in.
+- **Bridge function** (TypeScript Cloud Function, in the owner's Firebase project): Owns the API and the remote MCP surface:
+  - One tRPC router. MCP tools are a thin adapter over its procedures, and the menu-bar app calls the same procedures.
+  - The tool set: search, read thread, list chats, send, schedule, cancel and edit, send status, messages since a cursor.
+  - OAuth 2.1 authorization and the single-owner lock for every client, the daemon included, plus a `/firebase-token` endpoint that gives the daemon a custom token for its listener.
+  - Annotating messages with `senderTrusted` from `trustedUsers`, and omitting one-time-code messages from MCP.
+  - Every write: messages, chats, outbox, settings, and the trusted list.
+  - An `apiVersion` check on every call, which rejects an incompatible daemon with a clear "update the app or redeploy the function" error.
+
+  It holds no Apple logic and no long-lived state; all state lives in Firestore.
+- **Firestore Enterprise database** (Native mode): Five collections, defined in [D03](D03-common-data-model.dbml):
+  - `chats`
+  - `messages`
+  - `outbox`
+  - `system` (settings, trusted users)
+  - `oauthClients`
+- **External dependencies**:
+  - Apple Messages.app and `chat.db`.
+  - iPhone Text Message Forwarding.
+  - Google OAuth / Firebase Auth as the identity provider.
+  - MCP clients.
+
+## 3. Technology Stack
+
+- **Language: TypeScript (strict) on Node.js 22 LTS, all components** — **Confirmed** (owner, 2026-11-28)
+  - **Rationale / source**:
+    - The Firebase JS client SDK gives the daemon realtime `onSnapshot` as the owner, under Security Rules. Python has no supported equivalent.
+    - `firebase-functions` Node `onRequest` is Express-based, which the MCP TypeScript SDK supports directly, so no ASGI/WSGI adapter is needed.
+    - The MCP TypeScript SDK is the reference implementation.
+    - Trade-off: the Python `iphone` plugin is no longer reused directly. Its decoding logic and `references/attributed-body.md` become the porting spec.
+- **Monorepo and tooling**: `pnpm` workspaces with `packages/daemon`, `packages/function` and `packages/shared` (types, Firestore schemas, validation, `apiVersion`). ESLint plus Prettier (or Biome), and `tsc --noEmit` in CI.
+  - **Rationale / source**: Shared types between the daemon and the function prevent schema drift.
+- **API: tRPC** — **Confirmed** (owner, 2026-11-29)
+  - **Rationale / source**: One typed router serves both MCP tools and the menu-bar app, so each operation is written once. The daemon sends the shared `apiVersion` on every call.
+- **MCP server: `@modelcontextprotocol/sdk`**, using `StreamableHTTPServerTransport` in stateless mode with JSON responses.
+  - **Rationale / source**: The reference SDK. Stateless mode suits scale-to-zero. The SDK ships server-side auth building blocks: an auth router with metadata, DCR and token endpoints, plus bearer-token middleware ([MCP TS SDK](https://github.com/modelcontextprotocol/typescript-sdk)). CIMD support in the pinned version still needs checking.
+- **Function hosting: Cloud Functions for Firebase (2nd gen, Node 22)**, a single `onRequest` HTTPS function — **Confirmed** (single function, D01).
+  - **Rationale / source**: An Express-compatible request and response, the Admin SDK through Application Default Credentials, and scale-to-zero.
+- **Database: Firestore Enterprise edition, Native mode** — **Confirmed**
+  - **Rationale / source**: D01 needs full-text search ([text search](https://docs.cloud.google.com/firestore/native/docs/text-search)). The function runs search through Admin SDK pipelines ([pipelines](https://firebase.google.com/docs/firestore/pipelines/get-started-with-pipelines)). The daemon uses Core operations only, for writes and realtime listeners.
+- **Daemon runtime: Electron menu-bar `.app`** — **Confirmed** (owner, 2026-11-29)
+  - A tray-only window, with the main process doing all daemon work. Users build it from source.
+  - Uses a tRPC client for all writes and reads, the `firebase` JS SDK (Auth plus Firestore) only for the outbox listener, and `better-sqlite3` (or `node:sqlite`) to read `chat.db` read-only. Sends run through `osascript` in a child process. The Keychain holds the function's OAuth refresh token, through Electron `safeStorage` or `keytar`.
+  - Starts at login through `app.setLoginItemSettings` / `SMAppService`, plus a KeepAlive LaunchAgent so it restarts after a crash.
+  - **Rationale / source**:
+    - TCC checks Full Disk Access against the responsible process, and the signed `.app` is that process.
+    - The hardening rules from the plugin's bridge still apply: no arbitrary code execution paths, and environment variables that could redirect execution get stripped.
+    - GUI AppleScript requires a logged-in session.
+- **Attachment captioning (optional)**: The daemon runs the owner's configured command template with the attachment path and stores only the returned text. Claude and Codex are built-in presets; any other command works, including a local model. The command lives in local config only, never in Firestore.
+- **Security and privacy**: OAuth 2.1 for clients, a single-owner allowlist, owner-UID-only Security Rules, no service-account keys on disk, Keychain secrets, and TLS in transit.
+  - **Rationale / source**: D01 constraints, MCP spec 2025-11-25, and GCP key guidance (domain knowledge §6).
+
+### Auth requirements
+
+| Path | Who authenticates | Mechanism (proposal) | Enforced by |
+|---|---|---|---|
+| MCP client → function | Owner, through the client | OAuth 2.1 with Protected Resource Metadata (RFC 9728) served by the MCP TypeScript SDK's auth router. The function also acts as the authorization-server facade: it issues its own tokens to clients registered through DCR or CIMD. Its `/authorize` step serves a small page that uses the **Firebase Auth JS SDK's Google sign-in**; the function checks the resulting ID token with Admin `verifyIdToken` | The function accepts only the owner's Firebase UID, set at setup. Registered apps live in `oauthClients` for troubleshooting and per-app revocation. Codes and tokens are signed JWTs and are not stored |
+| Function → Firestore | The function's runtime service account | Admin SDK with Application Default Credentials and no key file | IAM; Security Rules are bypassed by design |
+| Daemon → function | The owner, through the menu-bar app, **Confirmed** (same OAuth flow as AI clients) | The app is an OAuth 2.1 client of the function: a one-time browser sign-in with PKCE and a loopback redirect (RFC 8252). The function's refresh token is stored in the Keychain. tRPC calls carry the access token | The function's owner check; per-client revocation in `oauthClients` |
+| Daemon → Firestore | The owner | The app trades its access token at `/firebase-token` for a Firebase custom token, then calls `signInWithCustomToken`. Setup grants the function the Service Account Token Creator role | **Firestore Security Rules** (owner UID only, read-only, outbox only) |
+| Daemon → Apple | Local macOS user | Full Disk Access on the menu-bar `.app`, Automation permission for Messages.app, and Accessibility for the new-recipient fallback | macOS TCC |
+| Agent → send | — | No recipient or volume restriction. `senderTrusted` tells skills when they may auto-respond; skills own approval | Client skills; the global pause switch in the function and daemon |
+
+## 4. Testing Strategy
+
+**Approach**: Confidence matters most in three places: decoding `chat.db` correctly, never sending to the wrong person or sending twice, and the OAuth lock. Most logic sits behind adapters (Apple, Firestore, model CLI) and gets unit tests with fakes. The few behaviours that only exist in real services get small, targeted integration tests.
+
+- **Decoding and sync unit tests**:
+  - **Tool / method**: Vitest with fixture `chat.db` files covering long messages, edits and unsends, tapbacks, threads and group chats. Port the cases from the plugin's Python tests.
+  - **Scope**: Ingest fidelity and idempotent re-sync, a D01 success signal.
+- **Send state machine tests**:
+  - **Tool / method**: Vitest with a fake AppleScript sender and fake timers.
+  - **Scope**: claim → sending → confirm, crash recovery of stuck items, matching sent rows, retry with backoff, switching to SMS after N attempts, the new-recipient fallback, late scheduled sends, and the pause flag.
+- **MCP contract tests**:
+  - **Tool / method**: The MCP TypeScript SDK client over an in-memory transport, against the server with a fake store.
+  - **Scope**: Tool schemas and descriptions, error shapes, and `senderTrusted` annotation.
+- **Firestore integration tests**:
+  - **Tool / method**: The Firestore emulator (`@firebase/rules-unit-testing`) for Core operations, the `onSnapshot` outbox listener, transactions, and **Security Rules** (the owner is allowed, everyone else is denied). A disposable real Enterprise dev project for Pipeline `search()`, which the emulator does not support.
+  - **Scope**: Queries, indexes and realtime claim behaviour.
+- **Auth tests**:
+  - **Tool / method**: Integration tests against the deployed function, plus a manual run of the connector flow in at least one real MCP client.
+  - **Scope**: Protected Resource Metadata discovery, DCR and CIMD, and rejection of any Google account other than the owner's.
+- **End-to-end smoke test**:
+  - **Tool / method**: The daemon's `doctor` command plus a scripted send to a test number on a real Mac.
+  - **Scope**: FDA and Automation grants, ingest through search, and send through delivered status.
+
+## 5. Open Questions
+
+Items marked **(discuss)** need a conversation with the owner before the component designs start.
+
+- [x] **Menu-bar shell** (owner, 2026-11-29): Electron, built from source. No signed releases.
+- [ ] **`chat.db` change detection**: An FSEvents watcher on `chat.db-wal` with a periodic catch-up poll (recommended), or fixed-interval polling. Settle it in the daemon design.
+- [x] **Sleep behaviour** (owner, 2026-11-29): A settings toggle holds a power assertion (`powerSaveBlocker`) while sends are pending. Off by default.
+- [ ] **Spike before `104`**: Run these in a throwaway Enterprise project before the component designs:
+  - Client `onSnapshot` under owner-only read rules, and `signInWithCustomToken`.
+  - Admin SDK `search()` from Node.
+  - The `chat.db` change columns (`date_edited`, `date_retracted`, `date_delivered`, `date_read`).
+  - Whether chat GUIDs use the `any;-;` prefix on current macOS, which affects the AppleScript send target.
+  - The participant send and the URL-plus-Return fallback for new recipients.
+  - Real ingest, rebuild and search cost against the $5 target.
+- [ ] **Firebase sign-in on the function's domain**: The Firebase Auth sign-in page served by the function must be on an authorized domain (`run.app` / `cloudfunctions.net`, or a Hosting rewrite). Check this during the function design.
+- [ ] **Node `search()` support**: Confirm that the Admin SDK version exposes the Pipeline `search()` stage, then pin that version.
+- [ ] **OAuth facade details**: Check that the MCP TypeScript SDK's auth router can keep client and grant state in Firestore on a stateless function, and that it supports both CIMD and DCR.
+- [ ] **Decoder port**: Port `attributedBody` and typedstream decoding from the Python plugin, or adopt an existing Node library after review. Settle it with fixture parity tests in the daemon design.
