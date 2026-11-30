@@ -114,7 +114,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM004: Menu-Bar Status
   #---------------------------------------------------------------------------
 
-  @TS007 @happyPath @status_pending
+  @TS007 @happyPath @status_done
   Scenario Outline: The menu for the "<state>" state shows its status, detail and action, then Quit
     Given the app is in the "<state>" state
     When the owner opens the menu-bar menu
@@ -130,7 +130,7 @@ Feature: Mac App Sign-In and Live Link
       | Signed out  | Signed out   | Sign in to link this Mac to the bridge. | Sign In…                   | outline |
       | Signing in  | Signing in…  | Finish in your browser.                 | Open Sign-In Page Again…   | outline |
 
-  @TS008 @happyPath @status_pending
+  @TS008 @happyPath @status_done
   Scenario: The menu for the "Linked" state names the bridge and offers no action besides Quit
     Given the app is in the "Linked" state for the emulator build
     When the owner opens the menu-bar menu

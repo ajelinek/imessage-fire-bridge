@@ -48,7 +48,7 @@ const SECURITY = '/usr/bin/security';
 // Unlocks only the throwaway test keychain; it is not an app secret.
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
-const NO_INTENTS: MenuIntents = { quit: () => {}, reopenSignIn: () => {} };
+const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {} };
 // An open send request reaches the linked app within this long of being created (F003 overview).
 const REALTIME_BUDGET_MS = 2_000;
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
@@ -199,7 +199,11 @@ export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } 
 /** Clicks the enabled menu item with this label, as the owner would; resolves once the app has acted on it. */
 export async function chooseFromMenu(app: BridgeApp, label: string): Promise<void> {
   const actions: Promise<void>[] = [];
-  const { items } = currentMenu(app, { quit: () => actions.push(app.quit()), reopenSignIn: () => actions.push(app.reopenSignIn()) });
+  const { items } = currentMenu(app, {
+    quit: () => actions.push(app.quit()),
+    signIn: () => actions.push(app.start()),
+    reopenSignIn: () => actions.push(app.reopenSignIn()),
+  });
   const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
   if (!item?.click) throw new Error(`the menu has no enabled "${label}" item`);
   // Electron passes the item, window and event; the menu's handlers use none of them.

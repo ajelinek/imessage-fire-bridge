@@ -10,7 +10,8 @@ import { Keychain, type KeychainOptions } from './keychain.js';
 import { openLink, type Link, type OutboxChange } from './link.js';
 import type { Logger } from './logger.js';
 
-export type AppStatus = { state: 'signingIn' } | { state: 'linked'; host: string };
+// 'signedOut' is shown by the menu; the core publishes it once the revoke/expiry flow lands (a later slice).
+export type AppStatus = { state: 'signedOut' } | { state: 'signingIn' } | { state: 'linked'; host: string };
 export type AppOptions = {
   bridge: BridgeTarget;
   /** The Keychain to keep the credential in; production passes {} (the login keychain, the real `security`). */
