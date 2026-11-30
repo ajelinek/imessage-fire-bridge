@@ -1,14 +1,15 @@
 // The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the
 // browser only when the Keychain holds no credential), open the link, refresh the bridge session before each
-// access token expires, quit, and publish the status the menu shows. The status is a latest-value snapshot with listeners (the spike echo app's updateStatus/send); the
-// link's open send requests and their changes are passed through as they arrive.
+// access token expires, quit, and publish the status the menu shows. The status is a latest-value snapshot
+// with listeners (the spike echo app's updateStatus/send); the link's open send requests and their changes
+// are passed through as they arrive.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { refreshStoredSession, startSession } from './bridge-auth.js';
 import type { BridgeTarget } from './bridge.js';
 import { Keychain, type KeychainOptions } from './keychain.js';
 import { openLink, type Link, type OutboxChange } from './link.js';
-import type { Logger } from './logger.js';
+import { failureLine, type Logger } from './logger.js';
 
 // 'signedOut' is shown by the menu; the core publishes it once the revoke/expiry flow lands (a later slice).
 export type AppStatus = { state: 'signedOut' } | { state: 'signingIn' } | { state: 'linked'; host: string };
@@ -151,7 +152,7 @@ export class BridgeApp {
       const receivedAtMs = Date.now();
       if (this.link) this.scheduleRefresh(tokens, receivedAtMs);
     } catch (error) {
-      logger.error(`refreshing the bridge session failed: ${error instanceof Error ? error.message : String(error)}`);
+      logger.error(failureLine('refreshing the bridge session', error));
     } finally {
       this.refreshing = undefined;
     }

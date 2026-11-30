@@ -7,6 +7,11 @@ export const consoleLogger: Logger = {
   error: (line) => console.error(`${stamp()} ${line}`),
 };
 
+/** The line for a failed action: `<action> failed: <the thrown value's message>`. */
+export function failureLine(action: string, error: unknown): string {
+  return `${action} failed: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 function stamp(): string {
   return new Date().toISOString();
 }

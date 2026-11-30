@@ -15,9 +15,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { packager } from '@electron/packager';
 import { isCliEntry } from '../../function/scripts/cli-entry.mjs';
+import { REPO_ROOT } from '../../function/scripts/package.mjs';
 
 const PACKAGE_DIR = fileURLToPath(new URL('..', import.meta.url));
-const REPO_ROOT = join(PACKAGE_DIR, '..', '..');
 const DEFAULT_OUT_DIR = join(PACKAGE_DIR, 'out');
 const LAUNCH_AGENTS_DIR = join(homedir(), 'Library', 'LaunchAgents');
 // The app's bundle id, and its LaunchAgent's label.

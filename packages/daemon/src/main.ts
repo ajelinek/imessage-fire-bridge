@@ -1,12 +1,12 @@
 // Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu
-// follows the core's status. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement
-// at packaging (TSM005), and the spike's window-all-closed quit handler is gone.
+// follows the core's status. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement,
+// set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, Menu, nativeImage, shell, Tray, type NativeImage } from 'electron';
 import { BridgeApp, type AppStatus } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
-import { consoleLogger } from './logger.js';
+import { consoleLogger, failureLine } from './logger.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from './menu.js';
 
 let tray: Tray | undefined;
@@ -53,5 +53,5 @@ function iconImage(icon: MenuIcon): NativeImage {
 }
 
 function logFailure(action: string): (error: unknown) => void {
-  return (error) => consoleLogger.error(`${action} failed: ${error instanceof Error ? error.message : String(error)}`);
+  return (error) => consoleLogger.error(failureLine(action, error));
 }

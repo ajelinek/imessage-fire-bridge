@@ -1,5 +1,6 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
-// disabled detail line, the state's action item if it has one, then a separator and Quit. Pure, so each state is tested without Electron.
+// disabled detail line, the state's action item if it has one, then a separator and Quit. Pure, so each state
+// is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import type { AppStatus } from './app.js';
 
