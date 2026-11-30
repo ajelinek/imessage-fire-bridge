@@ -392,7 +392,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM007: Owner-Only Access to the Live Link
   #---------------------------------------------------------------------------
 
-  @TS018 @errorPath @status_pending
+  @TS018 @errorPath @status_done
   Scenario Outline: A caller that <misuse> at the bridge's Firebase sign-in exchange gets no sign-in token
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -410,7 +410,7 @@ Feature: Mac App Sign-In and Live Link
       | sends the app's refresh token as the access token                        |
       | sends an access token issued to a connector for the bridge's MCP address |
 
-  @TS019 @errorPath @status_pending
+  @TS019 @errorPath @status_done
   Scenario Outline: The bridge's rules deny <who> trying to <attempt>, and the outbox is unchanged
     Given the bridge is running on the emulator suite behind its public address
     And the bridge's outbox holds an open send request

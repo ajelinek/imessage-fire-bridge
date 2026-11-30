@@ -10,6 +10,7 @@ import {
   consentPageData,
   EMULATOR_OWNER_UID,
   expectInvalidGrant,
+  expectNotSignedIn,
   PUBLIC_BASE_URL,
   refresh,
   refreshTokens,
@@ -51,8 +52,6 @@ test("a connector's refresh token cannot be raised to the bridge base URL, so it
   // Then every access token it can hold, issued or refreshed, is refused at /firebase-token.
   const refreshed = await refreshTokens(clientId, tokens.refresh_token);
   for (const accessToken of [tokens.access_token, refreshed.access_token]) {
-    const response = await requestFirebaseToken(accessToken);
-    expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toContain('invalid_token');
+    expectNotSignedIn(await requestFirebaseToken(accessToken));
   }
 });

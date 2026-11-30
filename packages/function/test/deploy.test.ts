@@ -18,14 +18,12 @@ import {
   clientRecord,
   codeMarker,
   connectWith,
-  EMULATOR_OWNER_UID,
   exchangeCode,
   jwtPayload,
+  ownerClaimSession,
   ownerIdToken,
   PUBLIC_BASE_URL,
   registerClient,
-  requestFirebaseToken,
-  signInWithFirebaseToken,
   timestampMillis,
   writeFirestoreDocument,
 } from './support.js';
@@ -109,14 +107,8 @@ test(
     expectEmulatorsRunDeployConfiguration();
 
     // Then the public address trades the access token, at the matching API version, for an owner sign-in.
-    const response = await requestFirebaseToken(accessToken);
-    expect(response.status).toBe(200);
-    const { customToken } = (await response.json()) as { customToken: string };
-    const session = await signInWithFirebaseToken(customToken);
+    const session = await ownerClaimSession(accessToken);
     try {
-      expect(session.user.uid).toBe(EMULATOR_OWNER_UID);
-      expect((await session.user.getIdTokenResult()).claims['owner']).toBe(true);
-
       // And the security rules let that owner-claim session read open send requests in the outbox.
       const openRequest = await getDoc(doc(session.db, 'outbox', openRequestId));
       expect(openRequest.data()).toEqual({ status: 'queued' });

@@ -1,7 +1,8 @@
 // Emulator-suite helpers: an MCP client's OAuth flow (self-registered or by published identity) against
 // the Hosting emulator, owner sign-in on the Auth emulator, the Mac app's /firebase-token exchange and Firebase
-// session, the bridge's client records and Firestore document writes, and an expired refresh token signed with the
-// emulator bridge's key. Trimmed from spike/src/scripts/lib.ts (emulator paths only).
+// session, other Firebase clients of the bridge's database (signed out, the owner's Google sign-in, another account's),
+// the Auth emulator's accounts, the bridge's client records, outbox and Firestore document writes, and expired refresh
+// and access tokens signed with the emulator bridge's key. Trimmed from spike/src/scripts/lib.ts (emulator paths only).
 // The Google popup is replaced by posting an emulator Firebase ID token to /authorize-complete.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -10,7 +11,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { jwtVerify, SignJWT } from 'jose';
 import { expect } from 'vitest';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
-import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithCredential, signInWithCustomToken, type Auth, type User } from 'firebase/auth';
+import {
+  connectAuthEmulator,
+  getAuth,
+  GoogleAuthProvider,
+  signInWithCredential,
+  signInWithCustomToken,
+  type Auth,
+  type User,
+  type UserCredential,
+} from 'firebase/auth';
 import { connectFirestoreEmulator, getFirestore, type Firestore } from 'firebase/firestore';
 import { Client, StreamableHTTPClientTransport, type FetchLike } from '@modelcontextprotocol/client';
 import { DEPLOY_DIR } from '../scripts/package.mjs';
@@ -43,12 +53,14 @@ type ConsentPageData = {
   refused?: PageStatus & { statuses: number[] };
   disabled?: PageStatus & { error: string; terminal: boolean };
 };
+/** A client Firebase app on the emulators, with Firestore on the bridge's database; close() ends it. */
+export type BridgeClient = { db: Firestore; close(): Promise<void> };
 /** A client Firebase session signed in on the Auth emulator, with Firestore on the bridge's database; close() ends it. */
-export type FirebaseSession = { user: User; db: Firestore; close(): Promise<void> };
+export type FirebaseSession = BridgeClient & { user: User };
 export type McpEra = 'modern' | 'legacy';
 type FirestoreFields = Record<string, unknown>;
 /** A Firestore REST document: its full resource name, field values and last update time. */
-type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
+export type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
 type RecordedMessage = { headers: Headers; body: unknown };
 /** One HTTP request an MCP client made, and the response once it arrived. */
 export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
@@ -75,15 +87,13 @@ const BRIDGE_DATABASE = 'bridge';
 const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/${BRIDGE_DATABASE}/documents`;
 // The emulators' admin credential (bypasses security rules).
 const EMULATOR_OWNER_HEADERS = { authorization: 'Bearer owner' };
-// The suite stores well under this many client records; listing them is one page.
+// The suite stores well under this many documents in one collection (client records, outbox); listing them is one page.
 const RECORD_PAGE_SIZE = 1_000;
 const AUTH_EMULATOR_ADMIN = `${AUTH_EMULATOR_URL}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
 const EMULATOR_OWNER_GOOGLE: GoogleAccount = { sub: 'emulator-owner-google', email: 'owner@bridge.test' };
 // Token expiry has one-second resolution, so wait one second past expires_in.
 const EXPIRY_MARGIN_MS = 1_000;
-// The bridge's refresh-token lifetime (REFRESH_TTL_SECONDS in src/oauth.ts): 30 days.
-const REFRESH_TOKEN_LIFETIME_S = 30 * 24 * 60 * 60;
-// How long ago an expired refresh token's lifetime ended: well past any clock skew.
+// How long ago an expired token's lifetime ended: well past any clock skew.
 const EXPIRED_FOR_S = 60;
 // Where the functions emulator reads the bridge's signing key (emulator-env.mjs writes it), and the key's name there.
 const EMULATOR_SECRETS_FILE = join(DEPLOY_DIR, '.secret.local');
@@ -197,13 +207,29 @@ export function refresh(clientId: string, refreshToken: string, resource?: URL):
   return post('/token', body);
 }
 
-/** POST /firebase-token as the Mac app does: this bearer token, and the app's API version. */
-export function requestFirebaseToken(accessToken: string): Promise<Response> {
-  return fetch(new URL('/firebase-token', PUBLIC_BASE_URL), {
-    method: 'POST',
-    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ apiVersion: API_VERSION }),
-  });
+/** POST /firebase-token as the Mac app does: this bearer token (no Authorization header when absent), and the app's API version. */
+export function requestFirebaseToken(accessToken?: string): Promise<Response> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (accessToken !== undefined) headers['authorization'] = `Bearer ${accessToken}`;
+  return fetch(new URL('/firebase-token', PUBLIC_BASE_URL), { method: 'POST', headers, body: JSON.stringify({ apiVersion: API_VERSION }) });
+}
+
+/**
+ * The owner-claim session: this access token gets a sign-in token at /firebase-token, as the Mac app asks, that signs in
+ * to Firebase as the owner, carrying the owner claim (both expected). The caller closes it.
+ */
+export async function ownerClaimSession(accessToken: string): Promise<FirebaseSession> {
+  const response = await requestFirebaseToken(accessToken);
+  expect(response.status).toBe(200);
+  const session = await signInWithFirebaseToken(((await response.json()) as { customToken: string }).customToken);
+  try {
+    expect(session.user.uid).toBe(EMULATOR_OWNER_UID);
+    expect((await session.user.getIdTokenResult()).claims['owner']).toBe(true);
+    return session;
+  } catch (error) {
+    await session.close();
+    throw error;
+  }
 }
 
 /** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */
@@ -238,10 +264,15 @@ export async function expectInvalidGrant(response: Response): Promise<void> {
   expect(((await response.json()) as { error: string }).error).toBe('invalid_grant');
 }
 
-/** Expects the MCP endpoint's rejection: status 401 advertising invalid_token and the resource metadata. */
-export function expectInvalidToken(response: Response): void {
+/** Expects a bearer-protected endpoint's not-signed-in refusal: status 401 advertising invalid_token. */
+export function expectNotSignedIn(response: Response): void {
   expect(response.status).toBe(401);
   expect(response.headers.get('www-authenticate')).toContain('invalid_token');
+}
+
+/** Expects the MCP endpoint's rejection: the not-signed-in refusal, advertising the resource metadata too. */
+export function expectInvalidToken(response: Response): void {
+  expectNotSignedIn(response);
   expect(response.headers.get('www-authenticate')).toContain(`resource_metadata="${RESOURCE_METADATA_URL}"`);
 }
 
@@ -301,28 +332,40 @@ export async function ownerIdToken(): Promise<string> {
 
 /** Signs a Google account in on the Auth emulator (creating its user if new). */
 export async function signInWithGoogle(account: GoogleAccount): Promise<{ user: User; idToken: string }> {
-  const { app, auth } = emulatorApp();
+  const { user, close } = await googleSession(account);
   try {
-    const credential = GoogleAuthProvider.credential(JSON.stringify({ ...account, email_verified: true }));
-    const { user } = await signInWithCredential(auth, credential);
     return { user, idToken: await user.getIdToken() };
   } finally {
-    await deleteApp(app);
+    await close();
   }
 }
 
-/** Signs in with a custom token from /firebase-token, as the Mac app does. */
-export async function signInWithFirebaseToken(customToken: string): Promise<FirebaseSession> {
-  const { app, auth } = emulatorApp();
-  try {
-    const db = getFirestore(app, BRIDGE_DATABASE);
-    connectFirestoreEmulator(db, FIRESTORE_EMULATOR.host, FIRESTORE_EMULATOR.port);
-    const { user } = await signInWithCustomToken(auth, customToken);
-    return { user, db, close: () => deleteApp(app) };
-  } catch (error) {
-    await deleteApp(app);
+/** The owner's own Google sign-in, which carries no owner claim (only /firebase-token's sign-in does). */
+export async function ownerGoogleSession(): Promise<FirebaseSession> {
+  await ensureEmulatorOwner();
+  return googleSession(EMULATOR_OWNER_GOOGLE);
+}
+
+/**
+ * A Google sign-in for another account than the owner's, without the owner claim: an account the test creates through
+ * the Auth emulator's admin API, so it controls the UID and can delete it (the deployed bridge also disables sign-up).
+ * close() ends the session and deletes the account.
+ */
+export async function otherAccountSession(): Promise<FirebaseSession> {
+  const uid = `other-account-${randomUUID()}`;
+  const account = { sub: `${uid}-google`, email: `${uid}@bridge.test` };
+  await createGoogleUser(uid, account);
+  const session = await googleSession(account).catch(async (error: unknown) => {
+    await deleteEmulatorUser(uid);
     throw error;
-  }
+  });
+  return { ...session, close: () => session.close().finally(() => deleteEmulatorUser(uid)) };
+}
+
+/** A client of the bridge's database that is not signed in, as anyone could start one with the public web config. */
+export function signedOutClient(): BridgeClient {
+  const { app, db } = emulatorApp();
+  return { db, close: () => deleteApp(app) };
 }
 
 export async function deleteEmulatorUser(uid: string): Promise<void> {
@@ -340,6 +383,14 @@ export async function restoreEmulatorOwner(): Promise<void> {
   await setEmulatorUserDisabled(EMULATOR_OWNER_UID, false);
 }
 
+/** The UID of every account in the Auth emulator, in UID order. */
+export async function emulatorAccountUids(): Promise<string[]> {
+  const response = await emulatorAdmin('accounts:query', { returnUserInfo: true });
+  if (!response.ok) throw new Error(`auth emulator query failed: ${response.status}`);
+  const { userInfo = [] } = (await response.json()) as { userInfo?: { localId: string }[] };
+  return userInfo.map(({ localId }) => localId);
+}
+
 /** The bridge's `oauthClients` record for a client id (Firestore REST field values), or undefined if none. */
 export function clientRecord(clientId: string): Promise<FirestoreFields | undefined> {
   return firestoreRecord(clientRecordPath(clientId));
@@ -351,12 +402,18 @@ export function deleteClientRecord(clientId: string): Promise<void> {
 }
 
 /** Every `oauthClients` record, as the Firestore emulator lists it (name, fields and update time). */
-export async function clientRecords(): Promise<FirestoreDocument[]> {
-  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/oauthClients?pageSize=${RECORD_PAGE_SIZE}`, { headers: EMULATOR_OWNER_HEADERS });
-  if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
-  const { documents = [], nextPageToken } = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
-  if (nextPageToken) throw new Error(`more than ${RECORD_PAGE_SIZE} oauthClients records`);
-  return documents;
+export function clientRecords(): Promise<FirestoreDocument[]> {
+  return collectionDocuments('oauthClients');
+}
+
+/** Every document in the bridge's outbox, as the Firestore emulator lists it (name, fields and update time). */
+export function outboxDocuments(): Promise<FirestoreDocument[]> {
+  return collectionDocuments('outbox');
+}
+
+/** Deletes every document in the bridge's outbox, as the Admin SDK would. */
+export async function clearOutbox(): Promise<void> {
+  await deleteDocuments(await outboxDocuments());
 }
 
 /** Writes these fields (Firestore REST field values) into a document as the Admin SDK would, creating it if absent; its other fields are kept. */
@@ -373,8 +430,7 @@ export async function writeFirestoreDocument(path: string, fields: FirestoreFiel
 /** Deletes every self-registration still waiting for its first sign-in (expireAt in the future). */
 export async function deletePendingRegistrations(): Promise<void> {
   const now = Date.now();
-  const pending = (await clientRecords()).filter((record) => (timestampMillis(record.fields, 'expireAt') ?? 0) > now);
-  for (const { name } of pending) await deleteFirestoreDocument(`${FIRESTORE_EMULATOR_API}/${name}`);
+  await deleteDocuments((await clientRecords()).filter((record) => (timestampMillis(record.fields, 'expireAt') ?? 0) > now));
 }
 
 /** The bridge's single-use marker for an authorization code (Firestore REST field values), or undefined if none. */
@@ -391,19 +447,13 @@ export function jwtPayload(token: string): Record<string, unknown> {
  * A refresh token with this live one's claims (client, owner, audience, issuer) whose 30-day lifetime has passed,
  * signed with the emulator bridge's own key: the bridge refuses it for its expiry alone. Its errors quote no token or key.
  */
-export async function expiredRefreshToken(refreshToken: string): Promise<string> {
-  const key = await emulatorSigningKey();
-  // The live token verifying under the key shows the key is the bridge's, so the expiry is all the bridge can refuse.
-  await jwtVerify(refreshToken, key, { algorithms: [SIGNING_ALG] }).catch(() => {
-    throw new Error("the emulator bridge's signing key does not verify the app's refresh token");
-  });
-  // Only the issue and expiry times are replaced.
-  const issuedAtS = Math.floor(Date.now() / 1_000) - REFRESH_TOKEN_LIFETIME_S - EXPIRED_FOR_S;
-  return new SignJWT(jwtPayload(refreshToken))
-    .setProtectedHeader({ alg: SIGNING_ALG })
-    .setIssuedAt(issuedAtS)
-    .setExpirationTime(issuedAtS + REFRESH_TOKEN_LIFETIME_S)
-    .sign(key);
+export function expiredRefreshToken(refreshToken: string): Promise<string> {
+  return expiredCopy(refreshToken, 'refresh token');
+}
+
+/** An access token with this live one's claims whose lifetime has passed, signed as expiredRefreshToken is: refused for its expiry alone. */
+export function expiredAccessToken(accessToken: string): Promise<string> {
+  return expiredCopy(accessToken, 'access token');
 }
 
 /** A Firestore REST timestamp field as epoch milliseconds, or undefined if the field is absent. */
@@ -426,6 +476,31 @@ async function emulatorSigningKey(): Promise<Uint8Array> {
   const line = (await readFile(EMULATOR_SECRETS_FILE, 'utf8')).split('\n').find((entry) => entry.startsWith(SIGNING_KEY_PREFIX));
   if (!line) throw new Error("the functions emulator's .secret.local holds no OAUTH_SIGNING_KEY");
   return new TextEncoder().encode(line.slice(SIGNING_KEY_PREFIX.length));
+}
+
+// A live token the bridge issued, re-signed with the bridge's key as if issued long enough ago that its own lifetime has passed.
+async function expiredCopy(liveToken: string, kind: string): Promise<string> {
+  const key = await emulatorSigningKey();
+  // The live token verifying under the key shows the key is the bridge's, so the expiry is all the bridge can refuse.
+  const { payload } = await jwtVerify(liveToken, key, { algorithms: [SIGNING_ALG] }).catch(() => {
+    throw new Error(`the app's ${kind} does not verify under the emulator bridge's signing key (wrong key, or already expired)`);
+  });
+  // Only the issue and expiry times are replaced; the lifetime stays the live token's own.
+  const lifetimeS = (payload.exp ?? 0) - (payload.iat ?? 0);
+  const issuedAtS = Math.floor(Date.now() / 1_000) - lifetimeS - EXPIRED_FOR_S;
+  return new SignJWT(payload).setProtectedHeader({ alg: SIGNING_ALG }).setIssuedAt(issuedAtS).setExpirationTime(issuedAtS + lifetimeS).sign(key);
+}
+
+async function collectionDocuments(collection: string): Promise<FirestoreDocument[]> {
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${collection}?pageSize=${RECORD_PAGE_SIZE}`, { headers: EMULATOR_OWNER_HEADERS });
+  if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
+  const { documents = [], nextPageToken } = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
+  if (nextPageToken) throw new Error(`more than ${RECORD_PAGE_SIZE} ${collection} documents`);
+  return documents;
+}
+
+async function deleteDocuments(documents: FirestoreDocument[]): Promise<void> {
+  for (const { name } of documents) await deleteFirestoreDocument(`${FIRESTORE_EMULATOR_API}/${name}`);
 }
 
 async function deleteFirestoreDocument(url: string): Promise<void> {
@@ -472,20 +547,50 @@ function pkceChallenge(codeVerifier: string): string {
 
 // The Auth emulator gives IdP users random UIDs, so pre-create the owner with a fixed UID and a
 // linked google.com identity; the fake Google credential then signs in as that user.
-async function ensureEmulatorOwner(): Promise<void> {
-  const { sub, email } = EMULATOR_OWNER_GOOGLE;
-  const users = [{ localId: EMULATOR_OWNER_UID, email, emailVerified: true, providerUserInfo: [{ providerId: 'google.com', rawId: sub, email }] }];
+function ensureEmulatorOwner(): Promise<void> {
+  return createGoogleUser(EMULATOR_OWNER_UID, EMULATOR_OWNER_GOOGLE);
+}
+
+// Creates a user with this UID and a linked google.com identity through the Auth emulator's admin API, so the test
+// controls its UID and can delete it (the deployed bridge also disables sign-up).
+async function createGoogleUser(uid: string, { sub, email }: GoogleAccount): Promise<void> {
+  const users = [{ localId: uid, email, emailVerified: true, providerUserInfo: [{ providerId: 'google.com', rawId: sub, email }] }];
   const response = await emulatorAdmin('accounts:batchCreate', { users });
   if (!response.ok) throw new Error(`auth emulator batchCreate failed: ${response.status}`);
 }
 
-// A client Firebase app on the Auth emulator, uniquely named so sign-ins never share state; the caller
-// owns its lifetime and deletes it.
-function emulatorApp(): { app: FirebaseApp; auth: Auth } {
+// Signs a Google account in on the Auth emulator with the fake Google credential, keeping the session open.
+function googleSession(account: GoogleAccount): Promise<FirebaseSession> {
+  const credential = GoogleAuthProvider.credential(JSON.stringify({ ...account, email_verified: true }));
+  return emulatorSession((auth) => signInWithCredential(auth, credential));
+}
+
+// Signs in with a custom token from /firebase-token, as the Mac app does, keeping the session open.
+function signInWithFirebaseToken(customToken: string): Promise<FirebaseSession> {
+  return emulatorSession((auth) => signInWithCustomToken(auth, customToken));
+}
+
+// A client Firebase session signed in by this step on a fresh app; the app is deleted if the sign-in fails.
+async function emulatorSession(signIn: (auth: Auth) => Promise<UserCredential>): Promise<FirebaseSession> {
+  const { app, auth, db } = emulatorApp();
+  try {
+    const { user } = await signIn(auth);
+    return { user, db, close: () => deleteApp(app) };
+  } catch (error) {
+    await deleteApp(app);
+    throw error;
+  }
+}
+
+// A client Firebase app on the Auth emulator, with Firestore on the bridge's database, uniquely named so sign-ins never
+// share state; the caller owns its lifetime and deletes it.
+function emulatorApp(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   const app = initializeApp(WEB_CONFIG, `test-${randomUUID()}`);
   const auth = getAuth(app);
   connectAuthEmulator(auth, AUTH_EMULATOR_URL, { disableWarnings: true });
-  return { app, auth };
+  const db = getFirestore(app, BRIDGE_DATABASE);
+  connectFirestoreEmulator(db, FIRESTORE_EMULATOR.host, FIRESTORE_EMULATOR.port);
+  return { app, auth, db };
 }
 
 async function setEmulatorUserDisabled(uid: string, disabled: boolean): Promise<void> {
