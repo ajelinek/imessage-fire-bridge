@@ -23,9 +23,16 @@ const UNUSED_REDIRECT_URL = 'http://127.0.0.1/callback';
 
 /** What the app keeps in its Keychain item. */
 type StoredCredential = { clientInformation?: StoredOAuthClientInformation; tokens?: StoredOAuthTokens };
-export type SignInOptions = { baseUrl: URL; keychain: Keychain; openBrowser: (url: URL) => void | Promise<void>; logger: Logger };
+export type SignInOptions = {
+  baseUrl: URL;
+  keychain: Keychain;
+  openBrowser: (url: URL) => void | Promise<void>;
+  logger: Logger;
+  /** How long a browser sign-in waits for the owner to finish before it fails and closes its return address. */
+  signInTimeoutMs: number;
+};
 /** A refresh never opens the browser. */
-export type RefreshOptions = Omit<SignInOptions, 'openBrowser'>;
+export type RefreshOptions = Omit<SignInOptions, 'openBrowser' | 'signInTimeoutMs'>;
 /** The authorization response the browser brought back: the code, and the issuer that sent it (RFC 9207). */
 type Callback = { authorizationCode: string; iss: string | undefined };
 type Loopback = { redirectUrl: string; callback: Promise<Callback>; close: () => Promise<void> };
@@ -58,7 +65,7 @@ async function refreshSession(options: RefreshOptions, stored: StoredCredential)
 
 async function signIn(options: SignInOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
   const { baseUrl } = options;
-  const loopback = await startLoopback();
+  const loopback = await startLoopback(options.signInTimeoutMs);
   try {
     const provider = new KeychainOAuthProvider({ ...options, redirectUrl: loopback.redirectUrl }, stored);
     if ((await auth(provider, { serverUrl: baseUrl })) === 'REDIRECT') {
@@ -94,7 +101,7 @@ function refuseBrowser(): never {
   throw new Error('the stored sign-in could not be refreshed; signing in again needs the browser');
 }
 
-type ProviderOptions = SignInOptions & { redirectUrl: string };
+type ProviderOptions = Omit<SignInOptions, 'signInTimeoutMs'> & { redirectUrl: string };
 
 class KeychainOAuthProvider implements OAuthClientProvider {
   private verifier = '';
@@ -170,8 +177,9 @@ class KeychainOAuthProvider implements OAuthClientProvider {
   }
 }
 
-// RFC 8252 loopback redirect on an OS-assigned port; the bridge accepts any port for 127.0.0.1.
-async function startLoopback(): Promise<Loopback> {
+// RFC 8252 loopback redirect on an OS-assigned port; the bridge accepts any port for 127.0.0.1. The callback
+// fails once the timeout passes without one (the owner never finished in the browser); close ends the wait.
+async function startLoopback(timeoutMs: number): Promise<Loopback> {
   let resolve: (callback: Callback) => void = () => {};
   let reject: (error: Error) => void = () => {};
   const callback = new Promise<Callback>((onCallback, onError) => {
@@ -179,6 +187,8 @@ async function startLoopback(): Promise<Loopback> {
     reject = onError;
   });
   callback.catch(() => {});
+  const timer = setTimeout(() => reject(new Error(`the browser sign-in timed out after ${timeoutMs / 1_000} s`)), timeoutMs);
+  // code-guard: ignore (adapted from the spike's oauth-daemon loopback, which stays frozen as reference code)
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (url.pathname !== '/callback') {
@@ -194,7 +204,11 @@ async function startLoopback(): Promise<Loopback> {
   await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
-  return { redirectUrl: `http://127.0.0.1:${port}/callback`, callback, close: () => closeServer(server) };
+  function close(): Promise<void> {
+    clearTimeout(timer);
+    return closeServer(server);
+  }
+  return { redirectUrl: `http://127.0.0.1:${port}/callback`, callback, close };
 }
 
 function closeServer(server: ReturnType<typeof createServer>): Promise<void> {

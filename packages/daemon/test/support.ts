@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
 import { approvalRedirect, ownerIdToken, pendingRequest, writeFirestoreDocument } from '../../function/test/support.js';
-import { BridgeApp } from '../src/app.js';
+import { BridgeApp, type AppOptions } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { KEYCHAIN_SERVICE, runProcess, type RunProcess } from '../src/keychain.js';
 import type { OutboxChange } from '../src/link.js';
@@ -40,6 +40,8 @@ export type LaunchedApp = {
   /** Every exit code the app asked to exit with, in order. */
   exits: number[];
 };
+/** What a test may set for the launch: the sign-in flow timeout, shortened. */
+type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs'>;
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
 /** An outbox change the app delivered, stamped with when it arrived. */
@@ -91,7 +93,7 @@ export function recordingRunner(): RecordingRunner {
 }
 
 /** Builds the emulator app on this test keychain, as a launch would, without starting it; launch again for a restart. */
-export function launchApp(keychain: TestKeychain): LaunchedApp {
+export function launchApp(keychain: TestKeychain, options: LaunchOptions = {}): LaunchedApp {
   const { run: recordedRun, commands } = recordingRunner();
   const logs: string[] = [];
   const exits: number[] = [];
@@ -104,6 +106,7 @@ export function launchApp(keychain: TestKeychain): LaunchedApp {
     resolveFirstOpen(url);
   }
   const app = new BridgeApp({
+    ...options,
     bridge: bridgeTarget('emulator'),
     keychain: { path: keychain.path, run: recordedRun },
     openBrowser,
@@ -117,9 +120,12 @@ export function launchApp(keychain: TestKeychain): LaunchedApp {
  * Runs the test body on an app launched on a fresh test keychain; stops the app, then deletes the keychain,
  * however the body ends, so no step of the body can leave the throwaway keychain behind.
  */
-export async function withLaunchedApp(body: (launched: LaunchedApp, keychain: TestKeychain) => Promise<void>): Promise<void> {
+export async function withLaunchedApp(
+  body: (launched: LaunchedApp, keychain: TestKeychain) => Promise<void>,
+  options: LaunchOptions = {},
+): Promise<void> {
   const keychain = await createTestKeychain();
-  const launched = launchApp(keychain);
+  const launched = launchApp(keychain, options);
   try {
     await body(launched, keychain);
   } finally {

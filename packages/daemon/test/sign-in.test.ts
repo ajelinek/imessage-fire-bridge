@@ -1,9 +1,10 @@
 // F003 TSM001: on first launch with nothing in the Keychain, the app registers itself with the bridge, opens
 // the browser once on the consent page, and links the Mac once the owner signs in there (or on the same page
-// reopened from the menu). "Launching the app"
-// starts its core in-process on a dedicated test keychain, with a test browser opener standing in for the
-// browser: the test loads the consent page, signs the owner in, and follows the redirect back to the app.
-import { expect, test } from 'vitest';
+// reopened from the menu); a sign-in never finished times out to "Signed out", and "Sign In…" starts it again.
+// "Launching the app" starts its core in-process on a dedicated test keychain, with a test browser opener
+// standing in for the browser: the test loads the consent page, signs the owner in, and follows the redirect
+// back to the app.
+import { expect, test, vi } from 'vitest';
 import { clientRecords, EMULATOR_OWNER_UID, ownerIdToken, PUBLIC_BASE_URL } from '../../function/test/support.js';
 import {
   approveOnConsentPage,
@@ -12,9 +13,14 @@ import {
   menuShown,
   readAppItem,
   withLaunchedApp,
+  type LaunchedApp,
 } from './support.js';
 
 const APP_NAME = 'iMessage Fire Bridge for Mac';
+// The sign-in flow timeout, shortened for the test, yet long enough to sign in on the flow "Sign In…" starts.
+const TEST_SIGN_IN_TIMEOUT_MS = 3_000;
+// Long enough for "Sign In…" to read the Keychain, rediscover the bridge and open the browser.
+const REOPEN_WAIT_MS = 5_000;
 
 test('on first launch the owner signs in once in the browser and the app becomes linked @TS001 @happyPath', async () => {
   // Given: the bridge on the emulator suite, the owner's account, the same API version, an empty Keychain.
@@ -97,3 +103,60 @@ test('the owner reopens the sign-in page from the menu and finishes signing in t
     expect(menuShown(app).lines[0]).toBe('Linked');
   });
 });
+
+test('a browser sign-in the owner never finishes returns the app to "Signed out", and "Sign In…" starts it again and links @TS011 @errorPath', async () => {
+  // Given: the bridge on the emulator suite, the owner's account, an empty Keychain, and the app launched and
+  // signing in, with its sign-in flow timeout shortened.
+  const idToken = await ownerIdToken();
+  await withLaunchedApp(
+    async ({ app, browser }, keychain) => {
+      const launched = app.start();
+      const firstConsentUrl = await browser.firstOpen;
+      expect(menuShown(app).lines[0]).toBe('Signing in…');
+
+      // When the owner leaves the browser without signing in until the sign-in flow times out.
+      await expect(launched).rejects.toThrow('the browser sign-in timed out');
+
+      // Then the menu shows "Signed out" with its detail; its "Sign In…" action is the one chosen below.
+      expect(menuShown(app)).toEqual({ lines: ['Signed out', 'Sign in to link this Mac to the bridge.'], tooltip: 'iMessage Fire Bridge: Signed out' });
+      // And the app's return address on this Mac no longer accepts connections.
+      await expect(fetch(new URL(firstConsentUrl.searchParams.get('redirect_uri') ?? ''))).rejects.toThrow();
+      // And the Keychain holds no tokens for the app: only the registration it made on launch.
+      const registration = await readAppItem(keychain);
+      expect(Object.keys(registration ?? {})).toEqual(['clientInformation']);
+      const registrationCount = (await clientRecords()).length;
+
+      // When the owner chooses "Sign In…" from the menu.
+      const relinked = chooseFromMenu(app, 'Sign In…');
+
+      // Then the menu shows "Signing in…", and the browser is opened once more, on the bridge's consent page.
+      const consentUrl = await secondOpen(browser);
+      expect(menuShown(app).lines[0]).toBe('Signing in…');
+      expect(browser.opened).toHaveLength(2);
+      expect(`${consentUrl.origin}${consentUrl.pathname}`).toBe(new URL('/authorize', PUBLIC_BASE_URL).href);
+      // And the app has not registered itself with the bridge a second time.
+      expect(await readAppItem(keychain)).toEqual(registration);
+      expect(await clientRecords()).toHaveLength(registrationCount);
+
+      // When the owner signs in with their Google account and approves the app.
+      await approveOnConsentPage(await (await fetch(consentUrl)).text(), idToken);
+      await relinked;
+
+      // Then the menu shows "Linked".
+      expect(menuShown(app).lines[0]).toBe('Linked');
+    },
+    { signInTimeoutMs: TEST_SIGN_IN_TIMEOUT_MS },
+  );
+});
+
+/** The second page the app asked the browser to open, once it has. */
+function secondOpen({ opened }: LaunchedApp['browser']): Promise<URL> {
+  return vi.waitFor(
+    () => {
+      const page = opened[1];
+      if (!page) throw new Error('the browser was not opened a second time');
+      return page;
+    },
+    { timeout: REOPEN_WAIT_MS },
+  );
+}

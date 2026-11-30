@@ -11,7 +11,9 @@ import { Keychain, type KeychainOptions } from './keychain.js';
 import { openLink, type Link, type OutboxChange } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 
-// 'signedOut' is shown by the menu; the core publishes it once the revoke/expiry flow lands (a later slice).
+// 'signedOut' follows a browser sign-in that failed or timed out after opening the sign-in page; its menu offers
+// "Sign In…", which starts again. A failure before the page opens, like a failed restart from the Keychain,
+// publishes nothing.
 export type AppStatus = { state: 'signedOut' } | { state: 'signingIn' } | { state: 'linked'; host: string };
 export type AppOptions = {
   bridge: BridgeTarget;
@@ -21,6 +23,8 @@ export type AppOptions = {
   logger: Logger;
   /** Ends the process with this exit code; production maps it to Electron's app.exit. */
   exit: (code: number) => void;
+  /** How long a browser sign-in waits for the owner before the app returns to Signed out; tests shorten it. */
+  signInTimeoutMs?: number;
 };
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;
@@ -33,6 +37,8 @@ const NO_SEND_REQUESTS: ReadonlyMap<string, SendRequestFields> = new Map();
 // give (its exp counts whole seconds from issue, so a 5 s token may expire 4 s after it arrives). A revoked
 // session is then caught promptly and the refresh token keeps rotating.
 const REFRESH_AT_LIFETIME_FRACTION = 1 / 2;
+// How long the owner has to finish a browser sign-in before it ends (no design doc fixes a value).
+const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1_000;
 
 /** When the next refresh is due, in ms from now: partway through the lifetime of tokens received at `receivedAtMs`, never negative. */
 export function refreshDelayMs({ expiresInS, receivedAtMs, nowMs }: { expiresInS: number; receivedAtMs: number; nowMs: number }): number {
@@ -83,7 +89,11 @@ export class BridgeApp {
     return () => this.outboxListeners.delete(listener);
   }
 
-  /** Starts the bridge session (first launch: through the browser; a restart: from the Keychain), then opens the live link. */
+  /**
+   * Starts the bridge session (first launch: through the browser; a restart: from the Keychain), then opens the live link.
+   * A browser sign-in that fails or times out after opening the sign-in page publishes Signed out, and the start
+   * rejects; starting again signs in through the browser once more, keeping the registration the Keychain holds.
+   */
   async start(): Promise<void> {
     const { bridge, logger } = this.options;
     const tokens = await this.startSession();
@@ -124,9 +134,20 @@ export class BridgeApp {
   }
 
   private async startSession(): Promise<StoredOAuthTokens> {
-    const { bridge, logger } = this.options;
+    const { bridge, logger, signInTimeoutMs = SIGN_IN_TIMEOUT_MS } = this.options;
     try {
-      return await startSession({ baseUrl: bridge.baseUrl, keychain: this.keychain, openBrowser: (url) => this.openSignInPage(url), logger });
+      return await startSession({
+        baseUrl: bridge.baseUrl,
+        keychain: this.keychain,
+        openBrowser: (url) => this.openSignInPage(url),
+        logger,
+        signInTimeoutMs,
+      });
+    } catch (error) {
+      // Only a browser sign-in that opened its page leaves one pending; a failure before the page opens, like a
+      // failed restart from the Keychain, publishes nothing.
+      if (this.pendingSignInPage !== undefined) this.updateStatus({ state: 'signedOut' });
+      throw error;
     } finally {
       // The page is only good while its sign-in's return address is open.
       this.pendingSignInPage = undefined;

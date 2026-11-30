@@ -80,7 +80,7 @@ Feature: Mac App Sign-In and Live Link
     When the owner signs in with their Google account and approves the app on the reopened page
     Then the menu shows "Linked"
 
-  @TS011 @errorPath @status_pending
+  @TS011 @errorPath @status_done
   Scenario: A browser sign-in the owner never finishes returns the app to "Signed out", and "Sign In…" starts it again and links
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
