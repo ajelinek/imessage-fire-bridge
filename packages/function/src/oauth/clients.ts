@@ -70,12 +70,20 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
     const ref = clientRef(this.db, clientId);
     const snapshot = await ref.get();
     if (snapshot.get('revoked') === true) return undefined;
-    if (isCimdClientId(clientId, this.baseUrl)) {
-      const client = await fetchClientMetadataDocument(clientId, { trustedOrigin: emulatorOrigin(this.baseUrl) });
-      if (client) await ref.set({ clientId, via: 'cimd', clientName: client.client_name ?? null, lastSeenAt: FieldValue.serverTimestamp() }, { merge: true });
-      return client;
-    }
+    // A CIMD client is only read here, never recorded: /authorize is unauthenticated (see approvedClientRecord).
+    if (isCimdClientId(clientId, this.baseUrl)) return fetchClientMetadataDocument(clientId, { trustedOrigin: emulatorOrigin(this.baseUrl) });
     return snapshot.exists ? (snapshot.get('client') as OAuthClientInformationFull) : undefined;
+  }
+
+  /**
+   * What the first code exchange merges into a client's record, once the owner has approved it: a used
+   * self-registration no longer expires, and a CIMD client is recorded only now, so strangers cannot grow
+   * the collection by pointing /authorize at URLs of their own.
+   */
+  approvedClientRecord(client: OAuthClientInformationFull): Record<string, unknown> {
+    const kept = { expireAt: FieldValue.delete() };
+    if (!isCimdClientId(client.client_id, this.baseUrl)) return kept;
+    return { ...kept, clientId: client.client_id, via: 'cimd', clientName: client.client_name ?? null, lastSeenAt: FieldValue.serverTimestamp() };
   }
 
   async registerClient(client: Omit<OAuthClientInformationFull, 'client_id' | 'client_id_issued_at'>): Promise<OAuthClientInformationFull> {
@@ -88,13 +96,15 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
       `oauth DCR: client=${full.client_id} name=${full.client_name ?? '-'} auth=${full.token_endpoint_auth_method ?? '(default)'} ` +
         `redirects=${full.redirect_uris.join(',')}`,
     );
-    // JSON round trip drops undefined fields, which Firestore rejects. The secret is stored in the
-    // clear for now; hashing is a follow-up.
+    // Only a hash of the secret is stored; the client gets the secret once, in the registration reply, and
+    // the token endpoint hashes the secret it presents (hashClientSecret). JSON round trip drops undefined
+    // fields, which Firestore rejects.
+    const stored = full.client_secret === undefined ? full : { ...full, client_secret: hashClientSecret(full.client_secret) };
     await clientRef(this.db, full.client_id).set({
       clientId: full.client_id,
       via: 'dcr',
       clientName: full.client_name ?? null,
-      client: JSON.parse(JSON.stringify(full)),
+      client: JSON.parse(JSON.stringify(stored)),
       createdAt: FieldValue.serverTimestamp(),
       expireAt: expiresAt(Date.now() / 1000 + REGISTRATION_TTL_SECONDS),
     });
@@ -111,7 +121,12 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
 
 /** A client's `oauthClients` record, keyed by a hash of its client_id (CIMD ids are URLs). */
 export function clientRef(db: Firestore, clientId: string) {
-  return db.collection(CLIENTS_COLLECTION).doc(createHash('sha256').update(clientId).digest('hex'));
+  return db.collection(CLIENTS_COLLECTION).doc(sha256Hex(clientId));
+}
+
+/** The form a self-registered client's secret is stored and compared in: its SHA-256, never the secret itself. */
+export function hashClientSecret(clientSecret: string): string {
+  return sha256Hex(clientSecret);
 }
 
 export function expiresAt(epochSeconds: number): Timestamp {
@@ -167,6 +182,10 @@ export function publicOnlyLookup(...[hostname, options, callback]: Parameters<Lo
 /** Whether the function runs under the Functions emulator: the one gate for every emulator-only behavior. */
 export function isFunctionsEmulator(env: Env = process.env): boolean {
   return env['FUNCTIONS_EMULATOR'] === 'true';
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
 }
 
 /** The bridge's own public origin when it runs under the Functions emulator: the emulator allowance. */

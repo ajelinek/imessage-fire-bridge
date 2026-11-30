@@ -1,22 +1,30 @@
 // F002 TSM001: an MCP client connects from the bridge URL alone, either registering itself (DCR) or by its
 // published identity URL (CIMD), with PKCE, end to end through the Hosting emulator so discovery is
-// served at the public root.
+// served at the public root. A self-registered client may also be confidential (client_secret_basic or
+// client_secret_post); the bridge keeps only a hash of its secret.
 import { expect, test } from 'vitest';
 import {
   approveAuthorization,
+  authorizeWith,
+  basicCredentials,
   callTool,
   clientRecord,
+  type ConfidentialAuthMethod,
   EMULATOR_OWNER_UID,
   emulatorFixture,
+  exchangeCode,
+  exchangeCodeWithBasicAuth,
   exchangeForTokens,
   MCP_URL,
   ownerIdToken,
   postMcp,
   PUBLIC_BASE_URL,
   registerClient,
+  registerConfidentialClient,
   RESOURCE_METADATA_URL,
   STATE,
   startAuthorization,
+  type Tokens,
 } from './support.js';
 
 const CLIENT_NAME = 'Claude <Desktop> & "Co"';
@@ -26,6 +34,16 @@ const RETURN_HOST = '127.0.0.1:7777';
 // refuses it: it is http, and the http allowance exists only under the Functions emulator.
 const IDENTITY_URL = emulatorFixture('client.json');
 const IDENTITY_NAME = 'Fire Bridge emulator test client';
+
+type CodeGrant = Parameters<typeof exchangeCode>[1];
+/** How a confidential client presents its secret when it exchanges its sign-in code. */
+const CONFIDENTIAL_EXCHANGES: { authMethod: ConfidentialAuthMethod; exchange: (clientId: string, clientSecret: string, grant: CodeGrant) => Promise<Response> }[] = [
+  {
+    authMethod: 'client_secret_basic',
+    exchange: (clientId, clientSecret, grant) => exchangeCodeWithBasicAuth(basicCredentials(clientId, clientSecret), grant),
+  },
+  { authMethod: 'client_secret_post', exchange: (clientId, clientSecret, grant) => exchangeCode(clientId, grant, clientSecret) },
+];
 
 test('a self-registering client connects from the bridge URL alone and calls whoami as the owner @TS001 @happyPath', async () => {
   // Given: only the bridge URL; the owner's account exists.
@@ -83,10 +101,8 @@ test('a client with a published identity connects without registering itself @TS
   expect(consent.html).toContain(IDENTITY_NAME);
   expect(consent.html).toContain(`<code id="host">${RETURN_HOST}</code>`);
 
-  // And no self-registration is created for the client.
-  const record = await clientRecord(IDENTITY_URL);
-  expect(record).toMatchObject({ via: { stringValue: 'cimd' } });
-  expect(record).not.toHaveProperty('client');
+  // And nothing is stored for the client before the owner approves it.
+  expect(await clientRecord(IDENTITY_URL)).toBeUndefined();
 
   // When the owner signs in and approves, and the client exchanges the code with its PKCE verifier.
   const { code } = await approveAuthorization(consent, idToken);
@@ -94,4 +110,38 @@ test('a client with a published identity connects without registering itself @TS
 
   // Then whoami confirms the caller is the owner, connected as that identity.
   expect(await callTool(tokens.access_token, 'whoami', 'modern')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: IDENTITY_URL });
+
+  // And the approved client is recorded by its published identity, with no self-registration.
+  const record = await clientRecord(IDENTITY_URL);
+  expect(record).toMatchObject({ via: { stringValue: 'cimd' }, clientName: { stringValue: IDENTITY_NAME }, lastSeenAt: { timestampValue: expect.any(String) } });
+  expect(record).not.toHaveProperty('client');
 });
+
+test.each(CONFIDENTIAL_EXCHANGES)(
+  'a self-registered $authMethod client exchanges its code only with its own secret, which the bridge does not store @TS001 @happyPath',
+  async ({ authMethod, exchange }) => {
+    // Given the owner's account exists, and a client registered itself as confidential.
+    const idToken = await ownerIdToken();
+    const { clientId, clientSecret, registration } = await registerConfidentialClient(authMethod);
+
+    // Then the registration reply hands the client its secret, which does not expire.
+    expect(registration).toMatchObject({ token_endpoint_auth_method: authMethod, client_secret: expect.any(String), client_secret_expires_at: 0 });
+
+    // When the owner approves, and the client exchanges the code with a wrong secret, it is refused.
+    const approval = await authorizeWith(clientId, idToken);
+    const refused = await exchange(clientId, `${clientSecret}-wrong`, approval);
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toBe('invalid_client');
+
+    // When it exchanges the same code with its own secret, it gets tokens and whoami confirms the owner.
+    const response = await exchange(clientId, clientSecret, approval);
+    expect(response.status).toBe(200);
+    const tokens = (await response.json()) as Tokens;
+    expect(await callTool(tokens.access_token, 'whoami', 'modern')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
+
+    // And the client's stored registration holds no copy of its secret.
+    const record = await clientRecord(clientId);
+    expect(record).toMatchObject({ via: { stringValue: 'dcr' } });
+    expect(JSON.stringify(record)).not.toContain(clientSecret);
+  },
+);

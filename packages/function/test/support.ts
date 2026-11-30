@@ -14,6 +14,14 @@ export type GoogleAccount = { sub: string; email: string };
 type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
 type CodeGrant = { code: string; codeVerifier: string };
 type Approval = CodeGrant & { redirect: URL };
+type TokenEndpointAuthMethod = 'none' | ConfidentialAuthMethod;
+export type ConfidentialAuthMethod = 'client_secret_basic' | 'client_secret_post';
+/** A self-registered confidential client: its id, and the secret and registration reply the bridge returned once. */
+export type ConfidentialClient = {
+  clientId: string;
+  clientSecret: string;
+  registration: Record<string, unknown> & { client_id: string; client_secret: string };
+};
 /** A connected client: its id, the tokens it was issued, and the sign-in code it exchanged for them. */
 export type Connection = { clientId: string; tokens: Tokens; approval: Approval };
 /** How post() encodes the body, and any extra request headers. */
@@ -67,14 +75,22 @@ export async function registerClient(clientName = 'oauth test'): Promise<string>
   return ((await response.json()) as { client_id: string }).client_id;
 }
 
-/** DCR: POST /register for a public PKCE client, returning the bridge's response as is. */
-export function requestRegistration(clientName: string): Promise<Response> {
+/** DCR: registers a confidential PKCE client that authenticates this way; returns the bridge's registration reply. */
+export async function registerConfidentialClient(authMethod: ConfidentialAuthMethod): Promise<ConfidentialClient> {
+  const response = await requestRegistration(`confidential ${authMethod}`, authMethod);
+  if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
+  const registration = (await response.json()) as ConfidentialClient['registration'];
+  return { clientId: registration.client_id, clientSecret: registration.client_secret, registration };
+}
+
+/** DCR: POST /register for a PKCE client (public unless an auth method is given), returning the bridge's response as is. */
+export function requestRegistration(clientName: string, authMethod: TokenEndpointAuthMethod = 'none'): Promise<Response> {
   return post(
     '/register',
     {
       client_name: clientName,
       redirect_uris: [REDIRECT_URI],
-      token_endpoint_auth_method: 'none',
+      token_endpoint_auth_method: authMethod,
       grant_types: ['authorization_code', 'refresh_token'],
     },
     { as: 'json' },
@@ -125,13 +141,21 @@ export async function approveAuthorization({ pending, codeVerifier }: Authorizat
   return { code: redirect.searchParams.get('code') ?? '', codeVerifier, redirect };
 }
 
-export function exchangeCode(clientId: string, input: CodeGrant): Promise<Response> {
-  return post('/token', { ...codeGrantBody(input), client_id: clientId });
+/** POST /token for this code; a client_secret_post client also sends its secret in the body. */
+export function exchangeCode(clientId: string, input: CodeGrant, clientSecret?: string): Promise<Response> {
+  const body: Record<string, string> = { ...codeGrantBody(input), client_id: clientId };
+  if (clientSecret !== undefined) body['client_secret'] = clientSecret;
+  return post('/token', body);
 }
 
 /** POST /token for this code as a client_secret_basic client: its credentials only in `Authorization: Basic`. */
 export function exchangeCodeWithBasicAuth(credentials: string, input: CodeGrant): Promise<Response> {
   return post('/token', codeGrantBody(input), { headers: { authorization: `Basic ${credentials}` } });
+}
+
+/** `Authorization: Basic` credentials for a client id and secret (RFC 6749 section 2.3.1 form-encodes both). */
+export function basicCredentials(clientId: string, clientSecret: string): string {
+  return Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64');
 }
 
 export function refresh(clientId: string, refreshToken: string): Promise<Response> {

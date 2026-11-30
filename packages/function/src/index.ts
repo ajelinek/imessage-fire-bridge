@@ -8,6 +8,7 @@ import { defineInt, defineSecret, defineString } from 'firebase-functions/params
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
+import { hashClientSecret } from './oauth/clients.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
@@ -49,7 +50,7 @@ function buildServer(): Express {
     }),
   );
   server.post('/authorize-complete', express.json(), (req, res) => provider.completeAuthorization(req, res));
-  server.use(['/token', '/revoke'], basicClientAuthToBody);
+  server.use(['/token', '/revoke'], basicClientAuthToBody, hashPresentedClientSecret);
   // Authorization server: the v1 auth router, kept in @modelcontextprotocol/server-legacy (v2 has none).
   // The SDK's limiter is per-instance memory, which means nothing on a scale-to-zero function.
   server.use(
@@ -92,6 +93,14 @@ function basicClientAuthToBody(req: Request, res: Response, next: NextFunction):
     res.status(401).set('WWW-Authenticate', 'Basic').json(new InvalidClientError('client credentials could not be decoded').toResponseObject());
     return;
   }
+  next();
+}
+
+// A self-registered client's record holds only a hash of its secret, so the SDK compares hashes: the secret
+// presented in the body (client_secret_post, or client_secret_basic moved there above) is hashed first.
+function hashPresentedClientSecret(req: Request, _res: Response, next: NextFunction): void {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (body && typeof body === 'object' && typeof body['client_secret'] === 'string') body['client_secret'] = hashClientSecret(body['client_secret']);
   next();
 }
 

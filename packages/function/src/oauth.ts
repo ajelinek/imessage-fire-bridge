@@ -13,7 +13,6 @@ import {
   InvalidGrantError,
   InvalidRequestError,
   type AuthorizationParams,
-  type OAuthRegisteredClientsStore,
   type OAuthServerProvider,
 } from '@modelcontextprotocol/server-legacy/auth';
 import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
@@ -42,7 +41,7 @@ const MARKER_GRACE_SECONDS = 60;
 const ALG = 'HS256';
 
 export class BridgeOAuthProvider implements OAuthServerProvider {
-  readonly clientsStore: OAuthRegisteredClientsStore;
+  readonly clientsStore: FirestoreClientsStore;
   private readonly key: Uint8Array;
   private readonly mcpResource: string;
   private readonly audiences: string[];
@@ -113,12 +112,12 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     if (resource !== undefined && this.checkResource(resource.href) !== code.res) throw new InvalidGrantError('resource does not match');
     // Single use: the code's jti is claimed once. D02 says codes are not stored; this one write per
     // sign-in is the cheapest way to meet OAuth 2.1's single-use rule on a stateless function.
-    // The same commit keeps the client: a used registration no longer expires (a merge, so it is
-    // idempotent and never fails on a CIMD client's record). A client past expireAt that TTL hasn't
-    // deleted yet still works.
+    // The same commit keeps the now-approved client (approvedClientRecord): a used registration no longer
+    // expires, and a CIMD client is first recorded. A merge, so it is idempotent. A client past expireAt
+    // that TTL hasn't deleted yet still works.
     const batch = this.db.batch();
     batch.create(this.db.collection('oauthCodes').doc(code.jti), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp + MARKER_GRACE_SECONDS) });
-    batch.set(clientRef(this.db, client.client_id), { expireAt: FieldValue.delete() }, { merge: true });
+    batch.set(clientRef(this.db, client.client_id), this.clientsStore.approvedClientRecord(client), { merge: true });
     try {
       await batch.commit();
     } catch {
