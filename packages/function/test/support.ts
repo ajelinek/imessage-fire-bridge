@@ -2,6 +2,8 @@
 // the Hosting emulator, owner sign-in on the Auth emulator, and the bridge's client records in Firestore. Trimmed from spike/src/scripts/lib.ts (emulator paths only).
 // The Google popup is replaced by posting an emulator Firebase ID token to /authorize-complete.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { expect } from 'vitest';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithCredential, type User } from 'firebase/auth';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -23,6 +25,8 @@ const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
 const FIRESTORE_EMULATOR_DOCUMENTS = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/bridge/documents`;
 const AUTH_EMULATOR_ADMIN = `${AUTH_EMULATOR_URL}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
 const EMULATOR_OWNER_GOOGLE: GoogleAccount = { sub: 'emulator-owner-google', email: 'owner@bridge.test' };
+// Token expiry has one-second resolution, so wait one second past expires_in.
+const EXPIRY_MARGIN_MS = 1_000;
 
 /** DCR: registers a public PKCE client and returns its client_id. */
 export async function registerClient(clientName = 'oauth test'): Promise<string> {
@@ -90,10 +94,30 @@ export function refresh(clientId: string, refreshToken: string): Promise<Respons
 
 /** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */
 export async function connectAsOwner(): Promise<{ clientId: string; tokens: Tokens }> {
+  return connectWith(await ownerIdToken());
+}
+
+/** Registers a client and signs in through it with this ID token's account, up to tokens. */
+export async function connectWith(idToken: string): Promise<{ clientId: string; tokens: Tokens }> {
   const clientId = await registerClient();
-  const response = await exchangeCode(clientId, await authorizeWith(clientId, await ownerIdToken()));
+  const response = await exchangeCode(clientId, await authorizeWith(clientId, idToken));
   if (response.status !== 200) throw new Error(`token exchange failed: ${response.status}`);
   return { clientId, tokens: (await response.json()) as Tokens };
+}
+
+/** Refreshes and expects success: the client's new tokens. */
+export async function refreshTokens(clientId: string, refreshToken: string): Promise<Tokens> {
+  const response = await refresh(clientId, refreshToken);
+  expect(response.status).toBe(200);
+  return (await response.json()) as Tokens;
+}
+
+/** Waits out the access token's advertised lifetime, then proves the MCP endpoint rejects it. */
+export async function expectExpiredAfterLifetime(tokens: Tokens): Promise<void> {
+  await sleep(tokens.expires_in * 1_000 + EXPIRY_MARGIN_MS);
+  const response = await postMcp(`Bearer ${tokens.access_token}`);
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toContain('invalid_token');
 }
 
 /**
@@ -140,6 +164,11 @@ export async function signInWithGoogle(account: GoogleAccount): Promise<{ user: 
 export async function deleteEmulatorUser(uid: string): Promise<void> {
   const response = await emulatorAdmin('accounts:delete', { localId: uid });
   if (!response.ok) throw new Error(`auth emulator delete failed: ${response.status}`);
+}
+
+export async function disableEmulatorUser(uid: string): Promise<void> {
+  const response = await emulatorAdmin('accounts:update', { localId: uid, disableUser: true });
+  if (!response.ok) throw new Error(`auth emulator disable failed: ${response.status}`);
 }
 
 /** The bridge's `oauthClients` record for a client id (Firestore REST field values), or undefined if none. */

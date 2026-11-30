@@ -50,7 +50,7 @@ Feature: Owner-Locked MCP Connector
   # TSM002: Staying Connected and Being Cut Off
   #---------------------------------------------------------------------------
 
-  @TS003 @happyPath @status_pending
+  @TS003 @happyPath @status_done
   Scenario: A connected client keeps calling tools across expired access tokens without the owner signing in again
     Given a client has connected and the owner has signed in once
     And the client's access token has expired
@@ -61,7 +61,7 @@ Feature: Owner-Locked MCP Connector
     Then the client again receives working tokens
     And the owner never sees the consent page or a sign-in prompt again
 
-  @TS004 @happyPath @status_pending
+  @TS004 @happyPath @status_done
   Scenario Outline: The owner cuts off every connected client by <action> their account
     Given two clients have connected and the owner has signed in on each
     When the owner's account is <state>
