@@ -123,6 +123,7 @@ Feature: Owner-Locked MCP Connector
   # TSM005: Connecting a Client — Misused Codes and Tokens
   #---------------------------------------------------------------------------
 
+  # Intended: the genuine access token surviving a sign-in code replay is by design; stateless tokens cannot be revoked (OAuth 2.1 SHOULD-revoke does not apply).
   @TS008 @errorPath @status_pending
   Scenario Outline: A client that <misuse> is refused and its genuine tokens keep working
     Given the bridge is running on the emulator suite behind its public address
@@ -143,6 +144,7 @@ Feature: Owner-Locked MCP Connector
   # TSM006: Connecting a Client — Hostile and Malformed Client Input
   #---------------------------------------------------------------------------
 
+  # Not an emulator scenario: the published-identity fetch timeout must be covered by a unit-level test of the fetch guard (added with TS009).
   @TS009 @errorPath @status_pending
   Scenario Outline: A published identity that <problem> is refused before consent and no registration is created
     Given the bridge is running on the emulator suite behind its public address
