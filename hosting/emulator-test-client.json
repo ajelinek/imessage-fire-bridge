@@ -1,8 +1,0 @@
-{
-  "client_id": "http://127.0.0.1:5002/emulator-test-client.json",
-  "client_name": "Fire Bridge emulator test client",
-  "redirect_uris": ["http://127.0.0.1:7777/callback"],
-  "grant_types": ["authorization_code", "refresh_token"],
-  "response_types": ["code"],
-  "token_endpoint_auth_method": "none"
-}

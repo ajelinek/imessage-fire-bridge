@@ -12,9 +12,12 @@ import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
 export type Tokens = { access_token: string; refresh_token: string; expires_in: number; token_type: string };
 export type GoogleAccount = { sub: string; email: string };
 export type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
-export type Approval = { code: string; codeVerifier: string; redirect: URL };
+type CodeGrant = { code: string; codeVerifier: string };
+export type Approval = CodeGrant & { redirect: URL };
 /** A connected client: its id, the tokens it was issued, and the sign-in code it exchanged for them. */
 export type Connection = { clientId: string; tokens: Tokens; approval: Approval };
+/** How post() encodes the body, and any extra request headers. */
+type PostOptions = { as?: 'form' | 'json'; headers?: Record<string, string> };
 /** A status the consent page renders: its data-state, bold prefix and message. */
 type PageStatus = { state: string; prefix: string; message: string };
 /** The refusal states the consent page's script runs on: a refused sign-in (for these response statuses)
@@ -25,6 +28,8 @@ export type ConsentPageData = {
 };
 export type McpEra = 'modern' | 'legacy';
 export type FirestoreFields = Record<string, unknown>;
+/** A Firestore REST document: its full resource name, field values and last update time. */
+export type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
 type RecordedMessage = { headers: Headers; body: unknown };
 /** One HTTP request an MCP client made, and the response once it arrived. */
 export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
@@ -39,7 +44,12 @@ const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
 
 const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
-const FIRESTORE_EMULATOR_DOCUMENTS = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/bridge/documents`;
+const FIRESTORE_EMULATOR_API = 'http://127.0.0.1:8080/v1';
+const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/bridge/documents`;
+// The emulators' admin credential (bypasses security rules).
+const EMULATOR_OWNER_HEADERS = { authorization: 'Bearer owner' };
+// The suite stores well under this many client records; listing them is one page.
+const RECORD_PAGE_SIZE = 1_000;
 const AUTH_EMULATOR_ADMIN = `${AUTH_EMULATOR_URL}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
 const EMULATOR_OWNER_GOOGLE: GoogleAccount = { sub: 'emulator-owner-google', email: 'owner@bridge.test' };
 // Token expiry has one-second resolution, so wait one second past expires_in.
@@ -47,14 +57,19 @@ const EXPIRY_MARGIN_MS = 1_000;
 
 /** DCR: registers a public PKCE client and returns its client_id. */
 export async function registerClient(clientName = 'oauth test'): Promise<string> {
-  const response = await post('/register', {
+  const response = await requestRegistration(clientName);
+  if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
+  return ((await response.json()) as { client_id: string }).client_id;
+}
+
+/** DCR: POST /register for a public PKCE client, returning the bridge's response as is. */
+export function requestRegistration(clientName: string): Promise<Response> {
+  return post('/register', {
     client_name: clientName,
     redirect_uris: [REDIRECT_URI],
     token_endpoint_auth_method: 'none',
     grant_types: ['authorization_code', 'refresh_token'],
   });
-  if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
-  return ((await response.json()) as { client_id: string }).client_id;
 }
 
 /** GET /authorize with a fresh PKCE pair; returns the consent page and its signed pending request. */
@@ -85,7 +100,7 @@ export function consentPageData(html: string): ConsentPageData {
 
 /** POST /authorize-complete as the page would after Google sign-in. */
 export function completeAuthorization(pending: string, idToken: string): Promise<Response> {
-  return post('/authorize-complete', { pending, idToken }, 'json');
+  return post('/authorize-complete', { pending, idToken }, { as: 'json' });
 }
 
 /** Runs consent + sign-in and returns the code from the redirect, plus the PKCE verifier. */
@@ -101,15 +116,13 @@ export async function approveAuthorization({ pending, codeVerifier }: Authorizat
   return { code: redirect.searchParams.get('code') ?? '', codeVerifier, redirect };
 }
 
-export function exchangeCode(clientId: string, input: { code: string; codeVerifier: string }): Promise<Response> {
-  return post('/token', {
-    grant_type: 'authorization_code',
-    code: input.code,
-    code_verifier: input.codeVerifier,
-    client_id: clientId,
-    redirect_uri: REDIRECT_URI,
-    resource: MCP_URL.href,
-  });
+export function exchangeCode(clientId: string, input: CodeGrant): Promise<Response> {
+  return post('/token', { ...codeGrantBody(input), client_id: clientId });
+}
+
+/** POST /token for this code as a client_secret_basic client: its credentials only in `Authorization: Basic`. */
+export function exchangeCodeWithBasicAuth(credentials: string, input: CodeGrant): Promise<Response> {
+  return post('/token', codeGrantBody(input), { headers: { authorization: `Basic ${credentials}` } });
 }
 
 export function refresh(clientId: string, refreshToken: string): Promise<Response> {
@@ -233,6 +246,25 @@ export function clientRecord(clientId: string): Promise<FirestoreFields | undefi
   return firestoreRecord(`oauthClients/${createHash('sha256').update(clientId).digest('hex')}`);
 }
 
+/** Every `oauthClients` record, as the Firestore emulator lists it (name, fields and update time). */
+export async function clientRecords(): Promise<FirestoreDocument[]> {
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/oauthClients?pageSize=${RECORD_PAGE_SIZE}`, { headers: EMULATOR_OWNER_HEADERS });
+  if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
+  const { documents = [], nextPageToken } = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
+  if (nextPageToken) throw new Error(`more than ${RECORD_PAGE_SIZE} oauthClients records`);
+  return documents;
+}
+
+/** Deletes every self-registration still waiting for its first sign-in (expireAt in the future). */
+export async function deletePendingRegistrations(): Promise<void> {
+  const now = Date.now();
+  const pending = (await clientRecords()).filter((record) => (timestampMillis(record.fields, 'expireAt') ?? 0) > now);
+  for (const { name } of pending) {
+    const response = await fetch(`${FIRESTORE_EMULATOR_API}/${name}`, { method: 'DELETE', headers: EMULATOR_OWNER_HEADERS });
+    if (!response.ok) throw new Error(`firestore emulator delete failed: ${response.status}`);
+  }
+}
+
 /** The bridge's single-use marker for an authorization code (Firestore REST field values), or undefined if none. */
 export function codeMarker(code: string): Promise<FirestoreFields | undefined> {
   return firestoreRecord(`oauthCodes/${jwtPayload(code)['jti']}`);
@@ -254,17 +286,21 @@ export function randomVerifier(): string {
 }
 
 async function firestoreRecord(path: string): Promise<FirestoreFields | undefined> {
-  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}`, { headers: { authorization: 'Bearer owner' } });
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}`, { headers: EMULATOR_OWNER_HEADERS });
   if (response.status === 404) return undefined;
   if (!response.ok) throw new Error(`firestore emulator read failed: ${response.status}`);
   return ((await response.json()) as { fields?: FirestoreFields }).fields ?? {};
 }
 
-function post(path: string, body: Record<string, string | string[]>, as: 'form' | 'json' = 'form'): Promise<Response> {
+function codeGrantBody({ code, codeVerifier }: CodeGrant): Record<string, string> {
+  return { grant_type: 'authorization_code', code, code_verifier: codeVerifier, redirect_uri: REDIRECT_URI, resource: MCP_URL.href };
+}
+
+function post(path: string, body: Record<string, string | string[]>, { as = 'form', headers = {} }: PostOptions = {}): Promise<Response> {
   const isJson = as === 'json' || Object.values(body).some(Array.isArray);
   return fetch(new URL(path, PUBLIC_BASE_URL), {
     method: 'POST',
-    headers: { 'content-type': isJson ? 'application/json' : 'application/x-www-form-urlencoded' },
+    headers: { ...headers, 'content-type': isJson ? 'application/json' : 'application/x-www-form-urlencoded' },
     body: isJson ? JSON.stringify(body) : new URLSearchParams(body as Record<string, string>).toString(),
   });
 }
@@ -298,7 +334,7 @@ async function ensureEmulatorOwner(): Promise<void> {
 function emulatorAdmin(method: string, body: unknown): Promise<Response> {
   return fetch(`${AUTH_EMULATOR_ADMIN}/${method}`, {
     method: 'POST',
-    headers: { authorization: 'Bearer owner', 'content-type': 'application/json' },
+    headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
 }

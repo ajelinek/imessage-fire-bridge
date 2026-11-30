@@ -48,6 +48,13 @@
     "ignore": [
       "**/.*"
     ],
+    "redirects": [
+      {
+        "source": "/emulator-test/redirected-client.json",
+        "destination": "/emulator-test/redirect-target.json",
+        "type": 302
+      }
+    ],
     "rewrites": [
       {
         "source": "/.well-known/**",

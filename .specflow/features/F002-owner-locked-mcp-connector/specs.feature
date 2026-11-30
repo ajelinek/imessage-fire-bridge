@@ -145,7 +145,7 @@ Feature: Owner-Locked MCP Connector
   #---------------------------------------------------------------------------
 
   # Not an emulator scenario: the published-identity fetch timeout must be covered by a unit-level test of the fetch guard (added with TS009).
-  @TS009 @errorPath @status_pending
+  @TS009 @errorPath @status_done
   Scenario Outline: A published identity that <problem> is refused before consent and no registration is created
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -163,7 +163,7 @@ Feature: Owner-Locked MCP Connector
       | serves an identity document larger than the bridge accepts                |
       | serves an identity document that declares a different client identity     |
 
-  @TS010 @errorPath @status_pending
+  @TS010 @errorPath @status_done
   Scenario: Self-registrations beyond the cap are refused and existing registrations are untouched
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -174,7 +174,7 @@ Feature: Owner-Locked MCP Connector
     And every registration stored before the attempt is unchanged
     And a client that registered before the cap was reached can still connect and call the identity tool as the owner
 
-  @TS011 @edgePath @status_pending
+  @TS011 @edgePath @status_done
   Scenario Outline: A client sending <input> gets a clean sign-in error and the bridge keeps serving
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

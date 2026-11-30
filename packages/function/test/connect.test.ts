@@ -22,9 +22,9 @@ import {
 const CLIENT_NAME = 'Claude <Desktop> & "Co"';
 const ESCAPED_CLIENT_NAME = 'Claude &lt;Desktop&gt; &amp; &quot;Co&quot;';
 const RETURN_HOST = '127.0.0.1:7777';
-// Served by the Hosting emulator from hosting/emulator-test-client.json. Prod also publishes that file but
+// Served by the Hosting emulator from hosting/emulator-test/client.json. Prod also publishes that file but
 // refuses it: it is http, and the http allowance exists only under the Functions emulator.
-const IDENTITY_URL = new URL('/emulator-test-client.json', PUBLIC_BASE_URL).href;
+const IDENTITY_URL = new URL('/emulator-test/client.json', PUBLIC_BASE_URL).href;
 const IDENTITY_NAME = 'Fire Bridge emulator test client';
 
 test('a self-registering client connects from the bridge URL alone and calls whoami as the owner @TS001 @happyPath', async () => {

@@ -5,7 +5,8 @@ export const DEPLOY_POLICIES = Object.freeze({
   firestoreDatabase: 'bridge',
   /**
    * Firestore TTL: used single-use code markers, and self-registrations that never completed a sign-in,
-   * are deleted once their `expireAt` passes (src/oauth.ts sets and clears it).
+   * are deleted once their `expireAt` passes (src/oauth/clients.ts sets a registration's; src/oauth.ts sets a
+   * code marker's and clears a registration's once it completes a sign-in).
    */
   ttl: [
     { collectionGroup: 'oauthCodes', field: 'expireAt' },
