@@ -13,6 +13,7 @@ import {
   postMcp,
   PUBLIC_BASE_URL,
   registerClient,
+  RESOURCE_METADATA_URL,
   STATE,
   startAuthorization,
   type Tokens,
@@ -33,11 +34,10 @@ test('a self-registering client connects from the bridge URL alone and calls who
   // When the client calls without signing in, it is pointed at the resource metadata.
   const unauthenticated = await postMcp();
   expect(unauthenticated.status).toBe(401);
-  const resourceMetadataUrl = `${PUBLIC_BASE_URL.origin}/.well-known/oauth-protected-resource/mcp`;
-  expect(unauthenticated.headers.get('www-authenticate')).toContain(`resource_metadata="${resourceMetadataUrl}"`);
+  expect(unauthenticated.headers.get('www-authenticate')).toContain(`resource_metadata="${RESOURCE_METADATA_URL}"`);
 
   // Both metadata documents are at the root of the public address.
-  const resource = (await (await fetch(resourceMetadataUrl)).json()) as Record<string, unknown>;
+  const resource = (await (await fetch(RESOURCE_METADATA_URL)).json()) as Record<string, unknown>;
   expect(resource).toMatchObject({ resource: MCP_URL.href, authorization_servers: [PUBLIC_BASE_URL.href] });
   const server = (await (await fetch(new URL('/.well-known/oauth-authorization-server', PUBLIC_BASE_URL))).json()) as Record<string, unknown>;
   expect(server).toMatchObject({

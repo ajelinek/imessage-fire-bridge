@@ -13,6 +13,8 @@ export type Tokens = { access_token: string; refresh_token: string; expires_in: 
 export type GoogleAccount = { sub: string; email: string };
 export type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
 export type Approval = { code: string; codeVerifier: string; redirect: URL };
+/** A connected client: its id, the tokens it was issued, and the sign-in code it exchanged for them. */
+export type Connection = { clientId: string; tokens: Tokens; approval: Approval };
 /** A status the consent page renders: its data-state, bold prefix and message. */
 type PageStatus = { state: string; prefix: string; message: string };
 /** The refusal states the consent page's script runs on: a refused sign-in (for these response statuses)
@@ -31,6 +33,8 @@ export type HttpExchange = RecordedMessage & { method: string; response?: Record
 export const EMULATOR_OWNER_UID = 'emulator-owner';
 export const PUBLIC_BASE_URL = new URL(process.env['PUBLIC_URL'] ?? 'http://127.0.0.1:5002');
 export const MCP_URL = new URL('/mcp', PUBLIC_BASE_URL);
+/** Where an unauthenticated MCP call is pointed: the resource metadata, at the root of the public address. */
+export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oauth-protected-resource/mcp`;
 const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
 
@@ -113,16 +117,17 @@ export function refresh(clientId: string, refreshToken: string): Promise<Respons
 }
 
 /** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */
-export async function connectAsOwner(): Promise<{ clientId: string; tokens: Tokens }> {
+export async function connectAsOwner(): Promise<Connection> {
   return connectWith(await ownerIdToken());
 }
 
 /** Registers a client and signs in through it with this ID token's account, up to tokens. */
-export async function connectWith(idToken: string): Promise<{ clientId: string; tokens: Tokens }> {
+export async function connectWith(idToken: string): Promise<Connection> {
   const clientId = await registerClient();
-  const response = await exchangeCode(clientId, await authorizeWith(clientId, idToken));
+  const approval = await authorizeWith(clientId, idToken);
+  const response = await exchangeCode(clientId, approval);
   if (response.status !== 200) throw new Error(`token exchange failed: ${response.status}`);
-  return { clientId, tokens: (await response.json()) as Tokens };
+  return { clientId, tokens: (await response.json()) as Tokens, approval };
 }
 
 /** Refreshes and expects success: the client's new tokens. */
@@ -138,10 +143,11 @@ export async function expectInvalidGrant(response: Response): Promise<void> {
   expect(((await response.json()) as { error: string }).error).toBe('invalid_grant');
 }
 
-/** Expects the MCP endpoint's rejection: status 401 advertising invalid_token. */
+/** Expects the MCP endpoint's rejection: status 401 advertising invalid_token and the resource metadata. */
 export function expectInvalidToken(response: Response): void {
   expect(response.status).toBe(401);
   expect(response.headers.get('www-authenticate')).toContain('invalid_token');
+  expect(response.headers.get('www-authenticate')).toContain(`resource_metadata="${RESOURCE_METADATA_URL}"`);
 }
 
 /** Waits out the access token's advertised lifetime, then proves the MCP endpoint rejects it. */

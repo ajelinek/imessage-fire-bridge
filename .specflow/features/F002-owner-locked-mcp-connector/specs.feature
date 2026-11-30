@@ -124,7 +124,7 @@ Feature: Owner-Locked MCP Connector
   #---------------------------------------------------------------------------
 
   # Intended: the genuine access token surviving a sign-in code replay is by design; stateless tokens cannot be revoked (OAuth 2.1 SHOULD-revoke does not apply).
-  @TS008 @errorPath @status_pending
+  @TS008 @errorPath @status_done
   Scenario Outline: A client that <misuse> is refused and its genuine tokens keep working
     Given the bridge is running on the emulator suite behind its public address
     And a client has connected and the owner has signed in
