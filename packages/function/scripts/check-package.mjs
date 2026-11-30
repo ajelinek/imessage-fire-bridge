@@ -6,9 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { DEPLOY_DIR } from './package.mjs';
+import { CONFIG_FILE, DEPLOY_DIR } from './package.mjs';
 
-const SKIPPED = /^(node_modules|\.env.*|\.secret.*)$/;
 const INSTALLS = [['--prod'], []];
 // `pnpm run` exports the workspace's settings (overrides, injectWorkspacePackages...) as npm_config_* vars;
 // drop them so the install sees only the generated directory's own config, as Cloud Build does.
@@ -20,7 +19,7 @@ for (const flags of INSTALLS) frozenInstall(flags);
 function frozenInstall(flags) {
   const copy = mkdtempSync(join(tmpdir(), 'bridge-function-'));
   try {
-    cpSync(DEPLOY_DIR, copy, { recursive: true, filter: (path) => path === DEPLOY_DIR || !SKIPPED.test(basename(path)) });
+    cpSync(DEPLOY_DIR, copy, { recursive: true, filter: (path) => path === DEPLOY_DIR || !(basename(path) === 'node_modules' || CONFIG_FILE.test(basename(path))) });
     const args = ['install', '--frozen-lockfile', '--prefer-offline', ...flags];
     execFileSync('pnpm', args, { cwd: copy, env: CLEAN_ENV, stdio: 'inherit' });
     console.log(`check-package: pnpm ${args.join(' ')} passed in a clean copy`);

@@ -2,7 +2,7 @@
 // Each request gets a fresh server from the factory (scale-to-zero friendly). responseMode 'json' applies to
 // 2026-07-28 exchanges; stateless 2025-11-25 replies are a one-message event stream that then closes.
 // F002 serves only the identity tool; message tools arrive with the tRPC router (F003/F012).
-import { createMcpHandler, McpServer, type CallToolResult, type McpRequestContext } from '@modelcontextprotocol/server';
+import { createMcpHandler, McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 
 /** Express-mountable `(req, res, parsedBody)` handler; `req.auth` (from the bearer middleware) reaches tools. */
@@ -10,7 +10,7 @@ export const handleMcp = toNodeHandler(createMcpHandler(createServer, { response
   onerror: logMcpError,
 });
 
-function createServer(_ctx: McpRequestContext): McpServer {
+function createServer(): McpServer {
   const server = new McpServer({ name: 'imessage-fire-bridge', version: '0.1.0' });
 
   server.registerTool(

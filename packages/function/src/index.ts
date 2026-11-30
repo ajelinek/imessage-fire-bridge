@@ -79,10 +79,16 @@ function basicClientAuthToBody(req: Request, _res: Response, next: NextFunction)
     const decoded = Buffer.from(match[1], 'base64').toString();
     const split = decoded.indexOf(':');
     if (split > 0) {
-      const body = req.body as Record<string, unknown>;
-      body['client_id'] ??= decodeURIComponent(decoded.slice(0, split));
-      body['client_secret'] ??= decodeURIComponent(decoded.slice(split + 1));
-      console.log(`oauth client auth: client_secret_basic from client=${String(body['client_id'])}`);
+      try {
+        const clientId = decodeURIComponent(decoded.slice(0, split));
+        const clientSecret = decodeURIComponent(decoded.slice(split + 1));
+        const body = req.body as Record<string, unknown>;
+        body['client_id'] ??= clientId;
+        body['client_secret'] ??= clientSecret;
+        console.log(`oauth client auth: client_secret_basic from client=${String(body['client_id'])}`);
+      } catch {
+        // A malformed %-sequence: leave the body alone and let the SDK answer invalid_client.
+      }
     }
   }
   next();

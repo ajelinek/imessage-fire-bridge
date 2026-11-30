@@ -7,7 +7,7 @@
 // Needs the firebase and gcloud CLIs signed in to the project.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isCliEntry } from './cli-entry.mjs';
 import { DEPLOY_POLICIES } from './deploy-policies.mjs';
@@ -53,7 +53,7 @@ function writeParamsIfMissing(projectId) {
   if (existsSync(path)) return;
   mkdirSync(DEPLOY_DIR, { recursive: true });
   writeFileSync(path, `PUBLIC_URL=https://${projectId}.web.app\n`, { mode: 0o600 });
-  console.log(`deploy: set PUBLIC_URL in dist/function/.env.${projectId}`);
+  console.log(`deploy: set PUBLIC_URL in ${relative(REPO_ROOT, path)}`);
 }
 
 async function applyAuthConfig(projectId) {

@@ -13,7 +13,7 @@ import { isCliEntry } from './cli-entry.mjs';
 export const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 export const DEPLOY_DIR = join(REPO_ROOT, 'dist', 'function');
 const FUNCTION_PACKAGE = '@imessage-fire-bridge/function';
-const CONFIG_FILE = /^\.(env|secret)/;
+export const CONFIG_FILE = /^\.(env|secret)/;
 // Only this root workspace setting applies to an installed tree. The root overrides are already resolved
 // into the lockfile, and pnpm refuses a frozen install whose overrides differ from the lockfile's (none).
 const CARRIED_SETTING = 'ignoredBuiltDependencies';

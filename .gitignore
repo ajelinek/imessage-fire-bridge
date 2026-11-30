@@ -5,6 +5,5 @@ packages/*/lib/
 dist/
 *.log
 # Emulator config and secrets (packages/function/scripts/emulator-env.mjs writes them); never commit.
-.env.local
 .env.*
 .secret.local

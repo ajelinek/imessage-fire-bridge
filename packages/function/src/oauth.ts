@@ -1,5 +1,5 @@
-// The function as its own OAuth 2.1 authorization server (D02 "OAuth facade"), ported from the F001 spike
-// onto @modelcontextprotocol/server-legacy/auth (v2 has no authorization-server helpers).
+// The function as its own OAuth 2.1 authorization server (D02 "OAuth facade"), built on
+// @modelcontextprotocol/server-legacy/auth (v2 has no authorization-server helpers).
 // Codes and tokens are HS256 JWTs signed with OAUTH_SIGNING_KEY (Secret Manager). Registered DCR
 // clients live in `oauthClients`; CIMD clients are fetched from their URL client_id on demand.
 // Any Firebase user who signs in gets a code. The lock is the Auth project: client sign-up is disabled,
@@ -38,7 +38,7 @@ export type OAuthConfig = {
 type TokenType = 'req' | 'code' | 'at' | 'rt';
 type Claims = JWTPayload & { typ: TokenType; cid: string };
 type PendingRequest = Claims & { ru: string; cc: string; st?: string; res: string };
-type CodeClaims = PendingRequest & { sub: string };
+type CodeClaims = PendingRequest & { sub: string; jti: string; exp: number };
 type Env = Readonly<Record<string, string | undefined>>;
 
 const CODE_TTL_SECONDS = 5 * 60;
@@ -126,7 +126,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     // idempotent and never fails on a CIMD client's record). A client past expireAt that TTL hasn't
     // deleted yet still works.
     const batch = this.db.batch();
-    batch.create(this.db.collection('oauthCodes').doc(code.jti!), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp! + MARKER_GRACE_SECONDS) });
+    batch.create(this.db.collection('oauthCodes').doc(code.jti), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp + MARKER_GRACE_SECONDS) });
     batch.set(clientRef(this.db, client.client_id), { expireAt: FieldValue.delete() }, { merge: true });
     try {
       await batch.commit();
@@ -229,7 +229,7 @@ class FirestoreClientsStore implements OAuthRegisteredClientsStore {
     const snapshot = await ref.get();
     if (snapshot.get('revoked') === true) return undefined;
     if (isCimdClientId(clientId, this.baseUrl)) {
-      const client = await fetchClientMetadataDocument(clientId, this.baseUrl);
+      const client = await fetchClientMetadataDocument(clientId);
       if (client) await ref.set({ clientId, via: 'cimd', clientName: client.client_name ?? null, lastSeenAt: FieldValue.serverTimestamp() }, { merge: true });
       return client;
     }
@@ -243,7 +243,7 @@ class FirestoreClientsStore implements OAuthRegisteredClientsStore {
         `redirects=${full.redirect_uris.join(',')}`,
     );
     // JSON round trip drops undefined fields, which Firestore rejects. The secret is stored in the
-    // clear here; the real function should store a hash.
+    // clear for now; hashing is a follow-up.
     await clientRef(this.db, full.client_id).set({
       clientId: full.client_id,
       via: 'dcr',
@@ -274,10 +274,10 @@ export function isCimdClientId(clientId: string, baseUrl: URL, env: Env = proces
   return env['FUNCTIONS_EMULATOR'] === 'true' && URL.parse(clientId)?.origin === baseUrl.origin;
 }
 
-/** SEP-991 Client ID Metadata Document: the client_id is an HTTPS URL serving the client's metadata. */
-async function fetchClientMetadataDocument(clientId: string, baseUrl: URL): Promise<OAuthClientInformationFull | undefined> {
-  const url = new URL(clientId);
-  if (!isCimdClientId(clientId, baseUrl) || url.pathname === '/') return undefined;
+/** SEP-991 Client ID Metadata Document: the client_id is a URL (see isCimdClientId) serving the client's metadata. */
+async function fetchClientMetadataDocument(clientId: string): Promise<OAuthClientInformationFull | undefined> {
+  const url = URL.parse(clientId);
+  if (!url || url.pathname === '/') return undefined;
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(CIMD_FETCH_TIMEOUT_MS), headers: { accept: 'application/json' } });
     if (!response.ok) {
