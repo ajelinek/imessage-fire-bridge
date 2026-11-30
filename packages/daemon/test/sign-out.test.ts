@@ -8,7 +8,6 @@
 // of a sign-in the bridge ended, "Sign In…" still starts a new browser sign-in, over that item. A start from a stored
 // sign-in the bridge no longer accepts (@TS017: the owner's account disabled while the app was not running, or the
 // stored sign-in expired) signs out the same way, with no browser.
-import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import {
   deleteClientRecord,
@@ -24,20 +23,17 @@ import { runProcess, type ProcessResult, type RunProcess } from '../src/keychain
 import {
   appItem,
   cancelledUnlockReplay,
-  changesTo,
   chooseFromMenu,
-  createSendRequest,
   deleteAppItem,
   EMULATOR_TOKEN_LIFETIME_S,
   expectConsentPageShowsAppName,
+  expectLinkClosed,
   expectSendRequestWithinBudget,
   launchApp,
   linkOwner,
   menuActionsShown,
   menuShown,
   readAppItem,
-  REALTIME_BUDGET_MS,
-  recordOutboxChanges,
   switchableBridge,
   TOKEN_ENDPOINT_PATH,
   withLaunchedApp,
@@ -299,20 +295,6 @@ test.each(STALE_SIGN_INS)(
     }
   },
 );
-
-/**
- * The live link is closed: the app is signed in to Firebase no more and holds no open send requests, and one created
- * now does not reach it within the realtime budget.
- */
-async function expectLinkClosed(app: BridgeApp): Promise<void> {
-  expect(app.firebaseUser).toBeNull();
-  expect(app.openSendRequests.size).toBe(0);
-  const changes = recordOutboxChanges(app);
-  const request = await createSendRequest();
-  await sleep(REALTIME_BUDGET_MS);
-  expect(changesTo(changes, request.id)).toEqual([]);
-  expect(app.openSendRequests.size).toBe(0);
-}
 
 /**
  * The owner chooses "Sign In…": the menu shows "Signing in…", and the browser opens once since its first `opensBefore`

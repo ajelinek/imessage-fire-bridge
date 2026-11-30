@@ -44,10 +44,10 @@ export type LaunchedApp = {
 };
 /**
  * What a test may set for the launch: the sign-in flow timeout and the outage retry delay, shortened,
- * the bridge's fetch, the check for whether the Mac has a network, and the runner the app's `security` calls go
- * through (recorded either way; the real one when omitted).
+ * the bridge's fetch, the check for whether the Mac has a network, the app's API version, and the runner the app's
+ * `security` calls go through (recorded either way; the real one when omitted).
  */
-type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'fetch' | 'isOnline'> & { run?: RunProcess };
+type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'fetch' | 'isOnline' | 'apiVersion'> & { run?: RunProcess };
 /**
  * A runner on which the owner cancels macOS's prompt to unlock the keychain: until unlock() (and again from lock()),
  * every read of a Keychain item gets `security`'s answer for a cancelled unlock prompt, without starting a process, so
@@ -352,6 +352,20 @@ export async function expectSendRequestWithinBudget(app: BridgeApp): Promise<{ r
   const added = await waitForChange(changes, { id: request.id, type: 'added', status: 'queued' });
   expect(added.at - createdAt).toBeLessThan(REALTIME_BUDGET_MS);
   return { request, changes };
+}
+
+/**
+ * The app holds no live link: it is not signed in to Firebase and holds no open send requests, and one created now
+ * does not reach it within the realtime budget.
+ */
+export async function expectLinkClosed(app: BridgeApp): Promise<void> {
+  expect(app.firebaseUser).toBeNull();
+  expect(app.openSendRequests.size).toBe(0);
+  const changes = recordOutboxChanges(app);
+  const request = await createSendRequest();
+  await delay(REALTIME_BUDGET_MS);
+  expect(changesTo(changes, request.id)).toEqual([]);
+  expect(app.openSendRequests.size).toBe(0);
 }
 
 /**

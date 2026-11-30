@@ -38,17 +38,39 @@ export type LinkOptions = {
   onChange: (change: OutboxChange) => void;
   /** The fetch for the call to the bridge's /firebase-token (Firebase's own traffic does not use it); the global fetch when omitted. */
   fetch?: FetchLike;
+  /** The API version the app tells the bridge it speaks (D04); the shared API_VERSION when omitted, as production does. */
+  apiVersion?: number;
 };
 type OutboxState = { outbox: Map<string, DocumentData>; onChange: LinkOptions['onChange'] };
+/** The body of the bridge's 409 when the app's and the bridge's API versions differ; `apiVersion` is the bridge's. */
+type IncompatibleApiVersionBody = { error?: unknown; apiVersion?: unknown };
+
+/** The bridge refused the link because the app's API version is not the bridge's (D04); it names both. */
+export class ApiVersionMismatchError extends Error {
+  constructor(
+    readonly appVersion: number,
+    readonly bridgeVersion: number,
+  ) {
+    super(`the bridge refused the link: app API v${appVersion}, bridge API v${bridgeVersion}`);
+    this.name = 'ApiVersionMismatchError';
+  }
+}
 
 // Items the Mac may still have to act on (D03 outbox statuses).
 const OPEN_STATUSES = ['scheduled', 'queued', 'retry_wait', 'claimed', 'sending'];
 // The database id the bridge's rules and function use (firebase.json firestore[0].database).
 const DATABASE_ID = 'bridge';
+// How /firebase-token refuses an app whose API version is not the bridge's (packages/function/src/index.ts).
+const INCOMPATIBLE_API_VERSION_STATUS = 409;
+const INCOMPATIBLE_API_VERSION_ERROR = 'incompatible_api_version';
 
-/** Opens the link; resolves once the outbox listener has delivered its first snapshot. */
-export async function openLink({ bridge, accessToken, logger, onChange, fetch: bridgeFetch }: LinkOptions): Promise<Link> {
-  const customToken = await firebaseToken(bridge.baseUrl, accessToken, bridgeFetch);
+/**
+ * Opens the link; resolves once the outbox listener has delivered its first snapshot. Rejects with an
+ * ApiVersionMismatchError, before any Firebase sign-in, when the bridge speaks another API version.
+ */
+export async function openLink(options: LinkOptions): Promise<Link> {
+  const { bridge, logger, onChange } = options;
+  const customToken = await firebaseToken(options);
   const app = initializeApp(WEB_CONFIG, `bridge-link-${randomUUID()}`);
   try {
     const { auth, db } = connect(app, bridge);
@@ -71,14 +93,26 @@ export async function openLink({ bridge, accessToken, logger, onChange, fetch: b
   }
 }
 
-async function firebaseToken(baseUrl: URL, accessToken: string, bridgeFetch: FetchLike = fetch): Promise<string> {
-  const response = await bridgeFetch(new URL('/firebase-token', baseUrl), {
+async function firebaseToken({ bridge, accessToken, apiVersion = API_VERSION, fetch: bridgeFetch = fetch }: LinkOptions): Promise<string> {
+  const response = await bridgeFetch(new URL('/firebase-token', bridge.baseUrl), {
     method: 'POST',
     headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ apiVersion: API_VERSION }),
+    body: JSON.stringify({ apiVersion }),
   });
-  if (!response.ok) throw new Error(`/firebase-token refused: HTTP ${response.status}`);
+  if (!response.ok) throw await tokenRefusal(response, apiVersion);
   return ((await response.json()) as { customToken: string }).customToken;
+}
+
+/** Why /firebase-token refused: an API-version mismatch names the bridge's version; any other refusal, only its HTTP status. */
+async function tokenRefusal(response: Response, appVersion: number): Promise<Error> {
+  if (response.status === INCOMPATIBLE_API_VERSION_STATUS) {
+    // A body that is not JSON is no mismatch; its parse error is dropped, since it would quote the body.
+    const body = (await response.json().catch(() => undefined)) as IncompatibleApiVersionBody | undefined;
+    if (body?.error === INCOMPATIBLE_API_VERSION_ERROR && typeof body.apiVersion === 'number') {
+      return new ApiVersionMismatchError(appVersion, body.apiVersion);
+    }
+  }
+  return new Error(`/firebase-token refused: HTTP ${response.status}`);
 }
 
 function connect(app: FirebaseApp, { emulators }: BridgeTarget): { auth: Auth; db: Firestore } {

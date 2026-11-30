@@ -432,7 +432,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM008: Linking Across App and Bridge Versions
   #---------------------------------------------------------------------------
 
-  @TS020 @errorPath @status_pending
+  @TS020 @errorPath @status_done
   Scenario Outline: An app on an API version <relation> the bridge's opens no listener and the menu says to <fix>
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
