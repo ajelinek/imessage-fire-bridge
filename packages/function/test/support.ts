@@ -117,12 +117,22 @@ export async function refreshTokens(clientId: string, refreshToken: string): Pro
   return (await response.json()) as Tokens;
 }
 
+/** Expects the token endpoint's rejection: status 400 with the invalid_grant error. */
+export async function expectInvalidGrant(response: Response): Promise<void> {
+  expect(response.status).toBe(400);
+  expect(((await response.json()) as { error: string }).error).toBe('invalid_grant');
+}
+
+/** Expects the MCP endpoint's rejection: status 401 advertising invalid_token. */
+export function expectInvalidToken(response: Response): void {
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toContain('invalid_token');
+}
+
 /** Waits out the access token's advertised lifetime, then proves the MCP endpoint rejects it. */
 export async function expectExpiredAfterLifetime(tokens: Tokens): Promise<void> {
   await sleep(tokens.expires_in * 1_000 + EXPIRY_MARGIN_MS);
-  const response = await postMcp(`Bearer ${tokens.access_token}`);
-  expect(response.status).toBe(401);
-  expect(response.headers.get('www-authenticate')).toContain('invalid_token');
+  expectInvalidToken(await postMcp(`Bearer ${tokens.access_token}`));
 }
 
 /** Calls an MCP tool over Streamable HTTP with a bearer token, on a fresh client of that era. */

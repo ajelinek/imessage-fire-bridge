@@ -29,9 +29,9 @@ test.each(REVISIONS)(
     expect(opening?.response?.body).not.toHaveProperty('error');
     // No JSON-RPC request in the whole exchange failed. A 2025-11-25 client also asks for a standalone
     // event stream (GET); a stateless server declines with 405, the spec's "no stream offered" answer.
-    const [posts, gets] = [recorder.exchanges.filter(isPost), recorder.exchanges.filter((exchange) => !isPost(exchange))];
+    const [posts, nonPosts] = [recorder.exchanges.filter(isPost), recorder.exchanges.filter((exchange) => !isPost(exchange))];
     expect(posts.filter(failed)).toEqual([]);
-    expect(gets.filter(({ method, response }) => method !== 'GET' || response?.status !== 405)).toEqual([]);
+    expect(nonPosts.filter(({ method, response }) => method !== 'GET' || response?.status !== 405)).toEqual([]);
     expect(tools.map(({ name }) => name)).toContain('whoami');
     expect(calls.map(({ structuredContent }) => structuredContent)).toMatchObject([{ uid: EMULATOR_OWNER_UID }, { uid: EMULATOR_OWNER_UID }]);
     // Both calls went over the wire, and no session identifier was given or sent.

@@ -4,7 +4,7 @@
 // The deploy itself, real TTL deletion and the real Auth setting are manual prod checks (spike/SETUP.md).
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { expect, test } from 'vitest';
+import { assert, expect, test } from 'vitest';
 import { DEPLOY_POLICIES } from '../scripts/deploy-policies.mjs';
 import { authConfigRequest, deployCommands } from '../scripts/deploy.mjs';
 import { DEPLOY_DIR, REPO_ROOT } from '../scripts/package.mjs';
@@ -71,7 +71,8 @@ test(
 
     // Then the used code is kept with an expiry time that the deploy's expiry policy covers.
     const markerPolicy = DEPLOY_POLICIES.ttl.find(({ collectionGroup }) => collectionGroup === 'oauthCodes');
-    const markerExpiry = timestampMillis(await codeMarker(approval.code), markerPolicy?.field ?? '');
+    assert(markerPolicy, 'the deploy config has an oauthCodes TTL policy');
+    const markerExpiry = timestampMillis(await codeMarker(approval.code), markerPolicy.field);
     expect(markerExpiry).toBeGreaterThan(Date.now());
     expect(markerExpiry).toBeLessThanOrEqual(Number(jwtPayload(approval.code)['exp']) * 1000 + MARKER_GRACE_MS);
 

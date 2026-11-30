@@ -12,6 +12,7 @@ import {
   disableEmulatorUser,
   EMULATOR_OWNER_UID,
   expectExpiredAfterLifetime,
+  expectInvalidGrant,
   type GoogleAccount,
   refresh,
   refreshTokens,
@@ -104,7 +105,5 @@ async function connectAndConfirm(account: GoogleAccount): Promise<ConnectedClien
 }
 
 async function expectRefreshRejected({ clientId, tokens }: ConnectedClient): Promise<void> {
-  const response = await refresh(clientId, tokens.refresh_token);
-  expect(response.status).toBe(400);
-  expect(((await response.json()) as { error: string }).error).toBe('invalid_grant');
+  await expectInvalidGrant(await refresh(clientId, tokens.refresh_token));
 }
