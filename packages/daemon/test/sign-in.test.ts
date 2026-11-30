@@ -8,12 +8,10 @@ import { clientRecords, EMULATOR_OWNER_UID, ownerIdToken, PUBLIC_BASE_URL } from
 import {
   approveOnConsentPage,
   chooseFromMenu,
-  createTestKeychain,
-  deleteTestKeychain,
   filesContaining,
-  launchApp,
   menuShown,
   readAppItem,
+  withLaunchedApp,
 } from './support.js';
 
 const APP_NAME = 'iMessage Fire Bridge for Mac';
@@ -21,11 +19,9 @@ const APP_NAME = 'iMessage Fire Bridge for Mac';
 test('on first launch the owner signs in once in the browser and the app becomes linked @TS001 @happyPath', async () => {
   // Given: the bridge on the emulator suite, the owner's account, the same API version, an empty Keychain.
   const idToken = await ownerIdToken();
-  const keychain = await createTestKeychain();
-  const { app, browser, logs, commands } = launchApp(keychain);
-  expect(await readAppItem(keychain)).toBeUndefined();
+  await withLaunchedApp(async ({ app, browser, logs, commands }, keychain) => {
+    expect(await readAppItem(keychain)).toBeUndefined();
 
-  try {
     // When the owner launches the app.
     const launched = app.start();
     const consentUrl = await browser.firstOpen;
@@ -70,20 +66,14 @@ test('on first launch the owner signs in once in the browser and the app becomes
     expect(logs.filter((line) => secrets.some((secret) => line.includes(secret)))).toEqual([]);
     expect(commands.length).toBeGreaterThan(0);
     expect(commands.filter((argv) => encodedSecrets.some((secret) => argv.join(' ').includes(secret)))).toEqual([]);
-  } finally {
-    await app.stop();
-    await deleteTestKeychain(keychain);
-  }
+  });
 });
 
 test('the owner reopens the sign-in page from the menu and finishes signing in there @TS002 @happyPath', async () => {
   // Given: the bridge on the emulator suite, the owner's account, an empty Keychain, and the app launched and
   // signing in, its first sign-in page never loaded (the tab was closed).
   const idToken = await ownerIdToken();
-  const keychain = await createTestKeychain();
-  const { app, browser } = launchApp(keychain);
-
-  try {
+  await withLaunchedApp(async ({ app, browser }, keychain) => {
     const launched = app.start();
     const consentUrl = await browser.firstOpen;
     expect(menuShown(app).lines[0]).toBe('Signing in…');
@@ -100,14 +90,10 @@ test('the owner reopens the sign-in page from the menu and finishes signing in t
     expect(await clientRecords()).toHaveLength(registrationCount);
 
     // When the owner signs in with Google and approves the app on the reopened page.
-    const reopened = browser.opened[1] ?? consentUrl;
-    await approveOnConsentPage(await (await fetch(reopened)).text(), idToken);
+    await approveOnConsentPage(await (await fetch(consentUrl)).text(), idToken);
     await launched;
 
     // Then the menu shows "Linked".
     expect(menuShown(app).lines[0]).toBe('Linked');
-  } finally {
-    await app.stop();
-    await deleteTestKeychain(keychain);
-  }
+  });
 });

@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
-import { completeAuthorization, consentPageData, ownerIdToken, writeFirestoreDocument } from '../../function/test/support.js';
+import { approvalRedirect, ownerIdToken, pendingRequest, writeFirestoreDocument } from '../../function/test/support.js';
 import { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { KEYCHAIN_SERVICE, runProcess, type RunProcess } from '../src/keychain.js';
@@ -45,6 +46,8 @@ export type TestSendRequest = { id: string; to: string; text: string };
 export type SeenChange = OutboxChange & { at: number };
 
 const SECURITY = '/usr/bin/security';
+/** The account of the app's Keychain item for the emulator bridge. */
+export const APP_KEYCHAIN_ACCOUNT = bridgeTarget('emulator').baseUrl.host;
 // Unlocks only the throwaway test keychain; it is not an app secret.
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
@@ -68,9 +71,8 @@ export async function deleteTestKeychain({ dir, path }: TestKeychain): Promise<v
 
 /** The app's Keychain item for the emulator bridge, parsed, or undefined when the item does not exist. */
 export async function readAppItem(keychain: TestKeychain): Promise<Record<string, unknown> | undefined> {
-  const account = bridgeTarget('emulator').baseUrl.host;
   try {
-    const { stdout } = await run(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account, '-w', keychain.path]);
+    const { stdout } = await run(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', APP_KEYCHAIN_ACCOUNT, '-w', keychain.path]);
     return JSON.parse(stdout) as Record<string, unknown>;
   } catch {
     return undefined;
@@ -111,6 +113,21 @@ export function launchApp(keychain: TestKeychain): LaunchedApp {
   return { app, browser: { opened, firstOpen }, logs, commands, exits };
 }
 
+/**
+ * Runs the test body on an app launched on a fresh test keychain; stops the app, then deletes the keychain,
+ * however the body ends, so no step of the body can leave the throwaway keychain behind.
+ */
+export async function withLaunchedApp(body: (launched: LaunchedApp, keychain: TestKeychain) => Promise<void>): Promise<void> {
+  const keychain = await createTestKeychain();
+  const launched = launchApp(keychain);
+  try {
+    await body(launched, keychain);
+  } finally {
+    await launched.app.stop();
+    await deleteTestKeychain(keychain);
+  }
+}
+
 /** The owner signs in on the launched app's consent page; resolves once the app is linked. */
 export async function linkOwner({ app, browser }: LaunchedApp): Promise<void> {
   const idToken = await ownerIdToken();
@@ -147,16 +164,16 @@ export function recordOutboxChanges(app: BridgeApp): SeenChange[] {
   return seen;
 }
 
-/** The first recorded change matching all of these fields, once it arrives (within the realtime budget unless told otherwise). */
-export function waitForChange(seen: SeenChange[], expected: Partial<OutboxChange>, timeoutMs = REALTIME_BUDGET_MS): Promise<SeenChange> {
+/** The first recorded change matching all of these fields, once it arrives (within the realtime budget). */
+export function waitForChange(seen: SeenChange[], expected: Partial<OutboxChange>): Promise<SeenChange> {
   const entries = Object.entries(expected) as [keyof OutboxChange, string][];
   return vi.waitFor(
     () => {
       const change = seen.find((candidate) => entries.every(([field, value]) => candidate[field] === value));
-      if (!change) throw new Error(`no outbox change ${JSON.stringify(expected)} within ${timeoutMs} ms`);
+      if (!change) throw new Error(`no outbox change ${JSON.stringify(expected)} within ${REALTIME_BUDGET_MS} ms`);
       return change;
     },
-    { timeout: timeoutMs, interval: 20 },
+    { timeout: REALTIME_BUDGET_MS, interval: 20 },
   );
 }
 
@@ -191,6 +208,13 @@ export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } 
   return { lines: items.slice(0, 2).map((item) => item.label ?? ''), tooltip };
 }
 
+/** Clicks this menu item as the owner would; throws when there is no item or it has no click handler. */
+export function clickMenuItem(item: MenuItemConstructorOptions | undefined): void {
+  if (!item?.click) throw new Error(`the menu item "${item?.label}" cannot be chosen`);
+  // Electron passes the item, window and event; the menu's handlers use none of them.
+  (item.click as () => void)();
+}
+
 /** Clicks the enabled menu item with this label, as the owner would; resolves once the app has acted on it. */
 export async function chooseFromMenu(app: BridgeApp, label: string): Promise<void> {
   const actions: Promise<void>[] = [];
@@ -200,17 +224,14 @@ export async function chooseFromMenu(app: BridgeApp, label: string): Promise<voi
     reopenSignIn: () => actions.push(app.reopenSignIn()),
   });
   const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
-  if (!item?.click) throw new Error(`the menu has no enabled "${label}" item`);
-  // Electron passes the item, window and event; the menu's handlers use none of them.
-  (item.click as () => void)();
+  if (!item) throw new Error(`the menu has no enabled "${label}" item`);
+  clickMenuItem(item);
   await Promise.all(actions);
 }
 
 /** The owner signs in with Google and approves on this consent page; the browser follows the redirect back to the app. */
 export async function approveOnConsentPage(html: string, idToken: string): Promise<void> {
-  const approval = await completeAuthorization(consentPageData(html).pending, idToken);
-  if (!approval.ok) throw new Error(`approval refused: HTTP ${approval.status}`);
-  const { redirect } = (await approval.json()) as { redirect: string };
+  const redirect = await approvalRedirect(pendingRequest(html), idToken);
   const returned = await fetch(redirect);
   if (!returned.ok) throw new Error(`the app's return address answered HTTP ${returned.status}`);
 }

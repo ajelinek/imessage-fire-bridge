@@ -1,5 +1,6 @@
 // Emulator-suite helpers: an MCP client's OAuth flow (self-registered or by published identity) against
-// the Hosting emulator, owner sign-in on the Auth emulator, and the bridge's client records in Firestore. Trimmed from spike/src/scripts/lib.ts (emulator paths only).
+// the Hosting emulator, owner sign-in on the Auth emulator, the Mac app's /firebase-token exchange and Firebase
+// session, and the bridge's client records and Firestore document writes. Trimmed from spike/src/scripts/lib.ts (emulator paths only).
 // The Google popup is replaced by posting an emulator Firebase ID token to /authorize-complete.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -31,10 +32,9 @@ export type Connection = { clientId: string; tokens: Tokens; approval: Approval 
 type PostOptions = { as?: 'form' | 'json'; headers?: Record<string, string> };
 /** A status the consent page renders: its data-state, bold prefix and message. */
 type PageStatus = { state: string; prefix: string; message: string };
-/** The data the consent page's script runs on: the signed pending request it posts on approval, a refused
- * sign-in (for these response statuses) and a disabled account (for this error in the reply; terminal hides the retry button). */
+/** The refusal states the consent page's script runs on: a refused sign-in (for these response statuses)
+ * and a disabled account (for this error in the reply; terminal hides the retry button). */
 type ConsentPageData = {
-  pending: string;
   refused?: PageStatus & { statuses: number[] };
   disabled?: PageStatus & { error: string; terminal: boolean };
 };
@@ -121,8 +121,12 @@ export async function startAuthorization(clientId: string, resource = MCP_URL): 
   }).toString();
   const page = await fetch(url);
   const html = await page.text();
-  const pending = html.match(/"pending":"([^"]+)"/)?.[1] ?? '';
-  return { codeVerifier, resource, pending, page, html };
+  return { codeVerifier, resource, pending: pendingRequest(html), page, html };
+}
+
+/** The signed pending request a consent page posts on approval; empty when the page carries none. */
+export function pendingRequest(html: string): string {
+  return html.match(/"pending":"([^"]+)"/)?.[1] ?? '';
 }
 
 /** The data the consent page's script runs on, read from the data served in the page. */
@@ -144,10 +148,15 @@ export async function authorizeWith(clientId: string, idToken: string, resource 
 
 /** The owner signs in and approves the request shown on this consent page. */
 export async function approveAuthorization({ pending, codeVerifier, resource }: Authorization, idToken: string): Promise<Approval> {
+  const redirect = await approvalRedirect(pending, idToken);
+  return { code: redirect.searchParams.get('code') ?? '', codeVerifier, resource, redirect };
+}
+
+/** The owner approves this pending request; returns the address the browser is sent back to. */
+export async function approvalRedirect(pending: string, idToken: string): Promise<URL> {
   const response = await completeAuthorization(pending, idToken);
   if (response.status !== 200) throw new Error(`authorize-complete failed: ${response.status}`);
-  const redirect = new URL(((await response.json()) as { redirect: string }).redirect);
-  return { code: redirect.searchParams.get('code') ?? '', codeVerifier, resource, redirect };
+  return new URL(((await response.json()) as { redirect: string }).redirect);
 }
 
 /** POST /token for this code; a client_secret_post client also sends its secret in the body. */
@@ -175,11 +184,11 @@ export function refresh(clientId: string, refreshToken: string, resource?: URL):
 }
 
 /** POST /firebase-token as the Mac app does: this bearer token, and the app's API version. */
-export function requestFirebaseToken(accessToken: string, apiVersion = API_VERSION): Promise<Response> {
+export function requestFirebaseToken(accessToken: string): Promise<Response> {
   return fetch(new URL('/firebase-token', PUBLIC_BASE_URL), {
     method: 'POST',
     headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ apiVersion }),
+    body: JSON.stringify({ apiVersion: API_VERSION }),
   });
 }
 
@@ -188,10 +197,10 @@ export async function connectAsOwner(): Promise<Connection> {
   return connectWith(await ownerIdToken());
 }
 
-/** Registers a client and signs in through it with this ID token's account, up to tokens. */
-export async function connectWith(idToken: string): Promise<Connection> {
+/** Registers a client and signs in through it with this ID token's account, for this audience, up to tokens. */
+export async function connectWith(idToken: string, resource = MCP_URL): Promise<Connection> {
   const clientId = await registerClient();
-  const approval = await authorizeWith(clientId, idToken);
+  const approval = await authorizeWith(clientId, idToken, resource);
   return { clientId, tokens: await exchangeForTokens(clientId, approval), approval };
 }
 

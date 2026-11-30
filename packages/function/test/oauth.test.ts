@@ -1,4 +1,5 @@
-// OAuth facade regressions (ported from the F001 spike suite), end to end through the Hosting emulator.
+// OAuth facade regressions (ported from the F001 spike suite, plus the F003 base-URL audience regression), end to end
+// through the Hosting emulator.
 // Discovery and the happy-path code exchange are covered by connect.test.ts (@TS001); misused codes and
 // tokens by misuse.test.ts (@TS008).
 import { expect, test } from 'vitest';

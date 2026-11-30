@@ -7,6 +7,7 @@ import { expect, test } from 'vitest';
 import type { AppStatus } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
+import { clickMenuItem } from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
@@ -42,11 +43,11 @@ test.each([
     expect(items[1]).toMatchObject({ label: detailLine, enabled: false });
     // And the menu offers the state's action, which does what it says.
     expect(items[2]?.label).toBe(action);
-    choose(items[2]);
+    clickMenuItem(items[2]);
     expect(chosen).toEqual([intent]);
     // And the menu ends with a separator and Quit with the shortcut ⌘Q.
     expectSeparatorThenQuit(items.slice(3));
-    choose(items[4]);
+    clickMenuItem(items[4]);
     expect(chosen).toEqual([intent, 'quit']);
     // And the menu-bar tooltip names the status.
     expect(tooltip).toBe(`iMessage Fire Bridge: ${statusLine}`);
@@ -68,7 +69,7 @@ test('the menu for the "Linked" state names the bridge and offers no action besi
   expect(items[1]).toMatchObject({ label: `Bridge: ${bridgeHost}`, enabled: false });
   // And the menu offers no action other than Quit with the shortcut ⌘Q, after a separator.
   expectSeparatorThenQuit(items.slice(2));
-  choose(items[3]);
+  clickMenuItem(items[3]);
   expect(chosen).toEqual(['quit']);
   // And the menu-bar tooltip reads "iMessage Fire Bridge: Linked".
   expect(tooltip).toBe('iMessage Fire Bridge: Linked');
@@ -86,12 +87,6 @@ function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)
     reopenSignIn: () => chosen.push('reopenSignIn'),
   };
   return { intents, chosen };
-}
-
-function choose(item: MenuItemConstructorOptions | undefined): void {
-  if (!item?.click) throw new Error(`the menu item "${item?.label}" cannot be chosen`);
-  // Electron passes the item, window and event; the menu's handlers use none of them.
-  (item.click as () => void)();
 }
 
 /** The menu's tail is exactly a separator, then Quit with the shortcut ⌘Q. */

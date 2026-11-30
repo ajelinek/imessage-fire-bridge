@@ -17,9 +17,9 @@ import {
   authorizeWith,
   clientRecord,
   codeMarker,
+  connectWith,
   EMULATOR_OWNER_UID,
   exchangeCode,
-  exchangeForTokens,
   jwtPayload,
   ownerIdToken,
   PUBLIC_BASE_URL,
@@ -99,8 +99,9 @@ test(
     // Given the shared workspace is built, and the owner's account exists and is enabled.
     const idToken = await ownerIdToken();
     // And the owner holds an access token the bridge issued for its base URL, as the Mac app asks.
-    const clientId = await registerClient('mac app link');
-    const { access_token: accessToken } = await exchangeForTokens(clientId, await authorizeWith(clientId, idToken, PUBLIC_BASE_URL));
+    const {
+      tokens: { access_token: accessToken },
+    } = await connectWith(idToken, PUBLIC_BASE_URL);
     const openRequestId = randomUUID();
     await writeFirestoreDocument(`outbox/${openRequestId}`, { status: { stringValue: 'queued' } });
 

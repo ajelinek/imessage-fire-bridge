@@ -3,24 +3,19 @@
 // watches the app's own outbox change feed.
 import { expect, test, vi } from 'vitest';
 import {
-  createTestKeychain,
-  deleteTestKeychain,
   expectSendRequestWithinBudget,
-  launchApp,
   linkOwner,
   menuShown,
   setSendRequestStatus,
   settleAfterCredentialChange,
   waitForChange,
+  withLaunchedApp,
 } from './support.js';
 
 test('open send requests reach the linked app within 2 seconds and their status changes arrive in order @TS003 @happyPath', async () => {
   // Given: the bridge on the emulator suite and the app linked as the owner.
-  const keychain = await createTestKeychain();
-  const launched = launchApp(keychain);
-  const { app, logs } = launched;
-
-  try {
+  await withLaunchedApp(async (launched) => {
+    const { app, logs } = launched;
     await linkOwner(launched);
 
     // When an open send request is created in the bridge's outbox; then the app holds it within 2 seconds.
@@ -50,19 +45,13 @@ test('open send requests reach the linked app within 2 seconds and their status 
     // And no log the app wrote contains the send request's text or recipient.
     expect(logs.length).toBeGreaterThan(0);
     expect(logs.filter((line) => line.includes(request.text) || line.includes(request.to))).toEqual([]);
-  } finally {
-    await app.stop();
-    await deleteTestKeychain(keychain);
-  }
+  });
 });
 
 test('the link keeps delivering send requests after the app\'s Firebase sign-in refreshes @TS004 @happyPath', async () => {
   // Given: the bridge on the emulator suite and the app linked as the owner.
-  const keychain = await createTestKeychain();
-  const launched = launchApp(keychain);
-  const { app } = launched;
-
-  try {
+  await withLaunchedApp(async (launched) => {
+    const { app } = launched;
     await linkOwner(launched);
     const user = app.firebaseUser;
     if (!user) throw new Error('the linked app has no Firebase user');
@@ -88,8 +77,5 @@ test('the link keeps delivering send requests after the app\'s Firebase sign-in 
     // When an open send request is created in the bridge's outbox; then the app holds it within 2 seconds.
     const { request } = await expectSendRequestWithinBudget(app);
     expect(app.openSendRequests.has(request.id)).toBe(true);
-  } finally {
-    await app.stop();
-    await deleteTestKeychain(keychain);
-  }
+  });
 });
