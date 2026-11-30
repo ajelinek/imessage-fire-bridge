@@ -1,0 +1,79 @@
+// One-command deploy (root `pnpm run deploy [--project <id>]`; the default project is .firebaserc's).
+// Publishes the function, Firestore rules and Hosting (firebase.json's predeploy builds and packages
+// dist/function), then applies the policies in deploy-policies.mjs: Firestore TTL, the Auth sign-up lock
+// and the container-image cleanup. Every step is idempotent, so the command is safe to re-run.
+// Firestore indexes are left out: the CLI 409s recreating the text-search index (D04 section 5).
+// Importing this module has no side effects (test/deploy.test.ts reads its plan); only the CLI entry runs it.
+// Needs the firebase and gcloud CLIs signed in to the project.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { parseArgs } from 'node:util';
+import { isCliEntry } from './cli-entry.mjs';
+import { DEPLOY_POLICIES } from './deploy-policies.mjs';
+import { DEPLOY_DIR, REPO_ROOT } from './package.mjs';
+
+const IDENTITY_TOOLKIT_ADMIN = 'https://identitytoolkit.googleapis.com/admin/v2';
+
+/** The CLI steps, in order: publish, then the Firestore TTL and container-image cleanup policies. */
+export function deployCommands(projectId) {
+  const { ttl, artifactCleanupDays } = DEPLOY_POLICIES;
+  const firestoreDatabase = readRepoJson('firebase.json').firestore[0].database;
+  const ttlCommands = ttl.map(({ collectionGroup, field }) => [
+    ...['gcloud', 'firestore', 'fields', 'ttls', 'update', field, `--collection-group=${collectionGroup}`, '--enable-ttl'],
+    ...[`--database=${firestoreDatabase}`, `--project=${projectId}`, '--quiet'],
+  ]);
+  return [
+    ['firebase', 'deploy', '--only', 'functions,firestore:rules,hosting', '--project', projectId],
+    ...ttlCommands,
+    ['firebase', 'functions:artifacts:setpolicy', '--days', String(artifactCleanupDays), '--force', '--project', projectId],
+  ];
+}
+
+/** The Identity Toolkit admin `projects.updateConfig` request that applies the Auth policy. */
+export function authConfigRequest(projectId) {
+  const { authConfig } = DEPLOY_POLICIES;
+  const url = new URL(`${IDENTITY_TOOLKIT_ADMIN}/projects/${projectId}/config`);
+  url.searchParams.set('updateMask', Object.keys(authConfig).map((key) => `client.permissions.${key}`).join(','));
+  return { method: 'PATCH', url, body: { client: { permissions: authConfig } } };
+}
+
+if (isCliEntry(import.meta.url)) await deploy(projectFromArgs());
+
+async function deploy(projectId) {
+  writeParamsIfMissing(projectId);
+  for (const [command, ...args] of deployCommands(projectId)) execFileSync(command, args, { cwd: REPO_ROOT, stdio: 'inherit' });
+  await applyAuthConfig(projectId);
+  console.log(`deploy: ${projectId} is live at https://${projectId}.web.app`);
+}
+
+// Function params are not secrets, but .env* files are never committed: the deploy writes the default
+// PUBLIC_URL into the generated source once, and packaging keeps it (and any owner edits) across rebuilds.
+function writeParamsIfMissing(projectId) {
+  const path = join(DEPLOY_DIR, `.env.${projectId}`);
+  if (existsSync(path)) return;
+  mkdirSync(DEPLOY_DIR, { recursive: true });
+  writeFileSync(path, `PUBLIC_URL=https://${projectId}.web.app\n`, { mode: 0o600 });
+  console.log(`deploy: set PUBLIC_URL in ${relative(REPO_ROOT, path)}`);
+}
+
+async function applyAuthConfig(projectId) {
+  const { method, url, body } = authConfigRequest(projectId);
+  const token = execFileSync('gcloud', ['auth', 'print-access-token'], { encoding: 'utf8' }).trim();
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-goog-user-project': projectId };
+  const response = await fetch(url, { method, headers, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(`deploy: Auth config update failed: HTTP ${response.status} ${await response.text()}`);
+  console.log('deploy: Auth sign-up disabled');
+}
+
+function projectFromArgs() {
+  // pnpm may pass a `--` separator through to the script.
+  const args = process.argv.slice(2).filter((arg) => arg !== '--');
+  const { values } = parseArgs({ args, options: { project: { type: 'string' } } });
+  if (values.project) return values.project;
+  return readRepoJson('.firebaserc').projects.default;
+}
+
+function readRepoJson(name) {
+  return JSON.parse(readFileSync(join(REPO_ROOT, name), 'utf8'));
+}

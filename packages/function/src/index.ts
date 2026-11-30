@@ -1,14 +1,14 @@
-import { nodeHTTPRequestHandler } from '@trpc/server/adapters/node-http';
+// The `api` function: Express wiring for OAuth discovery, the authorization server and the MCP endpoint.
+// Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { createOAuthMetadata, getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
-import { metadataHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/metadata.js';
-import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
-import { getAuth } from 'firebase-admin/auth';
+import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
+import { createOAuthMetadata, InvalidClientError, mcpAuthRouter, metadataHandler } from '@modelcontextprotocol/server-legacy/auth';
 import { onRequest } from 'firebase-functions/https';
 import { defineInt, defineSecret, defineString } from 'firebase-functions/params';
+import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
-import { app as adminApp, appRouter, createContext, db, setAccessTokenVerifier } from './router.js';
+import { hashClientSecret } from './oauth/clients.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
@@ -33,7 +33,7 @@ function buildServer(): Express {
     db,
     adminApp,
   );
-  setAccessTokenVerifier(provider);
+  // v2 resource-server middleware: a verifier OAuthError(InvalidToken) becomes 401 + WWW-Authenticate.
   const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });
 
   const server = express();
@@ -50,35 +50,23 @@ function buildServer(): Express {
     }),
   );
   server.post('/authorize-complete', express.json(), (req, res) => provider.completeAuthorization(req, res));
-  server.use(['/token', '/revoke'], basicClientAuthToBody);
+  server.use(['/token', '/revoke'], basicClientAuthToBody, hashPresentedClientSecret);
+  // Authorization server: the v1 auth router, kept in @modelcontextprotocol/server-legacy (v2 has none).
   // The SDK's limiter is per-instance memory, which means nothing on a scale-to-zero function.
   server.use(
     mcpAuthRouter({
       provider,
       issuerUrl: baseUrl,
       resourceServerUrl: mcpUrl,
-      resourceName: 'iMessage Fire Bridge (F001 spike)',
+      resourceName: 'iMessage Fire Bridge',
       authorizationOptions: { rateLimit: false },
       tokenOptions: { rateLimit: false },
       clientRegistrationOptions: { rateLimit: false, clientSecretExpirySeconds: 0 },
     }),
   );
 
-  server.post('/mcp', bearer, (req, res) => handleMcp(req, res));
-  server.all('/mcp', (_req, res) => {
-    res.set('Allow', 'POST').status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless server)' }, id: null });
-  });
-
-  // D02: the daemon trades its access token for a Firebase custom token for the outbox listener.
-  server.post('/firebase-token', bearer, async (req, res) => {
-    const uid = req.auth?.extra?.['uid'] as string;
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ customToken: await getAuth(adminApp).createCustomToken(uid, { owner: true }) });
-  });
-
-  server.use('/trpc', (req, res) =>
-    nodeHTTPRequestHandler({ router: appRouter, req, res, path: req.path.slice(1), createContext: () => createContext(req.headers.authorization) }),
-  );
+  // Stateless: legacy GET/DELETE get 405 from the handler. Firebase has already parsed the JSON body.
+  server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
@@ -86,22 +74,37 @@ function buildServer(): Express {
 }
 
 // The SDK's token endpoint only reads client_secret_post; accept client_secret_basic too.
-function basicClientAuthToBody(req: Request, _res: Response, next: NextFunction): void {
+function basicClientAuthToBody(req: Request, res: Response, next: NextFunction): void {
   const match = req.headers.authorization?.match(/^Basic (.+)$/i);
-  if (match?.[1] && req.body && typeof req.body === 'object') {
-    const decoded = Buffer.from(match[1], 'base64').toString();
-    const split = decoded.indexOf(':');
-    if (split > 0) {
-      const body = req.body as Record<string, unknown>;
-      body['client_id'] ??= decodeURIComponent(decoded.slice(0, split));
-      body['client_secret'] ??= decodeURIComponent(decoded.slice(split + 1));
-      console.log(`oauth client auth: client_secret_basic from client=${String(body['client_id'])}`);
-    }
+  if (!match?.[1] || !req.body || typeof req.body !== 'object') return next();
+  const decoded = Buffer.from(match[1], 'base64').toString();
+  const split = decoded.indexOf(':');
+  if (split <= 0) return next();
+  try {
+    const clientId = decodeURIComponent(decoded.slice(0, split));
+    const clientSecret = decodeURIComponent(decoded.slice(split + 1));
+    const body = req.body as Record<string, unknown>;
+    body['client_id'] ??= clientId;
+    body['client_secret'] ??= clientSecret;
+    console.log(`oauth client auth: client_secret_basic from client=${String(body['client_id'])}`);
+  } catch {
+    // A malformed %-sequence. The client authenticated in the Authorization header, so RFC 6749
+    // section 5.2 wants 401 invalid_client with a matching challenge (the SDK would answer 400).
+    res.status(401).set('WWW-Authenticate', 'Basic').json(new InvalidClientError('client credentials could not be decoded').toResponseObject());
+    return;
   }
   next();
 }
 
-// Spike evidence: which paths each client hits, and how long requests take (cold starts included).
+// A self-registered client's record holds only a hash of its secret, so the SDK compares hashes: the secret
+// presented in the body (client_secret_post, or client_secret_basic moved there above) is hashed first.
+function hashPresentedClientSecret(req: Request, _res: Response, next: NextFunction): void {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (body && typeof body === 'object' && typeof body['client_secret'] === 'string') body['client_secret'] = hashClientSecret(body['client_secret']);
+  next();
+}
+
+// Which paths each client hits, and how long requests take (cold starts included). Never logs tokens or bodies.
 function logRequest(req: Request, res: Response, next: NextFunction): void {
   const startedAt = Date.now();
   res.on('finish', () => {

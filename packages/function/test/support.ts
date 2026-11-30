@@ -1,0 +1,378 @@
+// Emulator-suite helpers: an MCP client's OAuth flow (self-registered or by published identity) against
+// the Hosting emulator, owner sign-in on the Auth emulator, and the bridge's client records in Firestore. Trimmed from spike/src/scripts/lib.ts (emulator paths only).
+// The Google popup is replaced by posting an emulator Firebase ID token to /authorize-complete.
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { expect } from 'vitest';
+import { deleteApp, initializeApp } from 'firebase/app';
+import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithCredential, type User } from 'firebase/auth';
+import { Client, StreamableHTTPClientTransport, type FetchLike } from '@modelcontextprotocol/client';
+import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
+
+export type Tokens = { access_token: string; refresh_token: string; expires_in: number; token_type: string };
+export type GoogleAccount = { sub: string; email: string };
+type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
+type CodeGrant = { code: string; codeVerifier: string };
+type Approval = CodeGrant & { redirect: URL };
+type TokenEndpointAuthMethod = 'none' | ConfidentialAuthMethod;
+export type ConfidentialAuthMethod = 'client_secret_basic' | 'client_secret_post';
+/** A self-registered confidential client: its id, and the secret and registration reply the bridge returned once. */
+export type ConfidentialClient = {
+  clientId: string;
+  clientSecret: string;
+  registration: Record<string, unknown> & { client_id: string; client_secret: string };
+};
+/** A connected client: its id, the tokens it was issued, and the sign-in code it exchanged for them. */
+export type Connection = { clientId: string; tokens: Tokens; approval: Approval };
+/** How post() encodes the body, and any extra request headers. */
+type PostOptions = { as?: 'form' | 'json'; headers?: Record<string, string> };
+/** A status the consent page renders: its data-state, bold prefix and message. */
+type PageStatus = { state: string; prefix: string; message: string };
+/** The refusal states the consent page's script runs on: a refused sign-in (for these response statuses)
+ * and a disabled account (for this error in the reply; terminal hides the retry button). */
+type ConsentPageData = {
+  refused?: PageStatus & { statuses: number[] };
+  disabled?: PageStatus & { error: string; terminal: boolean };
+};
+export type McpEra = 'modern' | 'legacy';
+type FirestoreFields = Record<string, unknown>;
+/** A Firestore REST document: its full resource name, field values and last update time. */
+type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
+type RecordedMessage = { headers: Headers; body: unknown };
+/** One HTTP request an MCP client made, and the response once it arrived. */
+export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
+
+/** Fixed owner UID in the Auth emulator. */
+export const EMULATOR_OWNER_UID = 'emulator-owner';
+export const PUBLIC_BASE_URL = new URL(process.env['PUBLIC_URL'] ?? 'http://127.0.0.1:5002');
+export const MCP_URL = new URL('/mcp', PUBLIC_BASE_URL);
+/** Where an unauthenticated MCP call is pointed: the resource metadata, at the root of the public address. */
+export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oauth-protected-resource/mcp`;
+const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
+export const STATE = 'test-state';
+
+/** The URL of a fixture the Hosting emulator serves from hosting/emulator-test/. */
+export function emulatorFixture(name: string): string {
+  return new URL(`/emulator-test/${name}`, PUBLIC_BASE_URL).href;
+}
+
+const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
+const FIRESTORE_EMULATOR_API = 'http://127.0.0.1:8080/v1';
+const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/bridge/documents`;
+// The emulators' admin credential (bypasses security rules).
+const EMULATOR_OWNER_HEADERS = { authorization: 'Bearer owner' };
+// The suite stores well under this many client records; listing them is one page.
+const RECORD_PAGE_SIZE = 1_000;
+const AUTH_EMULATOR_ADMIN = `${AUTH_EMULATOR_URL}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
+const EMULATOR_OWNER_GOOGLE: GoogleAccount = { sub: 'emulator-owner-google', email: 'owner@bridge.test' };
+// Token expiry has one-second resolution, so wait one second past expires_in.
+const EXPIRY_MARGIN_MS = 1_000;
+
+/** DCR: registers a public PKCE client and returns its client_id. */
+export async function registerClient(clientName = 'oauth test'): Promise<string> {
+  const response = await requestRegistration(clientName);
+  if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
+  return ((await response.json()) as { client_id: string }).client_id;
+}
+
+/** DCR: registers a confidential PKCE client that authenticates this way; returns the bridge's registration reply. */
+export async function registerConfidentialClient(authMethod: ConfidentialAuthMethod): Promise<ConfidentialClient> {
+  const response = await requestRegistration(`confidential ${authMethod}`, authMethod);
+  if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
+  const registration = (await response.json()) as ConfidentialClient['registration'];
+  return { clientId: registration.client_id, clientSecret: registration.client_secret, registration };
+}
+
+/** DCR: POST /register for a PKCE client (public unless an auth method is given), returning the bridge's response as is. */
+export function requestRegistration(clientName: string, authMethod: TokenEndpointAuthMethod = 'none'): Promise<Response> {
+  return post(
+    '/register',
+    {
+      client_name: clientName,
+      redirect_uris: [REDIRECT_URI],
+      token_endpoint_auth_method: authMethod,
+      grant_types: ['authorization_code', 'refresh_token'],
+    },
+    { as: 'json' },
+  );
+}
+
+/** GET /authorize with a fresh PKCE pair; returns the consent page and its signed pending request. */
+export async function startAuthorization(clientId: string): Promise<Authorization> {
+  const codeVerifier = randomVerifier();
+  const url = new URL('/authorize', PUBLIC_BASE_URL);
+  url.search = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: REDIRECT_URI,
+    code_challenge: pkceChallenge(codeVerifier),
+    code_challenge_method: 'S256',
+    state: STATE,
+    resource: MCP_URL.href,
+  }).toString();
+  const page = await fetch(url);
+  const html = await page.text();
+  const pending = html.match(/"pending":"([^"]+)"/)?.[1] ?? '';
+  return { codeVerifier, pending, page, html };
+}
+
+/** The refusal states the consent page's script runs on, read from the data served in the page. */
+export function consentPageData(html: string): ConsentPageData {
+  const data = html.match(/const data = (\{.*?\});/)?.[1];
+  if (data === undefined) throw new Error('consent page has no script data');
+  return JSON.parse(data) as ConsentPageData;
+}
+
+/** POST /authorize-complete as the page would after Google sign-in. */
+export function completeAuthorization(pending: string, idToken: string): Promise<Response> {
+  return post('/authorize-complete', { pending, idToken }, { as: 'json' });
+}
+
+/** Runs consent + sign-in and returns the code from the redirect, plus the PKCE verifier. */
+export async function authorizeWith(clientId: string, idToken: string): Promise<Approval> {
+  return approveAuthorization(await startAuthorization(clientId), idToken);
+}
+
+/** The owner signs in and approves the request shown on this consent page. */
+export async function approveAuthorization({ pending, codeVerifier }: Authorization, idToken: string): Promise<Approval> {
+  const response = await completeAuthorization(pending, idToken);
+  if (response.status !== 200) throw new Error(`authorize-complete failed: ${response.status}`);
+  const redirect = new URL(((await response.json()) as { redirect: string }).redirect);
+  return { code: redirect.searchParams.get('code') ?? '', codeVerifier, redirect };
+}
+
+/** POST /token for this code; a client_secret_post client also sends its secret in the body. */
+export function exchangeCode(clientId: string, input: CodeGrant, clientSecret?: string): Promise<Response> {
+  const body: Record<string, string> = { ...codeGrantBody(input), client_id: clientId };
+  if (clientSecret !== undefined) body['client_secret'] = clientSecret;
+  return post('/token', body);
+}
+
+/** POST /token for this code as a client_secret_basic client: its credentials only in `Authorization: Basic`. */
+export function exchangeCodeWithBasicAuth(credentials: string, input: CodeGrant): Promise<Response> {
+  return post('/token', codeGrantBody(input), { headers: { authorization: `Basic ${credentials}` } });
+}
+
+/** `Authorization: Basic` credentials for a client id and secret (RFC 6749 section 2.3.1 form-encodes both). */
+export function basicCredentials(clientId: string, clientSecret: string): string {
+  return Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64');
+}
+
+export function refresh(clientId: string, refreshToken: string): Promise<Response> {
+  return post('/token', { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId });
+}
+
+/** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */
+export async function connectAsOwner(): Promise<Connection> {
+  return connectWith(await ownerIdToken());
+}
+
+/** Registers a client and signs in through it with this ID token's account, up to tokens. */
+export async function connectWith(idToken: string): Promise<Connection> {
+  const clientId = await registerClient();
+  const approval = await authorizeWith(clientId, idToken);
+  return { clientId, tokens: await exchangeForTokens(clientId, approval), approval };
+}
+
+/** Exchanges the sign-in code and expects success: the client's tokens. */
+export async function exchangeForTokens(clientId: string, input: CodeGrant): Promise<Tokens> {
+  const response = await exchangeCode(clientId, input);
+  expect(response.status).toBe(200);
+  return (await response.json()) as Tokens;
+}
+
+/** Refreshes and expects success: the client's new tokens. */
+export async function refreshTokens(clientId: string, refreshToken: string): Promise<Tokens> {
+  const response = await refresh(clientId, refreshToken);
+  expect(response.status).toBe(200);
+  return (await response.json()) as Tokens;
+}
+
+/** Expects the token endpoint's rejection: status 400 with the invalid_grant error. */
+export async function expectInvalidGrant(response: Response): Promise<void> {
+  expect(response.status).toBe(400);
+  expect(((await response.json()) as { error: string }).error).toBe('invalid_grant');
+}
+
+/** Expects the MCP endpoint's rejection: status 401 advertising invalid_token and the resource metadata. */
+export function expectInvalidToken(response: Response): void {
+  expect(response.status).toBe(401);
+  expect(response.headers.get('www-authenticate')).toContain('invalid_token');
+  expect(response.headers.get('www-authenticate')).toContain(`resource_metadata="${RESOURCE_METADATA_URL}"`);
+}
+
+/** Waits out the access token's advertised lifetime, then proves the MCP endpoint rejects it. */
+export async function expectExpiredAfterLifetime(tokens: Tokens): Promise<void> {
+  await sleep(tokens.expires_in * 1_000 + EXPIRY_MARGIN_MS);
+  expectInvalidToken(await postMcp(`Bearer ${tokens.access_token}`));
+}
+
+/** Calls an MCP tool over Streamable HTTP with a bearer token, on a fresh client of that era. */
+export async function callTool(accessToken: string, name: string, era: McpEra = 'legacy'): Promise<unknown> {
+  const client = await connectMcp(accessToken, { era });
+  try {
+    return (await client.callTool({ name, arguments: {} })).structuredContent;
+  } finally {
+    await client.close();
+  }
+}
+
+/**
+ * Connects an SDK MCP client over Streamable HTTP with a bearer token. `modern` pins protocol 2026-07-28
+ * (opens with server/discover); `legacy` runs the 2025-11-25 initialize handshake. `fetch` sees every HTTP request.
+ */
+export async function connectMcp(accessToken: string, { era = 'legacy', fetch }: { era?: McpEra; fetch?: FetchLike } = {}): Promise<Client> {
+  const versionNegotiation = era === 'modern' ? { mode: { pin: '2026-07-28' } } : { mode: 'legacy' as const };
+  const client = new Client({ name: 'bridge-test', version: '0.0.0' }, { versionNegotiation });
+  const requestInit = { headers: { authorization: `Bearer ${accessToken}` } };
+  await client.connect(new StreamableHTTPClientTransport(MCP_URL, { requestInit, fetch }));
+  return client;
+}
+
+/** A fetch that records each HTTP exchange in the order it was sent, with JSON bodies parsed. */
+export function recordingFetch(): { fetch: FetchLike; exchanges: HttpExchange[] } {
+  const exchanges: HttpExchange[] = [];
+  async function recordedFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
+    const exchange: HttpExchange = { method: init.method ?? 'GET', headers: new Headers(init.headers), body: parseJson(init.body) };
+    exchanges.push(exchange);
+    const response = await fetch(url, init);
+    const body = exchange.method === 'POST' ? await rpcBody(response) : undefined;
+    exchange.response = { status: response.status, headers: response.headers, body };
+    return response;
+  }
+  return { fetch: recordedFetch, exchanges };
+}
+
+export function postMcp(authorization?: string): Promise<Response> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (authorization) headers['authorization'] = authorization;
+  return fetch(MCP_URL, { method: 'POST', headers, body: '{}' });
+}
+
+/** A Firebase ID token for the owner's Google account on the Auth emulator. */
+export async function ownerIdToken(): Promise<string> {
+  await ensureEmulatorOwner();
+  return (await signInWithGoogle(EMULATOR_OWNER_GOOGLE)).idToken;
+}
+
+/** Signs a Google account in on the Auth emulator (creating its user if new). */
+export async function signInWithGoogle(account: GoogleAccount): Promise<{ user: User; idToken: string }> {
+  const app = initializeApp(WEB_CONFIG, `test-${randomUUID()}`);
+  try {
+    const auth = getAuth(app);
+    connectAuthEmulator(auth, AUTH_EMULATOR_URL, { disableWarnings: true });
+    const credential = GoogleAuthProvider.credential(JSON.stringify({ ...account, email_verified: true }));
+    const { user } = await signInWithCredential(auth, credential);
+    return { user, idToken: await user.getIdToken() };
+  } finally {
+    await deleteApp(app);
+  }
+}
+
+export async function deleteEmulatorUser(uid: string): Promise<void> {
+  const response = await emulatorAdmin('accounts:delete', { localId: uid });
+  if (!response.ok) throw new Error(`auth emulator delete failed: ${response.status}`);
+}
+
+export async function disableEmulatorUser(uid: string): Promise<void> {
+  const response = await emulatorAdmin('accounts:update', { localId: uid, disableUser: true });
+  if (!response.ok) throw new Error(`auth emulator disable failed: ${response.status}`);
+}
+
+/** The bridge's `oauthClients` record for a client id (Firestore REST field values), or undefined if none. */
+export function clientRecord(clientId: string): Promise<FirestoreFields | undefined> {
+  return firestoreRecord(`oauthClients/${createHash('sha256').update(clientId).digest('hex')}`);
+}
+
+/** Every `oauthClients` record, as the Firestore emulator lists it (name, fields and update time). */
+export async function clientRecords(): Promise<FirestoreDocument[]> {
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/oauthClients?pageSize=${RECORD_PAGE_SIZE}`, { headers: EMULATOR_OWNER_HEADERS });
+  if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
+  const { documents = [], nextPageToken } = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
+  if (nextPageToken) throw new Error(`more than ${RECORD_PAGE_SIZE} oauthClients records`);
+  return documents;
+}
+
+/** Deletes every self-registration still waiting for its first sign-in (expireAt in the future). */
+export async function deletePendingRegistrations(): Promise<void> {
+  const now = Date.now();
+  const pending = (await clientRecords()).filter((record) => (timestampMillis(record.fields, 'expireAt') ?? 0) > now);
+  for (const { name } of pending) {
+    const response = await fetch(`${FIRESTORE_EMULATOR_API}/${name}`, { method: 'DELETE', headers: EMULATOR_OWNER_HEADERS });
+    if (!response.ok) throw new Error(`firestore emulator delete failed: ${response.status}`);
+  }
+}
+
+/** The bridge's single-use marker for an authorization code (Firestore REST field values), or undefined if none. */
+export function codeMarker(code: string): Promise<FirestoreFields | undefined> {
+  return firestoreRecord(`oauthCodes/${jwtPayload(code)['jti']}`);
+}
+
+/** A signed token's claims, read without verifying it (tests only inspect what the bridge issued). */
+export function jwtPayload(token: string): Record<string, unknown> {
+  return JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>;
+}
+
+/** A Firestore REST timestamp field as epoch milliseconds, or undefined if the field is absent. */
+export function timestampMillis(fields: FirestoreFields | undefined, name: string): number | undefined {
+  const value = (fields?.[name] as { timestampValue?: string } | undefined)?.timestampValue;
+  return value === undefined ? undefined : Date.parse(value);
+}
+
+export function randomVerifier(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+async function firestoreRecord(path: string): Promise<FirestoreFields | undefined> {
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}`, { headers: EMULATOR_OWNER_HEADERS });
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`firestore emulator read failed: ${response.status}`);
+  return ((await response.json()) as { fields?: FirestoreFields }).fields ?? {};
+}
+
+function codeGrantBody({ code, codeVerifier }: CodeGrant): Record<string, string> {
+  return { grant_type: 'authorization_code', code, code_verifier: codeVerifier, redirect_uri: REDIRECT_URI, resource: MCP_URL.href };
+}
+
+function post(path: string, body: Record<string, string | string[]>, { as = 'form', headers = {} }: PostOptions = {}): Promise<Response> {
+  const isJson = as === 'json';
+  return fetch(new URL(path, PUBLIC_BASE_URL), {
+    method: 'POST',
+    headers: { ...headers, 'content-type': isJson ? 'application/json' : 'application/x-www-form-urlencoded' },
+    body: isJson ? JSON.stringify(body) : new URLSearchParams(body as Record<string, string>).toString(),
+  });
+}
+
+function parseJson(body: unknown): unknown {
+  return typeof body === 'string' && body ? JSON.parse(body) : undefined;
+}
+
+// A POST's JSON-RPC reply, from a clone: a JSON body, or the last message of its event stream (which the
+// server closes once the reply is sent). GET streams are never read, as they may stay open.
+async function rpcBody(response: Response): Promise<unknown> {
+  const text = await response.clone().text();
+  if (!response.headers.get('content-type')?.includes('text/event-stream')) return parseJson(text);
+  const data = text.split('\n').filter((line) => line.startsWith('data:'));
+  return parseJson(data.at(-1)?.slice('data:'.length));
+}
+
+function pkceChallenge(codeVerifier: string): string {
+  return createHash('sha256').update(codeVerifier).digest('base64url');
+}
+
+// The Auth emulator gives IdP users random UIDs, so pre-create the owner with a fixed UID and a
+// linked google.com identity; the fake Google credential then signs in as that user.
+async function ensureEmulatorOwner(): Promise<void> {
+  const { sub, email } = EMULATOR_OWNER_GOOGLE;
+  const users = [{ localId: EMULATOR_OWNER_UID, email, emailVerified: true, providerUserInfo: [{ providerId: 'google.com', rawId: sub, email }] }];
+  const response = await emulatorAdmin('accounts:batchCreate', { users });
+  if (!response.ok) throw new Error(`auth emulator batchCreate failed: ${response.status}`);
+}
+
+function emulatorAdmin(method: string, body: unknown): Promise<Response> {
+  return fetch(`${AUTH_EMULATOR_ADMIN}/${method}`, {
+    method: 'POST',
+    headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}

@@ -1,4 +1,4 @@
-// Public Firebase web config, shared by the CLIs and the function's /authorize page.
+// Public Firebase web config, shared by the /authorize page and the emulator tests.
 export const PROJECT_ID = 'imessage-fire-bridge';
 export const WEB_CONFIG = {
   apiKey: 'AIzaSyDZ-Ocf3k-m3e309I8lYb1AOz6w1PV2IpQ',

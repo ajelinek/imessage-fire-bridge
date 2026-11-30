@@ -8,24 +8,18 @@
   ],
   "functions": [
     {
-      "source": "spike",
+      "source": "dist/function",
       "codebase": "default",
       "runtime": "nodejs22",
       "predeploy": [
-        "pnpm --dir \"$RESOURCE_DIR\" build"
+        "pnpm --dir \"$PROJECT_DIR\" run package"
       ],
       "ignore": [
         "node_modules",
         ".git",
-        "src",
-        "test",
         "*.log",
         ".env.local",
-        "lib/electron",
-        "lib/scripts",
-        ".secret.local",
-        "hosting",
-        ".env.local"
+        ".secret.local"
       ]
     }
   ],
@@ -50,9 +44,16 @@
     }
   },
   "hosting": {
-    "public": "spike/hosting",
+    "public": "hosting",
     "ignore": [
       "**/.*"
+    ],
+    "redirects": [
+      {
+        "source": "/emulator-test/redirected-client.json",
+        "destination": "/emulator-test/redirect-target.json",
+        "type": 302
+      }
     ],
     "rewrites": [
       {
