@@ -73,6 +73,16 @@ Feature: Owner-Locked MCP Connector
       | disabling | disabled |
       | deleting  | deleted  |
 
+  @TS007 @errorPath @status_pending
+  Scenario: Signing in to a disabled owner account at the consent page is refused and no sign-in code is issued
+    Given the bridge is running on the emulator suite behind its public address
+    And a client has registered itself and sent the owner to the consent page
+    And the owner's account has been disabled
+    When a Google sign-in for the owner's account is used to approve the client
+    Then the consent page tells the owner the sign-in was refused
+    And the owner is not returned to the client
+    And no sign-in code is issued for the client
+
   #---------------------------------------------------------------------------
   # TSM003: Current and Older Protocol Clients
   #---------------------------------------------------------------------------
@@ -108,3 +118,69 @@ Feature: Owner-Locked MCP Connector
     When the owner signs in and the client exchanges its sign-in code
     Then the used code is kept with an expiry time that the deploy's expiry policy covers
     And the client's registration is no longer set to expire as unused
+
+  #---------------------------------------------------------------------------
+  # TSM005: Connecting a Client — Misused Codes and Tokens
+  #---------------------------------------------------------------------------
+
+  @TS008 @errorPath @status_pending
+  Scenario Outline: A client that <misuse> is refused and its genuine tokens keep working
+    Given the bridge is running on the emulator suite behind its public address
+    And a client has connected and the owner has signed in
+    When the client <misuse>
+    Then <refusal>
+    And no new tokens are issued and no tool runs
+    And the client's genuine access token still calls the identity tool as the owner
+
+    Examples:
+      | misuse                                                        | refusal                                                    |
+      | exchanges a sign-in code it has already exchanged             | the client is told the sign-in code is invalid             |
+      | exchanges a new sign-in code with the wrong PKCE verifier     | the client is told the sign-in code is invalid             |
+      | calls a tool using its refresh token as the access token      | the client is told to sign in, with the resource metadata  |
+      | calls a tool with an access token signed by another key       | the client is told to sign in, with the resource metadata  |
+
+  #---------------------------------------------------------------------------
+  # TSM006: Connecting a Client — Hostile and Malformed Client Input
+  #---------------------------------------------------------------------------
+
+  @TS009 @errorPath @status_pending
+  Scenario Outline: A published identity that <problem> is refused before consent and no registration is created
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And a client's published identity URL <problem>
+    When the client starts sign-in using that published identity URL as its client identity
+    Then the client is told its client identity is invalid
+    And the owner is never shown a consent page for the client
+    And no registration is stored for the client
+
+    Examples:
+      | problem                                                                   |
+      | has a host that is a private network address                              |
+      | has a host that is a link-local address                                   |
+      | redirects to another address on the emulator's Hosting                    |
+      | serves an identity document larger than the bridge accepts                |
+      | serves an identity document that declares a different client identity     |
+
+  @TS010 @errorPath @status_pending
+  Scenario: Self-registrations beyond the cap are refused and existing registrations are untouched
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And clients have already registered themselves up to the bridge's self-registration cap
+    When another client tries to register itself
+    Then the client is told registration is refused
+    And no registration is stored for that client
+    And every registration stored before the attempt is unchanged
+    And a client that registered before the cap was reached can still connect and call the identity tool as the owner
+
+  @TS011 @edgePath @status_pending
+  Scenario Outline: A client sending <input> gets a clean sign-in error and the bridge keeps serving
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    When a client <action> with <input>
+    Then the client is told <error>, not that the bridge failed
+    And a well-formed client can then connect and call the identity tool as the owner
+
+    Examples:
+      | input                                                  | action                              | error                            |
+      | a published-identity client id that is not a valid URL | starts sign-in                      | its client identity is invalid   |
+      | client credentials that cannot be decoded              | exchanges a sign-in code for tokens | its client authentication failed |
