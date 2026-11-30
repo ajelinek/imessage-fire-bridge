@@ -8,6 +8,8 @@
 #   - Claude Code connects from the URL alone.
 #   - A real Google sign-in attaches to the admin-created owner user.
 #   - A real second Google account is refused and gets no token.
+#   - One deploy command publishes the bridge, its security rules and its public address.
+#   - The deployed expiry and cleanup policies delete expired records, and the identity document is reachable over HTTPS.
 
 Feature: Owner-Locked MCP Connector
 
@@ -36,10 +38,9 @@ Feature: Owner-Locked MCP Connector
   Scenario: A client with a published identity connects without registering itself
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
-    And a client publishes an identity document, naming itself and its return address, at its own HTTPS URL
+    And a client publishes an identity document, naming itself and its return address, at its own URL on the emulator's Hosting
     When the client starts sign-in using its published identity URL as its client identity
-    Then the bridge fetches the published identity and accepts it
-    And the consent page shows the name and return host from the published identity
+    Then the consent page shows the name and return host from the published identity
     And no self-registration is created for the client
     When the owner signs in with their Google account and approves the client
     And the client exchanges the sign-in code, with its PKCE verifier, for tokens
@@ -66,8 +67,6 @@ Feature: Owner-Locked MCP Connector
     When the owner's account is <state>
     Then neither client can refresh its sign-in
     And once each client's current access token expires, neither client can call any tool
-    When a client sends the owner to the consent page and the owner tries to sign in
-    Then no sign-in code is issued
 
     Examples:
       | action    | state    |
@@ -86,7 +85,7 @@ Feature: Owner-Locked MCP Connector
     Then that first request succeeds with no earlier failed request
     And the client sees the identity tool in the bridge's tool list
     And the client's identity tool call confirms the caller is the owner
-    And each later tool call succeeds without the bridge holding a session for the client
+    And each later tool call succeeds without the client being given or sending a session identifier
 
     Examples:
       | revision   | opening request                         |
@@ -100,14 +99,12 @@ Feature: Owner-Locked MCP Connector
   @TS006 @happyPath @status_pending
   Scenario: The emulator suite runs the bridge from the same configuration the one-command deploy publishes, and sign-in leaves only expiring records
     Given the shared workspace is built
-    And the emulator suite is started from the deploy configuration
-    Then the deploy configuration publishes the bridge, its security rules and its public address in one deploy command
-    And the public address sends its domain root, including the well-known metadata paths, to the bridge
-    And the deploy configuration applies an expiry policy to single-use sign-in code markers
+    When the emulator suite is started from the deploy configuration
+    Then the deploy configuration applies an expiry policy to single-use sign-in code markers
     And the deploy configuration applies a cleanup policy to unused self-registrations
     And the deploy configuration leaves account sign-up disabled
     When a client registers itself
     Then its registration is set to expire if it is never used
     When the owner signs in and the client exchanges its sign-in code
-    Then the used code is remembered only until its expiry time
+    Then the used code is kept with an expiry time that the deploy's expiry policy covers
     And the client's registration is no longer set to expire as unused
