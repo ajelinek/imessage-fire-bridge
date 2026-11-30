@@ -12,6 +12,24 @@ const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const HOST_NOTE = 'Your approval is sent only to this address.';
 const LOOPBACK_HOST_NOTE = 'An app running on this computer.';
+// What the page shows when the bridge refuses the sign-in (these statuses) or Google sign-in refuses a
+// non-owner account. The page's script reads it from its data, so this is the one place it is defined.
+const SIGN_IN_REFUSED = {
+  statuses: [401, 403],
+  state: 'err',
+  prefix: 'Not approved.',
+  message: "That Google account isn't this bridge's owner. Nothing was shared.",
+};
+// What the page shows when Google sign-in or the bridge (this error in its reply) refuses a disabled
+// account. Terminal: the button is hidden, since another try with the same account cannot succeed.
+const ACCOUNT_DISABLED = {
+  error: 'account_disabled',
+  state: 'err',
+  prefix: 'Account disabled.',
+  message:
+    'This Google account is turned off for this bridge, so no app can connect with it. Enable it in the Firebase console (Authentication › Users), then connect again from the app. Nothing was shared.',
+  terminal: true,
+};
 
 export function consentPage(input: ConsentPageInput): string {
   const returnUrl = new URL(input.redirectUri);
@@ -44,7 +62,7 @@ export function consentPage(input: ConsentPageInput): string {
 
 function pageData(pending: string): string {
   const authEmulator = process.env['FUNCTIONS_EMULATOR'] === 'true' ? process.env['FIREBASE_AUTH_EMULATOR_HOST'] : undefined;
-  return JSON.stringify({ pending, config: WEB_CONFIG, authEmulator: authEmulator ? `http://${authEmulator}` : null }).replace(/</g, '\\u003c');
+  return JSON.stringify({ pending, config: WEB_CONFIG, authEmulator: authEmulator ? `http://${authEmulator}` : null, refused: SIGN_IN_REFUSED, disabled: ACCOUNT_DISABLED }).replace(/</g, '\\u003c');
 }
 
 function escapeHtml(value: string): string {
@@ -53,7 +71,7 @@ function escapeHtml(value: string): string {
 
 const CDN = `https://www.gstatic.com/firebasejs/${FIREBASE_CDN_VERSION}`;
 
-// The page's one module script; it runs after `const data = {pending, config, authEmulator}`. setState(state, prefix, message, buttonLabel):
+// The page's one module script; it runs after `const data = {pending, config, authEmulator, refused, disabled}`. setState(state, prefix, message, buttonLabel):
 // a null buttonLabel hides the button and moves focus to the status (terminal states). The button uses
 // aria-disabled while busy so it keeps focus.
 const SCRIPT = `
@@ -66,12 +84,15 @@ const auth = getAuth(initializeApp(data.config));
 if (data.authEmulator) connectAuthEmulator(auth, data.authEmulator, { disableWarnings: true });
 const provider = new GoogleAuthProvider();
 const NOT_OWNER = 'auth/admin-restricted-operation';
+const DISABLED = 'auth/user-disabled';
+const { refused, disabled } = data;
 const closed = ['neutral', 'Not signed in.', 'The Google window was closed. Try again when ready.'];
 const FAILURES = {
   'auth/popup-closed-by-user': closed,
   'auth/cancelled-popup-request': closed,
   'auth/popup-blocked': ['err', 'Blocked.', 'Your browser blocked the Google window. Allow pop-ups for this page, then try again.'],
-  [NOT_OWNER]: ['err', 'Not approved.', "That Google account isn't this bridge's owner. Nothing was shared."],
+  [NOT_OWNER]: [refused.state, refused.prefix, refused.message],
+  [DISABLED]: [disabled.state, disabled.prefix, disabled.message, disabled.terminal],
 };
 let busy = false;
 
@@ -89,9 +110,9 @@ function setState(state, prefix, message, buttonLabel) {
 }
 
 function fail(code) {
-  const [state, prefix, message] = FAILURES[code] ?? ['err', 'Something went wrong.', 'Try again. (' + code + ')'];
+  const [state, prefix, message, terminal] = FAILURES[code] ?? ['err', 'Something went wrong.', 'Try again. (' + code + ')'];
   if (code === NOT_OWNER) provider.setCustomParameters({ prompt: 'select_account' });
-  setState(state, prefix, message, 'Try again with Google');
+  setState(state, prefix, message, terminal ? null : 'Try again with Google');
 }
 
 async function approve() {
@@ -101,14 +122,16 @@ async function approve() {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ pending: data.pending, idToken: await user.getIdToken() }),
   });
-  const result = await response.json();
+  const result = await response.json().catch(() => ({}));
   if (result.owner) {
     setState('ok', 'Approved.', 'Returning to ' + host + '…', null);
     setTimeout(() => location.replace(result.redirect), 800);
   } else if (response.status === 400) {
     setState('err', 'Request expired.', 'Go back to the app and connect again.', null);
+  } else if (result.error === disabled.error) {
+    fail(DISABLED);
   } else {
-    fail(response.status === 401 || response.status === 403 ? NOT_OWNER : 'http-' + response.status);
+    fail(refused.statuses.includes(response.status) ? NOT_OWNER : 'http-' + response.status);
   }
 }
 

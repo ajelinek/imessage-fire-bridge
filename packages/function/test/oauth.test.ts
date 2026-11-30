@@ -8,6 +8,7 @@ import {
   callTool,
   completeAuthorization,
   connectAsOwner,
+  consentPageData,
   EMULATOR_OWNER_UID,
   exchangeCode,
   expectInvalidGrant,
@@ -22,12 +23,19 @@ import {
   startAuthorization,
 } from './support.js';
 
-test('rejects an invalid ID token at authorize-complete', async () => {
-  const { pending } = await startAuthorization(await registerClient());
+// The consent page's refusal state, word for word from the chosen consent design.
+const NOT_APPROVED = { state: 'err', prefix: 'Not approved.', message: "That Google account isn't this bridge's owner. Nothing was shared." };
+
+test('rejects an invalid ID token at authorize-complete, and the consent page shows it as not approved', async () => {
+  const { pending, html } = await startAuthorization(await registerClient());
 
   const response = await completeAuthorization(pending, 'not-a-token');
 
   expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'invalid_token' });
+  const { refused } = consentPageData(html);
+  expect(refused?.statuses).toContain(response.status);
+  expect(refused).toMatchObject(NOT_APPROVED);
 });
 
 test('exchanges an authorization code only once', async () => {

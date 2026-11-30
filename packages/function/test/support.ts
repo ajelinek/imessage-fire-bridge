@@ -13,6 +13,14 @@ export type Tokens = { access_token: string; refresh_token: string; expires_in: 
 export type GoogleAccount = { sub: string; email: string };
 export type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
 export type Approval = { code: string; codeVerifier: string; redirect: URL };
+/** A status the consent page renders: its data-state, bold prefix and message. */
+type PageStatus = { state: string; prefix: string; message: string };
+/** The refusal states the consent page's script runs on: a refused sign-in (for these response statuses)
+ * and a disabled account (for this error in the reply; terminal hides the retry button). */
+export type ConsentPageData = {
+  refused?: PageStatus & { statuses: number[] };
+  disabled?: PageStatus & { error: string; terminal: boolean };
+};
 export type McpEra = 'modern' | 'legacy';
 export type FirestoreFields = Record<string, unknown>;
 type RecordedMessage = { headers: Headers; body: unknown };
@@ -62,6 +70,13 @@ export async function startAuthorization(clientId: string): Promise<Authorizatio
   const html = await page.text();
   const pending = html.match(/"pending":"([^"]+)"/)?.[1] ?? '';
   return { codeVerifier, pending, page, html };
+}
+
+/** The refusal states the consent page's script runs on, read from the data served in the page. */
+export function consentPageData(html: string): ConsentPageData {
+  const data = html.match(/const data = (\{.*?\});/)?.[1];
+  if (data === undefined) throw new Error('consent page has no script data');
+  return JSON.parse(data) as ConsentPageData;
 }
 
 /** POST /authorize-complete as the page would after Google sign-in. */

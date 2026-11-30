@@ -6,8 +6,10 @@ import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import {
   callTool,
+  completeAuthorization,
   connectAsOwner,
   connectWith,
+  consentPageData,
   deleteEmulatorUser,
   disableEmulatorUser,
   EMULATOR_OWNER_UID,
@@ -16,7 +18,9 @@ import {
   type GoogleAccount,
   refresh,
   refreshTokens,
+  registerClient,
   signInWithGoogle,
+  startAuthorization,
   type Tokens,
 } from './support.js';
 
@@ -25,6 +29,17 @@ const MAX_EMULATOR_TTL_SECONDS = 10;
 const TEST_TIMEOUT_MS = 60_000;
 // Two connections plus one access-token lifetime must fit in each cut-off row's timeout.
 const CUT_OFF_TIMEOUT_MS = 30_000;
+
+// The consent page's disabled-account state, word for word from the chosen consent design: shown when the
+// reply's error is account_disabled, and terminal (no retry).
+const ACCOUNT_DISABLED = {
+  error: 'account_disabled',
+  state: 'err',
+  prefix: 'Account disabled.',
+  message:
+    'This Google account is turned off for this bridge, so no app can connect with it. Enable it in the Firebase console (Authentication › Users), then connect again from the app. Nothing was shared.',
+  terminal: true,
+};
 
 type ConnectedClient = { uid: string; clientId: string; tokens: Tokens };
 
@@ -90,6 +105,28 @@ test.each(CUT_OFFS)(
   },
   CUT_OFF_TIMEOUT_MS,
 );
+
+test('signing in to a disabled owner account at the consent page is refused and no sign-in code is issued @TS007 @errorPath', async () => {
+  // Given a client has registered itself and sent the owner to the consent page, and the owner has
+  // signed in with Google (a dedicated account stands for the owner's, as in @TS004).
+  const { user, idToken } = await signInWithGoogle(dedicatedOwnerAccount());
+  const consent = await startAuthorization(await registerClient());
+  expect(consent.page.status).toBe(200);
+
+  // And the owner's account has been disabled.
+  await disableEmulatorUser(user.uid);
+
+  // When that Google sign-in is used to approve the client.
+  const response = await completeAuthorization(consent.pending, idToken);
+
+  // Then the sign-in is refused, and the consent page, by the data it was served with, tells the owner
+  // the account is disabled.
+  expect(response.status).toBe(401);
+  expect(consentPageData(consent.html).disabled).toEqual(ACCOUNT_DISABLED);
+
+  // And the owner is not returned to the client, and no sign-in code is issued: the reply carries only the error.
+  expect(await response.json()).toEqual({ error: ACCOUNT_DISABLED.error });
+});
 
 function dedicatedOwnerAccount(): GoogleAccount {
   const sub = `cut-off-owner-${randomBytes(4).toString('hex')}`;

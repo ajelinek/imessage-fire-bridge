@@ -24,7 +24,7 @@ import {
   type OAuthRegisteredClientsStore,
   type OAuthServerProvider,
 } from '@modelcontextprotocol/server-legacy/auth';
-import { getAuth } from 'firebase-admin/auth';
+import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import type { App } from 'firebase-admin/app';
 import { CONSENT_PAGE_HEADERS, consentPage } from './oauth/consent-page.js';
@@ -100,8 +100,10 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     try {
       // checkRevoked also rejects disabled users and tokens issued before a revocation.
       ({ uid } = await getAuth(this.app).verifyIdToken(body.idToken, true));
-    } catch {
-      res.status(401).json({ error: 'invalid_token' });
+    } catch (error) {
+      // A disabled account gets its own error so the consent page can say so; any other rejection is invalid_token.
+      const disabled = error instanceof FirebaseAuthError && error.code === 'auth/user-disabled';
+      res.status(401).json({ error: disabled ? 'account_disabled' : 'invalid_token' });
       return;
     }
     const { typ: _typ, iat: _iat, exp: _exp, iss: _iss, jti: _jti, ...request } = pending;

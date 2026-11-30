@@ -73,7 +73,7 @@ Feature: Owner-Locked MCP Connector
       | disabling | disabled |
       | deleting  | deleted  |
 
-  @TS007 @errorPath @status_pending
+  @TS007 @errorPath @status_done
   Scenario: Signing in to a disabled owner account at the consent page is refused and no sign-in code is issued
     Given the bridge is running on the emulator suite behind its public address
     And a client has registered itself and sent the owner to the consent page
