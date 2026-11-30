@@ -17,7 +17,8 @@ const IDENTITY_TOOLKIT_ADMIN = 'https://identitytoolkit.googleapis.com/admin/v2'
 
 /** The CLI steps, in order: publish, then the Firestore TTL and container-image cleanup policies. */
 export function deployCommands(projectId) {
-  const { firestoreDatabase, ttl, artifactCleanupDays } = DEPLOY_POLICIES;
+  const { ttl, artifactCleanupDays } = DEPLOY_POLICIES;
+  const firestoreDatabase = readRepoJson('firebase.json').firestore[0].database;
   const ttlCommands = ttl.map(({ collectionGroup, field }) => [
     ...['gcloud', 'firestore', 'fields', 'ttls', 'update', field, `--collection-group=${collectionGroup}`, '--enable-ttl'],
     ...[`--database=${firestoreDatabase}`, `--project=${projectId}`, '--quiet'],
@@ -70,6 +71,9 @@ function projectFromArgs() {
   const args = process.argv.slice(2).filter((arg) => arg !== '--');
   const { values } = parseArgs({ args, options: { project: { type: 'string' } } });
   if (values.project) return values.project;
-  const firebaserc = JSON.parse(readFileSync(join(REPO_ROOT, '.firebaserc'), 'utf8'));
-  return firebaserc.projects.default;
+  return readRepoJson('.firebaserc').projects.default;
+}
+
+function readRepoJson(name) {
+  return JSON.parse(readFileSync(join(REPO_ROOT, name), 'utf8'));
 }

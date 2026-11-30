@@ -75,24 +75,22 @@ function buildServer(): Express {
 // The SDK's token endpoint only reads client_secret_post; accept client_secret_basic too.
 function basicClientAuthToBody(req: Request, res: Response, next: NextFunction): void {
   const match = req.headers.authorization?.match(/^Basic (.+)$/i);
-  if (match?.[1] && req.body && typeof req.body === 'object') {
-    const decoded = Buffer.from(match[1], 'base64').toString();
-    const split = decoded.indexOf(':');
-    if (split > 0) {
-      try {
-        const clientId = decodeURIComponent(decoded.slice(0, split));
-        const clientSecret = decodeURIComponent(decoded.slice(split + 1));
-        const body = req.body as Record<string, unknown>;
-        body['client_id'] ??= clientId;
-        body['client_secret'] ??= clientSecret;
-        console.log(`oauth client auth: client_secret_basic from client=${String(body['client_id'])}`);
-      } catch {
-        // A malformed %-sequence. The client authenticated in the Authorization header, so RFC 6749
-        // section 5.2 wants 401 invalid_client with a matching challenge (the SDK would answer 400).
-        res.status(401).set('WWW-Authenticate', 'Basic').json(new InvalidClientError('client credentials could not be decoded').toResponseObject());
-        return;
-      }
-    }
+  if (!match?.[1] || !req.body || typeof req.body !== 'object') return next();
+  const decoded = Buffer.from(match[1], 'base64').toString();
+  const split = decoded.indexOf(':');
+  if (split <= 0) return next();
+  try {
+    const clientId = decodeURIComponent(decoded.slice(0, split));
+    const clientSecret = decodeURIComponent(decoded.slice(split + 1));
+    const body = req.body as Record<string, unknown>;
+    body['client_id'] ??= clientId;
+    body['client_secret'] ??= clientSecret;
+    console.log(`oauth client auth: client_secret_basic from client=${String(body['client_id'])}`);
+  } catch {
+    // A malformed %-sequence. The client authenticated in the Authorization header, so RFC 6749
+    // section 5.2 wants 401 invalid_client with a matching challenge (the SDK would answer 400).
+    res.status(401).set('WWW-Authenticate', 'Basic').json(new InvalidClientError('client credentials could not be decoded').toResponseObject());
+    return;
   }
   next();
 }

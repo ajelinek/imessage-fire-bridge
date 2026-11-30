@@ -2,6 +2,7 @@
 // before the owner signs in with Google (D04 section 4, D05). Client name and host are rendered
 // HTML-escaped; the script's data is JSON with '<' escaped, so neither can inject markup.
 import { FIREBASE_CDN_VERSION, WEB_CONFIG } from '../web-config.js';
+import { isFunctionsEmulator } from './clients.js';
 
 export type ConsentPageInput = { pending: string; clientName: string | undefined; redirectUri: string };
 
@@ -61,7 +62,7 @@ export function consentPage(input: ConsentPageInput): string {
 }
 
 function pageData(pending: string): string {
-  const authEmulator = process.env['FUNCTIONS_EMULATOR'] === 'true' ? process.env['FIREBASE_AUTH_EMULATOR_HOST'] : undefined;
+  const authEmulator = isFunctionsEmulator() ? process.env['FIREBASE_AUTH_EMULATOR_HOST'] : undefined;
   return JSON.stringify({ pending, config: WEB_CONFIG, authEmulator: authEmulator ? `http://${authEmulator}` : null, refused: SIGN_IN_REFUSED, disabled: ACCOUNT_DISABLED }).replace(/</g, '\\u003c');
 }
 

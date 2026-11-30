@@ -1,8 +1,7 @@
 // The cost and lock-down policies the one-command deploy (scripts/deploy.mjs) applies to the project.
-// One source of truth: the deploy reads it, and test/deploy.test.ts checks it against what src/oauth.ts writes.
+// The deploy reads it, and test/deploy.test.ts checks its expireAt TTL fields against what the two writers
+// set: src/oauth.ts (the code marker) and src/oauth/clients.ts (the registration expiry).
 export const DEPLOY_POLICIES = Object.freeze({
-  /** Firestore database the bridge's collections live in. */
-  firestoreDatabase: 'bridge',
   /**
    * Firestore TTL: used single-use code markers, and self-registrations that never completed a sign-in,
    * are deleted once their `expireAt` passes (src/oauth/clients.ts sets a registration's; src/oauth.ts sets a

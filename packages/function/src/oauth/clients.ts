@@ -16,7 +16,7 @@ import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore'
 
 export type CimdFetchOptions = {
   /** The one origin fetched without the address guard (the emulator allowance). */
-  trustedOrigin?: string | undefined;
+  trustedOrigin?: string;
   /** Total time allowed to connect and read the document. */
   timeoutMs?: number;
 };
@@ -27,6 +27,7 @@ type FetchPlan = { guarded: boolean; timeoutMs: number };
 // A self-registration that never completes a sign-in is deleted by Firestore TTL on `expireAt` after this
 // long (scripts/deploy-policies.mjs); the first code exchange clears it.
 const REGISTRATION_TTL_SECONDS = 24 * 60 * 60;
+const CLIENTS_COLLECTION = 'oauthClients';
 /**
  * At most this many self-registrations (DCR) may be waiting for their first sign-in at once: a cost guard on
  * the public /register. Counted, then written, outside a transaction, so concurrent registrations can overshoot
@@ -103,14 +104,14 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
   /** Self-registrations still waiting for their first sign-in. Only these carry an expireAt still ahead (a
    * sign-in clears it; CIMD records have none), so a single-field range needs no composite index. */
   private async pendingRegistrations(): Promise<number> {
-    const query = this.db.collection('oauthClients').where('expireAt', '>', Timestamp.now());
+    const query = this.db.collection(CLIENTS_COLLECTION).where('expireAt', '>', Timestamp.now());
     return (await query.count().get()).data().count;
   }
 }
 
 /** A client's `oauthClients` record, keyed by a hash of its client_id (CIMD ids are URLs). */
 export function clientRef(db: Firestore, clientId: string) {
-  return db.collection('oauthClients').doc(createHash('sha256').update(clientId).digest('hex'));
+  return db.collection(CLIENTS_COLLECTION).doc(createHash('sha256').update(clientId).digest('hex'));
 }
 
 export function expiresAt(epochSeconds: number): Timestamp {
@@ -163,9 +164,14 @@ export function publicOnlyLookup(...[hostname, options, callback]: Parameters<Lo
   });
 }
 
+/** Whether the function runs under the Functions emulator: the one gate for every emulator-only behavior. */
+export function isFunctionsEmulator(env: Env = process.env): boolean {
+  return env['FUNCTIONS_EMULATOR'] === 'true';
+}
+
 /** The bridge's own public origin when it runs under the Functions emulator: the emulator allowance. */
 function emulatorOrigin(baseUrl: URL, env: Env = process.env): string | undefined {
-  return env['FUNCTIONS_EMULATOR'] === 'true' ? baseUrl.origin : undefined;
+  return isFunctionsEmulator(env) ? baseUrl.origin : undefined;
 }
 
 /** GETs the document as JSON on a fresh connection; a guarded fetch only connects to public addresses. */

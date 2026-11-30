@@ -18,7 +18,7 @@ export const CONFIG_FILE = /^\.(env|secret)/;
 // into the lockfile, and pnpm refuses a frozen install whose overrides differ from the lockfile's (none).
 const CARRIED_SETTING = 'ignoredBuiltDependencies';
 
-export function packageFunction() {
+function packageFunction() {
   const configFiles = readConfigFiles();
   rmSync(DEPLOY_DIR, { recursive: true, force: true });
   execFileSync('pnpm', ['--filter', FUNCTION_PACKAGE, 'deploy', '--prod', DEPLOY_DIR], { cwd: REPO_ROOT, stdio: 'inherit' });
