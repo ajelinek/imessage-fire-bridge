@@ -14,7 +14,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 
 ### Entry and routing (`index.ts`)
 
-- **Responsibility**: Builds the Express app. Mounts the auth router, the authorization server metadata, `/authorize-complete` and the MCP endpoint. Logs one line per request. `/firebase-token` and tRPC are added by F003.
+- **Responsibility**: Builds the Express app. Mounts the auth router, the authorization server metadata, `/authorize-complete` and the MCP endpoint. Logs one line per request. `/firebase-token` is added by F003, and tRPC by F005/F012.
 - **Boundary**: Holds no business logic. It wires owners together and resolves config (`PUBLIC_URL`, `ACCESS_TOKEN_TTL_SECONDS`, the `OAUTH_SIGNING_KEY` secret).
 
 ### OAuth facade (`oauth.ts`)
