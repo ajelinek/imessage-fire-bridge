@@ -7,6 +7,7 @@
 import { createServer } from 'node:http';
 import {
   auth,
+  type FetchLike,
   type OAuthClientMetadata,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
@@ -30,9 +31,38 @@ export type SignInOptions = {
   logger: Logger;
   /** How long a browser sign-in waits for the owner to finish before it fails and closes its return address. */
   signInTimeoutMs: number;
+  /** The fetch for every call to the bridge (discovery, registration, tokens); the global fetch when omitted. */
+  fetch?: FetchLike;
+  /** Called when the start is a restart (the Keychain holds a bridge session to refresh), before any bridge call. */
+  onRestart?: () => void;
+  /**
+   * The owner chose "Sign In…": a Keychain item that is not a readable bridge credential counts as none, so the
+   * browser sign-in registers anew and replaces it. Otherwise such an item fails the start (UnreadableCredentialError).
+   */
+  replaceUnreadable?: boolean;
+  /**
+   * The owner chose "Unlock Keychain…": the start is a restart or nothing, so a Keychain that holds no bridge session
+   * fails it (NoStoredSessionError) without the browser or a new registration.
+   */
+  restartOnly?: boolean;
 };
 /** A refresh never opens the browser. */
-export type RefreshOptions = Omit<SignInOptions, 'openBrowser' | 'signInTimeoutMs'>;
+export type RefreshOptions = Omit<SignInOptions, 'openBrowser' | 'signInTimeoutMs' | 'onRestart' | 'replaceUnreadable' | 'restartOnly'>;
+
+/** The Keychain item holds a value that is not a readable bridge credential; its message quotes none of it. */
+export class UnreadableCredentialError extends Error {
+  constructor() {
+    super('the Keychain item is not a readable bridge credential');
+    this.name = 'UnreadableCredentialError';
+  }
+}
+/** The Keychain holds no bridge session (no item, or one without both a registration and tokens) to refresh. */
+export class NoStoredSessionError extends Error {
+  constructor() {
+    super('the Keychain holds no bridge session to refresh');
+    this.name = 'NoStoredSessionError';
+  }
+}
 /** The authorization response the browser brought back: the code, and the issuer that sent it (RFC 9207). */
 type Callback = { authorizationCode: string; iss: string | undefined };
 type Loopback = { redirectUrl: string; callback: Promise<Callback>; close: () => Promise<void> };
@@ -40,38 +70,62 @@ type Loopback = { redirectUrl: string; callback: Promise<Callback>; close: () =>
 /**
  * Starts the app's bridge session and returns its tokens. With a registration and tokens in the Keychain (a
  * restart) it refreshes them without the browser; otherwise it signs in through the browser, registering first
- * when the Keychain holds no registration.
+ * when the Keychain holds no registration (unless `restartOnly`, when it rejects with NoStoredSessionError instead).
  */
 export async function startSession(options: SignInOptions): Promise<StoredOAuthTokens> {
-  const stored = await loadCredential(options.keychain);
-  if (stored.clientInformation && stored.tokens) return refreshSession(options, stored);
-  return signIn(options, stored);
+  const stored = await loadCredential(options.keychain, options.replaceUnreadable);
+  if (!hasSession(stored)) {
+    if (options.restartOnly) throw new NoStoredSessionError();
+    return signIn(options, stored);
+  }
+  options.onRestart?.();
+  return refreshSession(options, stored);
 }
 
 /** While linked: refreshes the bridge session the Keychain holds, without the browser, and returns the rotated tokens (already saved). */
 export async function refreshStoredSession(options: RefreshOptions): Promise<StoredOAuthTokens> {
   const stored = await loadCredential(options.keychain);
-  if (!stored.clientInformation || !stored.tokens) throw new Error('the Keychain holds no bridge session to refresh');
+  if (!hasSession(stored)) throw new NoStoredSessionError();
   return refreshSession(options, stored);
 }
 
-// The refreshed tokens are saved to the Keychain by the client (saveTokens). When the bridge no longer
-// refreshes them, the client falls back to a new sign-in, whose browser step is refused rather than opened unasked.
+// The refreshed tokens are saved to the Keychain by the client (saveTokens). When the bridge refuses the refresh
+// with an OAuth error such as invalid_grant, the client retries once with the same tokens (the provider has no
+// invalidateCredentials) and then rejects with that refusal. A server_error, or any non-OAuth failure such as a
+// token request that gets no answer at all, instead falls back to a new sign-in, whose browser step is refused
+// rather than opened unasked.
+// So that this browser refusal does not hide a missing answer, a failed refresh rejects with the first bridge
+// call's own no-answer error, unchanged, whichever call got none: the caller can then tell an unreachable bridge
+// from a refusal.
 async function refreshSession(options: RefreshOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
   const provider = new KeychainOAuthProvider({ ...options, openBrowser: refuseBrowser, redirectUrl: UNUSED_REDIRECT_URL }, stored);
-  await auth(provider, { serverUrl: options.baseUrl });
+  const bridgeFetch = options.fetch ?? fetch;
+  let unanswered: { error: unknown } | undefined;
+  async function fetchFn(url: string | URL, init?: RequestInit): Promise<Response> {
+    try {
+      return await bridgeFetch(url, init);
+    } catch (error) {
+      unanswered ??= { error };
+      throw error;
+    }
+  }
+  try {
+    await auth(provider, { serverUrl: options.baseUrl, fetchFn });
+  } catch (error) {
+    throw unanswered ? unanswered.error : error;
+  }
   return issuedTokens(provider);
 }
 
 async function signIn(options: SignInOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
-  const { baseUrl } = options;
+  const bridge = { serverUrl: options.baseUrl, fetchFn: options.fetch };
   const loopback = await startLoopback(options.signInTimeoutMs);
   try {
     const provider = new KeychainOAuthProvider({ ...options, redirectUrl: loopback.redirectUrl }, stored);
-    if ((await auth(provider, { serverUrl: baseUrl })) === 'REDIRECT') {
+    if ((await auth(provider, bridge)) === 'REDIRECT') {
       const callback = await loopback.callback;
       await loopback.close();
-      await auth(provider, { serverUrl: baseUrl, ...callback });
+      await auth(provider, { ...bridge, ...callback });
     }
     return issuedTokens(provider);
   } finally {
@@ -79,16 +133,34 @@ async function signIn(options: SignInOptions, stored: StoredCredential): Promise
   }
 }
 
-/** The item's credential; it holds only what KeychainOAuthProvider.save wrote. */
-async function loadCredential(keychain: Keychain): Promise<StoredCredential> {
+/**
+ * The item's credential; it holds only what KeychainOAuthProvider.save wrote. An item that is not a JSON object is
+ * unreadable, and is none when `replaceUnreadable`.
+ */
+async function loadCredential(keychain: Keychain, replaceUnreadable = false): Promise<StoredCredential> {
   const value = await keychain.read();
   if (value === undefined) return {};
+  const credential = parsedObject(value);
+  if (credential) return credential;
+  if (replaceUnreadable) return {};
+  throw new UnreadableCredentialError();
+}
+
+/** Whether the credential holds a bridge session to refresh: both a registration and tokens. */
+function hasSession({ clientInformation, tokens }: StoredCredential): boolean {
+  return Boolean(clientInformation && tokens);
+}
+
+/** The item's value parsed, when it is a JSON object (not null, not an array); undefined for anything else. */
+function parsedObject(value: string): StoredCredential | undefined {
+  let parsed: unknown;
   try {
-    return JSON.parse(value) as StoredCredential;
+    parsed = JSON.parse(value);
   } catch {
-    // JSON.parse's message quotes the item around the bad character, which can be part of a token.
-    throw new Error('the Keychain item is not a readable bridge credential');
+    // JSON.parse's message quotes the item around the bad character, which can be part of a token: it is dropped.
+    return undefined;
   }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as StoredCredential) : undefined;
 }
 
 function issuedTokens(provider: KeychainOAuthProvider): StoredOAuthTokens {

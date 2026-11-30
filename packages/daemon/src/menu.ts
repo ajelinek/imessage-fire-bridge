@@ -4,11 +4,14 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import type { AppStatus } from './app.js';
 
-/** The template icon variant: hollow envelope while not linked, solid once linked. */
-export type MenuIcon = 'outline' | 'solid';
+/**
+ * The template icon variant: hollow envelope while signed out or signing in, solid once linked, and solid with a
+ * dot badge at top right, set off from the envelope by a clear ring, whenever the app needs attention.
+ */
+export type MenuIcon = 'outline' | 'solid' | 'attention';
 export type MenuView = { items: MenuItemConstructorOptions[]; tooltip: string; icon: MenuIcon };
 /** What the menu's actions do; main.ts wires them to Electron. */
-export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void };
+export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void; unlockKeychain(): void };
 
 /**
  * Each icon's @1x file in the package's assets folder; Electron loads the @2x file beside it, and the
@@ -17,24 +20,45 @@ export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void }
 export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
   outline: 'envelopeOutlineTemplate.png',
   solid: 'envelopeSolidTemplate.png',
+  attention: 'envelopeAttentionTemplate.png',
 };
 
-type UnlinkedState = Exclude<AppStatus['state'], 'linked'>;
+type FixedCopyState = Exclude<AppStatus['state'], 'linked'>;
 type ActionIntent = Exclude<keyof MenuIntents, 'quit'>;
-type UnlinkedMenu = { statusLine: string; detailLine: string; action: { label: string; intent: ActionIntent } };
+/** A state's menu copy and icon; a state without an action offers only Quit. */
+type FixedCopyMenu = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
 const APP_TITLE = 'iMessage Fire Bridge';
-// The copy for each state that is not linked (F003 overview's menu copy table); every one shows the outline icon.
-const UNLINKED_MENUS: Readonly<Record<UnlinkedState, UnlinkedMenu>> = {
+// The fixed copy for each state other than Linked, whose detail names the host (F003 overview's menu copy
+// table): Signed out and Signing in show the outline icon, and every Needs-attention state the attention icon.
+const FIXED_COPY_MENUS: Readonly<Record<FixedCopyState, FixedCopyMenu>> = {
   signedOut: {
     statusLine: 'Signed out',
     detailLine: 'Sign in to link this Mac to the bridge.',
+    icon: 'outline',
     action: { label: 'Sign In…', intent: 'signIn' },
   },
   signingIn: {
     statusLine: 'Signing in…',
     detailLine: 'Finish in your browser.',
+    icon: 'outline',
     action: { label: 'Open Sign-In Page Again…', intent: 'reopenSignIn' },
+  },
+  bridgeUnreachable: {
+    statusLine: 'Needs attention: bridge unreachable',
+    detailLine: 'Retrying on its own.',
+    icon: 'attention',
+  },
+  networkDown: {
+    statusLine: 'Needs attention: network down',
+    detailLine: 'Retrying when the network is back.',
+    icon: 'attention',
+  },
+  keychainLocked: {
+    statusLine: 'Needs attention: keychain locked',
+    detailLine: 'Enter the keychain password when macOS asks.',
+    icon: 'attention',
+    action: { label: 'Unlock Keychain…', intent: 'unlockKeychain' },
   },
 };
 
@@ -59,6 +83,7 @@ function describe(
   intents: MenuIntents,
 ): { statusLine: string; detailLine: string; icon: MenuIcon; actions: MenuItemConstructorOptions[] } {
   if (status.state === 'linked') return { statusLine: 'Linked', detailLine: `Bridge: ${status.host}`, icon: 'solid', actions: [] };
-  const { statusLine, detailLine, action } = UNLINKED_MENUS[status.state];
-  return { statusLine, detailLine, icon: 'outline', actions: [{ label: action.label, click: () => intents[action.intent]() }] };
+  const { statusLine, detailLine, icon, action } = FIXED_COPY_MENUS[status.state];
+  const actions = action ? [{ label: action.label, click: () => intents[action.intent]() }] : [];
+  return { statusLine, detailLine, icon, actions };
 }

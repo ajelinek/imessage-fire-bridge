@@ -3,6 +3,7 @@
 // watches the app's own outbox change feed.
 import { expect, test, vi } from 'vitest';
 import {
+  changesTo,
   expectSendRequestWithinBudget,
   linkOwner,
   menuShown,
@@ -29,7 +30,7 @@ test('open send requests reach the linked app within 2 seconds and their status 
     }
 
     // Then the app sees each status change in the order it happened.
-    expect(changes.filter((change) => change.id === request.id).map(({ type, status }) => [type, status])).toEqual([
+    expect(changesTo(changes, request.id)).toEqual([
       ['added', 'queued'],
       ['modified', 'claimed'],
       ['modified', 'sending'],

@@ -3,6 +3,7 @@
 // it, keep the open outbox items in memory as they change, and report each change in order. Outbox `to` and
 // `text` are never logged.
 import { randomUUID } from 'node:crypto';
+import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInWithCustomToken, type Auth } from 'firebase/auth';
 import {
@@ -29,7 +30,14 @@ export type Link = {
 };
 /** One change to the open outbox items, in snapshot order: no `to` or `text`, so listeners can log it as is. */
 export type OutboxChange = { id: string; type: 'added' | 'modified' | 'removed'; status: string };
-export type LinkOptions = { bridge: BridgeTarget; accessToken: string; logger: Logger; onChange: (change: OutboxChange) => void };
+export type LinkOptions = {
+  bridge: BridgeTarget;
+  accessToken: string;
+  logger: Logger;
+  onChange: (change: OutboxChange) => void;
+  /** The fetch for the call to the bridge's /firebase-token (Firebase's own traffic does not use it); the global fetch when omitted. */
+  fetch?: FetchLike;
+};
 type OutboxState = { outbox: Map<string, DocumentData>; onChange: LinkOptions['onChange'] };
 
 // Items the Mac may still have to act on (D03 outbox statuses).
@@ -38,8 +46,8 @@ const OPEN_STATUSES = ['scheduled', 'queued', 'retry_wait', 'claimed', 'sending'
 const DATABASE_ID = 'bridge';
 
 /** Opens the link; resolves once the outbox listener has delivered its first snapshot. */
-export async function openLink({ bridge, accessToken, logger, onChange }: LinkOptions): Promise<Link> {
-  const customToken = await firebaseToken(bridge.baseUrl, accessToken);
+export async function openLink({ bridge, accessToken, logger, onChange, fetch: bridgeFetch }: LinkOptions): Promise<Link> {
+  const customToken = await firebaseToken(bridge.baseUrl, accessToken, bridgeFetch);
   const app = initializeApp(WEB_CONFIG, `bridge-link-${randomUUID()}`);
   try {
     const { auth, db } = connect(app, bridge);
@@ -61,8 +69,8 @@ export async function openLink({ bridge, accessToken, logger, onChange }: LinkOp
   }
 }
 
-async function firebaseToken(baseUrl: URL, accessToken: string): Promise<string> {
-  const response = await fetch(new URL('/firebase-token', baseUrl), {
+async function firebaseToken(baseUrl: URL, accessToken: string, bridgeFetch: FetchLike = fetch): Promise<string> {
+  const response = await bridgeFetch(new URL('/firebase-token', baseUrl), {
     method: 'POST',
     headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
     body: JSON.stringify({ apiVersion: API_VERSION }),

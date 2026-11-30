@@ -3,7 +3,7 @@
 // set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, Menu, nativeImage, shell, Tray, type NativeImage } from 'electron';
+import { app, Menu, nativeImage, net, shell, Tray, type NativeImage } from 'electron';
 import { BridgeApp, type AppStatus } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { consoleLogger, failureLine } from './logger.js';
@@ -20,11 +20,13 @@ async function start(): Promise<void> {
     openBrowser: (url) => shell.openExternal(url.href),
     logger: consoleLogger,
     exit: (code) => app.exit(code),
+    isOnline: () => net.isOnline(),
   });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),
-    signIn: () => void core.start().catch(logFailure('sign in')),
+    signIn: () => void core.signIn().catch(logFailure('sign in')),
     reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
+    unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
   };
   core.onStatus((status) => showStatus(status, intents));
   await core.start().catch(logFailure('start'));
@@ -37,7 +39,8 @@ function fixedBridge(): BridgeTarget {
   return parseBridgeConfig(readFileSync(join(app.getAppPath(), BRIDGE_CONFIG_FILE), 'utf8'));
 }
 
-// The Tray appears with the first status: a restart from the Keychain publishes none until Linked.
+// The Tray appears with the first status: a restart from the Keychain publishes none until Linked, or until it
+// finds the network or the bridge down, or the stored credential unusable (a locked keychain, an unreadable item).
 function showStatus(status: AppStatus, intents: MenuIntents): void {
   const view = menuFor(status, intents);
   const image = iconImage(view.icon);

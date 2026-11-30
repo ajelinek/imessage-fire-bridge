@@ -5,19 +5,21 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import type { FetchLike } from '@modelcontextprotocol/client';
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
 import { approvalRedirect, ownerIdToken, pendingRequest, writeFirestoreDocument } from '../../function/test/support.js';
 import { BridgeApp, type AppOptions } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
-import { KEYCHAIN_SERVICE, runProcess, type RunProcess } from '../src/keychain.js';
+import { KEYCHAIN_SERVICE, runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
 import type { OutboxChange } from '../src/link.js';
 import type { Logger } from '../src/logger.js';
-import { menuFor, type MenuIntents, type MenuView } from '../src/menu.js';
+import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
 
 /** A keychain file in its own temp directory, made for one test and deleted after it. */
 export type TestKeychain = { dir: string; path: string };
@@ -40,8 +42,48 @@ export type LaunchedApp = {
   /** Every exit code the app asked to exit with, in order. */
   exits: number[];
 };
-/** What a test may set for the launch: the sign-in flow timeout, shortened. */
-type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs'>;
+/**
+ * What a test may set for the launch: the sign-in flow timeout and the outage retry delay, shortened,
+ * the bridge's fetch, the check for whether the Mac has a network, and the runner the app's `security` calls go
+ * through (recorded either way; the real one when omitted).
+ */
+type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'fetch' | 'isOnline'> & { run?: RunProcess };
+/**
+ * A runner on which the owner cancels macOS's prompt to unlock the keychain: until unlock() (and again from lock()),
+ * every read of a Keychain item gets `security`'s answer for a cancelled unlock prompt, without starting a process, so
+ * the item itself is never touched; every other command runs for real.
+ */
+export type CancelledUnlockReplay = {
+  run: RunProcess;
+  /** How many times the app has asked the Keychain (read its item) through this runner, before and after unlock(). */
+  reads(): number;
+  /** The owner unlocks the keychain at macOS's prompt: the replay ends, so each read from now on runs for real. */
+  unlock(): void;
+  /** The login keychain locks again and the owner cancels macOS's prompt: the replay resumes for each read from now on. */
+  lock(): void;
+};
+/**
+ * The test stand-in in front of the bridge's public address: the app's bridge calls go through its fetch, and the
+ * app asks its isOnline whether the Mac has a network.
+ */
+export type SwitchableBridge = {
+  fetch: FetchLike;
+  /** The path of every bridge call made through `fetch`, in order, whether it was answered or refused. */
+  calledPaths: string[];
+  /** Whether the Mac has a network: false from dropNetwork until restoreNetwork. */
+  isOnline: () => boolean;
+  /**
+   * From now on every bridge call (or, given a path, only the calls to that path) is refused at the connection,
+   * with no HTTP answer, as when the bridge is down.
+   */
+  stopAnswering(path?: string): void;
+  /** From now on every bridge call reaches the bridge again. */
+  answerAgain(): void;
+  /** From now on the Mac has no network: every bridge call is refused at the connection, and isOnline() is false. */
+  dropNetwork(): void;
+  /** The network returns: isOnline() is true, and every bridge call reaches the bridge again. */
+  restoreNetwork(): void;
+};
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
 /** An outbox change the app delivered, stamped with when it arrived. */
@@ -50,14 +92,26 @@ export type SeenChange = OutboxChange & { at: number };
 const SECURITY = '/usr/bin/security';
 /** The account of the app's Keychain item for the emulator bridge. */
 export const APP_KEYCHAIN_ACCOUNT = bridgeTarget('emulator').baseUrl.host;
+// The `security` options that name the app's Keychain item for the emulator bridge.
+const APP_ITEM = ['-s', KEYCHAIN_SERVICE, '-a', APP_KEYCHAIN_ACCOUNT];
 // Unlocks only the throwaway test keychain; it is not an app secret.
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
-const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {} };
+const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {} };
 // An open send request reaches the linked app within this long of being created (F003 overview).
 const REALTIME_BUDGET_MS = 2_000;
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
 const CREDENTIAL_CHANGE_SETTLE_MS = 500;
+// What `security` reports when the owner cancels macOS's unlock prompt: errSecUserCanceled (-128) exits with its low
+// byte, 128 (as errSecItemNotFound, -25300, exits 44), and prints the error's message. The message is that OSStatus's
+// text; the call-name prefix before it is illustrative, not captured from a real run.
+const CANCELLED_UNLOCK_PROMPT: ProcessResult = {
+  status: 128,
+  stdout: '',
+  stderr: 'security: SecKeychainSearchCopyNext: User canceled the operation.',
+};
+// The `security` command that reads a Keychain item (the app's command line starts with it).
+const READ_COMMAND = 'find-generic-password';
 
 export async function createTestKeychain(): Promise<TestKeychain> {
   const dir = await mkdtemp(join(tmpdir(), 'daemon-keychain-'));
@@ -74,27 +128,55 @@ export async function deleteTestKeychain({ dir, path }: TestKeychain): Promise<v
 /** The app's Keychain item for the emulator bridge, parsed, or undefined when the item does not exist. */
 export async function readAppItem(keychain: TestKeychain): Promise<Record<string, unknown> | undefined> {
   try {
-    const { stdout } = await run(SECURITY, ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', APP_KEYCHAIN_ACCOUNT, '-w', keychain.path]);
+    const { stdout } = await run(SECURITY, ['find-generic-password', ...APP_ITEM, '-w', keychain.path]);
     return JSON.parse(stdout) as Record<string, unknown>;
   } catch {
     return undefined;
   }
 }
 
-export function recordingRunner(): RecordingRunner {
+/** Deletes the app's Keychain item for the emulator bridge from this test keychain only; rejects when there is none. */
+export async function deleteAppItem(keychain: TestKeychain): Promise<void> {
+  await run(SECURITY, ['delete-generic-password', ...APP_ITEM, keychain.path]);
+}
+
+/** Records each process `underlying` is asked to start (the real runner when omitted), then starts it there. */
+export function recordingRunner(underlying: RunProcess = runProcess): RecordingRunner {
   const commands: string[][] = [];
   const inputs: string[] = [];
   function run(command: string, args: readonly string[], input: string): ReturnType<RunProcess> {
     commands.push([command, ...args]);
     inputs.push(input);
-    return runProcess(command, args, input);
+    return underlying(command, args, input);
   }
   return { run, commands, inputs };
 }
 
+/** From now on, on this runner, the owner cancels every macOS prompt to unlock the keychain until unlock(), and again from lock() (CancelledUnlockReplay). */
+export function cancelledUnlockReplay(): CancelledUnlockReplay {
+  let reads = 0;
+  let unlocked = false;
+  function run(command: string, args: readonly string[], input: string): ReturnType<RunProcess> {
+    const isRead = input.startsWith(READ_COMMAND);
+    if (isRead) reads += 1;
+    if (isRead && !unlocked) return Promise.resolve(CANCELLED_UNLOCK_PROMPT);
+    return runProcess(command, args, input);
+  }
+  return {
+    run,
+    reads: () => reads,
+    unlock: () => {
+      unlocked = true;
+    },
+    lock: () => {
+      unlocked = false;
+    },
+  };
+}
+
 /** Builds the emulator app on this test keychain, as a launch would, without starting it; launch again for a restart. */
-export function launchApp(keychain: TestKeychain, options: LaunchOptions = {}): LaunchedApp {
-  const { run: recordedRun, commands } = recordingRunner();
+export function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: LaunchOptions = {}): LaunchedApp {
+  const { run: recordedRun, commands } = recordingRunner(underlyingRun);
   const logs: string[] = [];
   const exits: number[] = [];
   const opened: URL[] = [];
@@ -134,6 +216,47 @@ export async function withLaunchedApp(
   }
 }
 
+/**
+ * A stand-in for the bridge's public address that the test can switch off: while off, each bridge call it refuses
+ * goes to a loopback port nothing listens on, so it fails as a refused connection really does. The Auth and
+ * Firestore emulators keep answering, since the app's Firebase traffic does not pass through this fetch. With the
+ * network dropped, the Firebase traffic is not cut either: the app reaches none of it before a bridge call answers.
+ */
+export async function switchableBridge(): Promise<SwitchableBridge> {
+  const refusingHost = `127.0.0.1:${await closedPort()}`;
+  let refuses: (target: URL) => boolean = () => false;
+  let online = true;
+  const calledPaths: string[] = [];
+  function bridgeFetch(url: string | URL, init?: RequestInit): Promise<Response> {
+    const target = new URL(url);
+    calledPaths.push(target.pathname);
+    if (!refuses(target)) return fetch(url, init);
+    target.host = refusingHost;
+    return fetch(target, init);
+  }
+  function stopAnswering(path?: string): void {
+    refuses = (target) => path === undefined || target.pathname === path;
+  }
+  function answerAgain(): void {
+    refuses = () => false;
+  }
+  return {
+    fetch: bridgeFetch,
+    calledPaths,
+    isOnline: () => online,
+    stopAnswering,
+    answerAgain,
+    dropNetwork() {
+      online = false;
+      stopAnswering();
+    },
+    restoreNetwork() {
+      online = true;
+      answerAgain();
+    },
+  };
+}
+
 /** The owner signs in on the launched app's consent page; resolves once the app is linked. */
 export async function linkOwner({ app, browser }: LaunchedApp): Promise<void> {
   const idToken = await ownerIdToken();
@@ -168,6 +291,11 @@ export function recordOutboxChanges(app: BridgeApp): SeenChange[] {
   const seen: SeenChange[] = [];
   app.onOutboxChange((change) => seen.push({ ...change, at: Date.now() }));
   return seen;
+}
+
+/** The type and status of each recorded change to this send request, in arrival order. */
+export function changesTo(changes: SeenChange[], id: string): [SeenChange['type'], string][] {
+  return changes.filter((change) => change.id === id).map(({ type, status }) => [type, status]);
 }
 
 /** The first recorded change matching all of these fields, once it arrives (within the realtime budget). */
@@ -214,6 +342,17 @@ export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } 
   return { lines: items.slice(0, 2).map((item) => item.label ?? ''), tooltip };
 }
 
+/** The menu-bar icon variant for the app's current status. */
+export function menuIconShown(app: BridgeApp): MenuIcon {
+  return currentMenu(app, NO_INTENTS).icon;
+}
+
+/** The labels of the actions the menu offers for the app's current status, between the detail line and the separator before Quit. */
+export function menuActionsShown(app: BridgeApp): string[] {
+  const { items } = currentMenu(app, NO_INTENTS);
+  return items.slice(2, -2).map((item) => item.label ?? '');
+}
+
 /** Clicks this menu item as the owner would; throws when there is no item or it has no click handler. */
 export function clickMenuItem(item: MenuItemConstructorOptions | undefined): void {
   if (!item?.click) throw new Error(`the menu item "${item?.label}" cannot be chosen`);
@@ -226,8 +365,9 @@ export async function chooseFromMenu(app: BridgeApp, label: string): Promise<voi
   const actions: Promise<void>[] = [];
   const { items } = currentMenu(app, {
     quit: () => actions.push(app.quit()),
-    signIn: () => actions.push(app.start()),
+    signIn: () => actions.push(app.signIn()),
     reopenSignIn: () => actions.push(app.reopenSignIn()),
+    unlockKeychain: () => actions.push(app.unlockKeychain()),
   });
   const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
   if (!item) throw new Error(`the menu has no enabled "${label}" item`);
@@ -257,4 +397,14 @@ export async function filesContaining(dir: string, values: string[]): Promise<st
 function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
   if (app.status === undefined) throw new Error('the app has published no status yet');
   return menuFor(app.status, intents);
+}
+
+/** A loopback port nothing listens on: the OS assigns a free one, and it is closed again at once. */
+async function closedPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+  const address = server.address();
+  await new Promise<void>((closed) => server.close(() => closed()));
+  if (typeof address !== 'object' || address === null) throw new Error('the OS assigned no loopback port');
+  return address.port;
 }

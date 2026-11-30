@@ -151,7 +151,7 @@ Feature: Mac App Sign-In and Live Link
     Then the app refreshes again with the newest refresh token and stays linked
     And an open send request created after the second refresh reaches the app within 2 seconds
 
-  @TS012 @errorPath @status_pending
+  @TS012 @errorPath @status_done
   Scenario: A bridge-session refresh that cannot reach the bridge keeps the sign-in and the live link, and the app recovers on its own
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
@@ -164,7 +164,7 @@ Feature: Mac App Sign-In and Live Link
     Then the app refreshes its bridge session on its own, without the browser being opened
     And the menu shows "Linked"
 
-  @TS013 @errorPath @status_pending
+  @TS013 @errorPath @status_done
   Scenario Outline: A start while <outage> opens no browser, says why in the menu, and links on its own once <recovery>
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
@@ -183,7 +183,7 @@ Feature: Mac App Sign-In and Live Link
       | the Mac has no network           | the network returns      | Needs attention: network down       | Retrying when the network is back. |
       | the bridge has stopped answering | the bridge answers again | Needs attention: bridge unreachable | Retrying on its own.               |
 
-  @TS014 @edgePath @status_pending
+  @TS014 @edgePath @status_done
   Scenario Outline: A start whose stored credential cannot be used opens no browser, keeps the stored item, and logs none of it
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
@@ -201,7 +201,7 @@ Feature: Mac App Sign-In and Live Link
       | the login keychain is locked and the owner cancels macOS's prompt to unlock it | Needs attention: keychain locked | Enter the keychain password when macOS asks. | the action "Unlock Keychain…" |
       | the app's Keychain item holds a value that is not a readable bridge credential | Signed out                       | Sign in to link this Mac to the bridge.      | the action "Sign In…"         |
 
-  @TS021 @errorPath @status_pending
+  @TS021 @errorPath @status_done
   Scenario: After the owner cancels the unlock prompt at start, unlocking through "Unlock Keychain…" links the app with no browser and no new registration
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
@@ -214,7 +214,7 @@ Feature: Mac App Sign-In and Live Link
     And the app has not registered itself with the bridge again
     And an open send request created now reaches the app within 2 seconds
 
-  @TS022 @errorPath @status_pending
+  @TS022 @errorPath @status_done
   Scenario: After each refused unlock prompt the app never asks the Keychain again on its own, only when the owner chooses "Unlock Keychain…"
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
@@ -233,7 +233,7 @@ Feature: Mac App Sign-In and Live Link
     And the app has not registered itself with the bridge again
     And the app's Keychain item is left as it was
 
-  @TS023 @edgePath @status_pending
+  @TS023 @edgePath @status_done
   Scenario: Choosing "Unlock Keychain…" after the app's Keychain item is gone shows "Signed out" without opening the browser
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
@@ -248,7 +248,7 @@ Feature: Mac App Sign-In and Live Link
     Then the menu shows "Signing in…"
     And the browser is opened once, on the bridge's consent page
 
-  @TS024 @errorPath @status_pending
+  @TS024 @errorPath @status_done
   Scenario: A bridge-session refresh refused because the keychain is locked keeps the live link and waits for the owner, and "Unlock Keychain…" resumes the refreshes
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
