@@ -8,7 +8,7 @@ status: todo
 
 ## 1. Feature Overview
 
-The owner pastes the bridge's address into any standard AI client, such as Claude.ai or Claude Code, signs in once with their own Google account, and the client can use the bridge's tools. No one else can get in. This is the first production feature, so it also sets up the shared workspace, the emulator test suite, and the single deploy command that every later feature builds on. It moves the proven F001 spike code into production rather than rewriting it.
+The owner pastes the bridge's address into any standard AI client, such as Claude.ai or Claude Code, signs in once with their own Google account, and the client can use the bridge's tools. No one else can get in, and it lays the workspace, test suite and deploy every later feature builds on.
 
 ### In Scope
 
@@ -35,7 +35,7 @@ The owner pastes the bridge's address into any standard AI client, such as Claud
 - **Codes, tokens and refresh behave correctly**: A sign-in code works once. A second use, or a use with the wrong PKCE verifier, is refused. A refresh token can't be used as an access token. A token signed with another key is rejected. After the access token expires, the client refreshes and keeps calling tools without the owner signing in again.
 - **Cut-off is prompt and complete**: After the owner's account is disabled or deleted, no client can refresh, and no access token keeps working beyond one token lifetime. Signing in as a disabled user is refused at the consent step. No code is issued.
 - **Hostile registration input is contained**: A published-identity URL that resolves to a private or link-local address, redirects, times out, or returns an oversized document, or whose declared identity doesn't match its URL, is refused with no registration created. Self-registrations beyond the cap are refused, and the registrations already stored are untouched.
-- **One round trip for both protocol revisions**: A client that opens with the 2026-07-28 discovery request gets a valid answer on the first request. A client that opens with the 2025-11-25 handshake succeeds the same way. Both can then call the identity tool.
+- **Both protocol revisions work on the first request**: A client that opens with the 2026-07-28 discovery request gets a valid discovery answer, with no prior 400. A client that opens with the 2025-11-25 handshake completes it, then makes stateless tool calls with no server session. Neither client sees a failed first request.
 
 ### Key Constraints
 
@@ -65,12 +65,10 @@ The owner pastes the bridge's address into any standard AI client, such as Claud
 
 - **Owner reviews the consent page and signs in with Google**
   - The page shows the requesting app's name and the host it will return to before the owner signs in.
-  - The bridge verifies the Google sign-in against the Auth project, rejecting disabled users. It then issues a single-use code, which the client exchanges, with PKCE, for an access token and a refresh token.
+  - The bridge verifies the Google sign-in against the Auth project. It then issues a single-use code, which the client exchanges, with PKCE, for an access token and a refresh token.
 
 - **Owner uses the bridge's tools from the client**
   - A client on the latest protocol revision gets its discovery request answered first time. An older client completes the 2025-11-25 handshake instead.
   - Tool calls carry the access token. The identity tool confirms the caller is the owner.
   - When the access token expires, the client refreshes on its own. The bridge confirms the owner's account still exists and is enabled, then rotates the refresh token.
-
-- **Owner keeps working across sessions without signing in again**
   - The client keeps calling tools through rotated refresh tokens, with no browser and no consent page.
