@@ -97,7 +97,9 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     const { typ: _typ, iat: _iat, exp: _exp, iss: _iss, jti: _jti, ...request } = pending;
     const code = await this.sign({ ...request, typ: 'code', sub: uid, jti: randomUUID() }, CODE_TTL_SECONDS);
     console.log(`oauth code issued: client=${pending.cid}`);
-    res.json({ owner: true, uid, redirect: redirectWith(pending.ru, { code, state: pending.st }) });
+    // The SDK's metadata claims authorization_response_iss_parameter_supported, and it only appends `iss` to
+    // redirects it sends itself; this one comes from the consent step, so `iss` is added here (RFC 9207).
+    res.json({ owner: true, uid, redirect: redirectWith(pending.ru, { code, state: pending.st, iss: this.config.baseUrl.href }) });
   }
 
   async challengeForAuthorizationCode(client: OAuthClientInformationFull, authorizationCode: string): Promise<string> {
@@ -136,9 +138,11 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     }
     if (claims.cid !== client.client_id) throw new InvalidGrantError('Refresh token was issued to another client');
     if (!(await this.userIsActive(claims.sub))) throw new InvalidGrantError('User no longer exists or is disabled');
-    const audience = resource ? this.checkResource(resource.href) : claims.aud;
+    // A refresh keeps the audience the sign-in was for, like the code exchange: a connector (/mcp) token
+    // must never become a base-URL token, the one /firebase-token accepts.
+    if (resource !== undefined && this.checkResource(resource.href) !== claims.aud) throw new InvalidGrantError('resource does not match');
     console.log(`oauth token issued (refresh): client=${client.client_id}`);
-    return this.issueTokens(claims.sub, client.client_id, audience);
+    return this.issueTokens(claims.sub, client.client_id, claims.aud);
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {

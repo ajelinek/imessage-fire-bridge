@@ -1,10 +1,15 @@
 rules_version = '2';
 
-// F002: clients read and write nothing. The function reaches Firestore only through the Admin SDK
-// (OAuth clients and code markers), which bypasses these rules. The owner-claim outbox read rule
-// returns with F003.
+// Clients only ever read, and only the owner's live session reads anything: the outbox. Every write goes
+// through the Admin SDK in the function, which bypasses these rules. Owner identity is the developer claim
+// {owner: true}, which only /firebase-token sets when it mints the Mac app's custom token (F003). Google ID
+// tokens never carry it, so no UID is templated into the rules.
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /outbox/{id} {
+      allow read: if request.auth != null && request.auth.token.owner == true;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

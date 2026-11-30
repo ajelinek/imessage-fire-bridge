@@ -25,7 +25,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM001: Linking the Mac — First Sign-In
   #---------------------------------------------------------------------------
 
-  @TS001 @happyPath @status_pending
+  @TS001 @happyPath @status_done
   Scenario: On first launch the owner signs in once in the browser and the app becomes linked
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -44,7 +44,7 @@ Feature: Mac App Sign-In and Live Link
     And the menu-bar tooltip reads "iMessage Fire Bridge: Linked"
     And the app's registration and tokens appear in no file the app wrote, in none of its logs, and on the command line of no process it started
 
-  @TS002 @happyPath @status_pending
+  @TS002 @happyPath @status_done
   Scenario: The owner reopens the sign-in page from the menu and finishes signing in there
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

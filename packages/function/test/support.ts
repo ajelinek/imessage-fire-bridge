@@ -7,6 +7,7 @@ import { expect } from 'vitest';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithCredential, type User } from 'firebase/auth';
 import { Client, StreamableHTTPClientTransport, type FetchLike } from '@modelcontextprotocol/client';
+import { API_VERSION } from '../src/api-contract.js';
 import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
 
 export type Tokens = { access_token: string; refresh_token: string; expires_in: number; token_type: string };
@@ -28,9 +29,10 @@ export type Connection = { clientId: string; tokens: Tokens; approval: Approval 
 type PostOptions = { as?: 'form' | 'json'; headers?: Record<string, string> };
 /** A status the consent page renders: its data-state, bold prefix and message. */
 type PageStatus = { state: string; prefix: string; message: string };
-/** The refusal states the consent page's script runs on: a refused sign-in (for these response statuses)
- * and a disabled account (for this error in the reply; terminal hides the retry button). */
+/** The data the consent page's script runs on: the signed pending request it posts on approval, a refused
+ * sign-in (for these response statuses) and a disabled account (for this error in the reply; terminal hides the retry button). */
 type ConsentPageData = {
+  pending: string;
   refused?: PageStatus & { statuses: number[] };
   disabled?: PageStatus & { error: string; terminal: boolean };
 };
@@ -116,7 +118,7 @@ export async function startAuthorization(clientId: string): Promise<Authorizatio
   return { codeVerifier, pending, page, html };
 }
 
-/** The refusal states the consent page's script runs on, read from the data served in the page. */
+/** The data the consent page's script runs on, read from the data served in the page. */
 export function consentPageData(html: string): ConsentPageData {
   const data = html.match(/const data = (\{.*?\});/)?.[1];
   if (data === undefined) throw new Error('consent page has no script data');
@@ -158,8 +160,20 @@ export function basicCredentials(clientId: string, clientSecret: string): string
   return Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64');
 }
 
-export function refresh(clientId: string, refreshToken: string): Promise<Response> {
-  return post('/token', { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId });
+/** POST /token for the refresh grant; `resource` asks for that audience (RFC 8707). */
+export function refresh(clientId: string, refreshToken: string, resource?: URL): Promise<Response> {
+  const body: Record<string, string> = { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId };
+  if (resource !== undefined) body['resource'] = resource.href;
+  return post('/token', body);
+}
+
+/** POST /firebase-token as the Mac app does: this bearer token, and the app's API version. */
+export function requestFirebaseToken(accessToken: string, apiVersion = API_VERSION): Promise<Response> {
+  return fetch(new URL('/firebase-token', PUBLIC_BASE_URL), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ apiVersion }),
+  });
 }
 
 /** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */

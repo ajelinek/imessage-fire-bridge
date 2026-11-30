@@ -80,6 +80,8 @@ test('a self-registering client connects from the bridge URL alone and calls who
   const { code, redirect } = await approveAuthorization(consent, idToken);
   expect(`${redirect.origin}${redirect.pathname}`).toBe(`http://${RETURN_HOST}/callback`);
   expect(redirect.searchParams.get('state')).toBe(STATE);
+  // The redirect names the issuer the metadata publishes (RFC 9207).
+  expect(redirect.searchParams.get('iss')).toBe(PUBLIC_BASE_URL.href);
 
   // The client exchanges the code with its PKCE verifier for both tokens.
   const tokens = await exchangeForTokens(clientId, { code, codeVerifier: consent.codeVerifier });

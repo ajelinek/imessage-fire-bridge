@@ -1,0 +1,11 @@
+// The API contract the Mac app and the bridge share (D04 versioning). A dependency-free leaf module: the
+// daemon compiles it into its own build, so it must import nothing. tRPC middleware reuses the check later.
+export const API_VERSION = 1;
+
+/** Whether an app on `appVersion` can talk to a bridge on `bridgeVersion`, and if not, which side to update. */
+export type ApiVersionVerdict = 'compatible' | 'update-app' | 'redeploy-bridge';
+
+export function compareApiVersions(appVersion: number, bridgeVersion: number): ApiVersionVerdict {
+  if (appVersion === bridgeVersion) return 'compatible';
+  return appVersion < bridgeVersion ? 'update-app' : 'redeploy-bridge';
+}

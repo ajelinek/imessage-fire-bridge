@@ -1,10 +1,13 @@
-// The `api` function: Express wiring for OAuth discovery, the authorization server and the MCP endpoint.
+// The `api` function: Express wiring for OAuth discovery, the authorization server, the MCP endpoint and the
+// Mac app's /firebase-token exchange.
 // Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
 import { createOAuthMetadata, InvalidClientError, mcpAuthRouter, metadataHandler } from '@modelcontextprotocol/server-legacy/auth';
+import { getAuth } from 'firebase-admin/auth';
 import { onRequest } from 'firebase-functions/https';
 import { defineInt, defineSecret, defineString } from 'firebase-functions/params';
+import { API_VERSION, compareApiVersions } from './api-contract.js';
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
@@ -35,6 +38,8 @@ function buildServer(): Express {
   );
   // v2 resource-server middleware: a verifier OAuthError(InvalidToken) becomes 401 + WWW-Authenticate.
   const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });
+  // The Mac app's tokens are for the base URL. A connector token (audience /mcp) never opens a Firestore link.
+  const appBearer = requireBearerAuth({ verifier: provider, expectedResource: baseUrl });
 
   const server = express();
   server.disable('x-powered-by');
@@ -67,10 +72,32 @@ function buildServer(): Express {
 
   // Stateless: legacy GET/DELETE get 405 from the handler. Firebase has already parsed the JSON body.
   server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
+  server.post('/firebase-token', express.json(), appBearer, mintFirebaseToken);
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
   return server;
+}
+
+// D02: the Mac app trades its access token for a custom token carrying the owner claim, minted for the
+// token's own UID only, for its read-only outbox listener. The app and the bridge must share one API version.
+async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  const apiVersion = (req.body as { apiVersion?: unknown } | undefined)?.apiVersion;
+  if (typeof apiVersion !== 'number' || !Number.isInteger(apiVersion)) {
+    res.status(400).json({ error: 'invalid_request', error_description: 'apiVersion must be an integer' });
+    return;
+  }
+  const verdict = compareApiVersions(apiVersion, API_VERSION);
+  if (verdict !== 'compatible') {
+    res.status(409).json({ error: 'incompatible_api_version', update: verdict, apiVersion: API_VERSION });
+    return;
+  }
+  const uid = req.auth?.extra?.['uid'];
+  if (typeof uid !== 'string') throw new Error('verified access token has no uid');
+  const customToken = await getAuth(adminApp).createCustomToken(uid, { owner: true });
+  console.log(`firebase token issued: client=${req.auth?.clientId ?? '-'}`);
+  res.json({ customToken, apiVersion: API_VERSION });
 }
 
 // The SDK's token endpoint only reads client_secret_post; accept client_secret_basic too.

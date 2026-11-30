@@ -1,7 +1,7 @@
 ---
 feature: mac-app-sign-in-and-live-link
 fid: F003
-status: todo
+status: implementing
 ---
 
 # Mac App Sign-In and Live Link (F003) — High-Level Design
