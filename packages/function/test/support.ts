@@ -6,13 +6,17 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expect } from 'vitest';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithCredential, type User } from 'firebase/auth';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { Client, StreamableHTTPClientTransport, type FetchLike } from '@modelcontextprotocol/client';
 import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
 
 export type Tokens = { access_token: string; refresh_token: string; expires_in: number; token_type: string };
 export type GoogleAccount = { sub: string; email: string };
 export type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
 export type Approval = { code: string; codeVerifier: string; redirect: URL };
+export type McpEra = 'modern' | 'legacy';
+type RecordedMessage = { headers: Headers; body: unknown };
+/** One HTTP request an MCP client made, and the response once it arrived. */
+export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
 
 /** Fixed owner UID in the Auth emulator. */
 export const EMULATOR_OWNER_UID = 'emulator-owner';
@@ -120,19 +124,40 @@ export async function expectExpiredAfterLifetime(tokens: Tokens): Promise<void> 
   expect(response.headers.get('www-authenticate')).toContain('invalid_token');
 }
 
-/**
- * Calls an MCP tool over Streamable HTTP with a bearer token. `modern` pins protocol 2026-07-28
- * (server/discover); otherwise the client runs the 2025-11-25 initialize handshake.
- */
-export async function callTool(accessToken: string, name: string, era: 'modern' | 'legacy' = 'legacy'): Promise<unknown> {
-  const versionNegotiation = era === 'modern' ? { mode: { pin: '2026-07-28' } } : { mode: 'legacy' as const };
-  const client = new Client({ name: 'bridge-test', version: '0.0.0' }, { versionNegotiation });
-  await client.connect(new StreamableHTTPClientTransport(MCP_URL, { requestInit: { headers: { authorization: `Bearer ${accessToken}` } } }));
+/** Calls an MCP tool over Streamable HTTP with a bearer token, on a fresh client of that era. */
+export async function callTool(accessToken: string, name: string, era: McpEra = 'legacy'): Promise<unknown> {
+  const client = await connectMcp(accessToken, { era });
   try {
     return (await client.callTool({ name, arguments: {} })).structuredContent;
   } finally {
     await client.close();
   }
+}
+
+/**
+ * Connects an SDK MCP client over Streamable HTTP with a bearer token. `modern` pins protocol 2026-07-28
+ * (opens with server/discover); `legacy` runs the 2025-11-25 initialize handshake. `fetch` sees every HTTP request.
+ */
+export async function connectMcp(accessToken: string, { era = 'legacy', fetch }: { era?: McpEra; fetch?: FetchLike } = {}): Promise<Client> {
+  const versionNegotiation = era === 'modern' ? { mode: { pin: '2026-07-28' } } : { mode: 'legacy' as const };
+  const client = new Client({ name: 'bridge-test', version: '0.0.0' }, { versionNegotiation });
+  const requestInit = { headers: { authorization: `Bearer ${accessToken}` } };
+  await client.connect(new StreamableHTTPClientTransport(MCP_URL, { requestInit, fetch }));
+  return client;
+}
+
+/** A fetch that records each HTTP exchange in the order it was sent, with JSON bodies parsed. */
+export function recordingFetch(): { fetch: FetchLike; exchanges: HttpExchange[] } {
+  const exchanges: HttpExchange[] = [];
+  async function recordedFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
+    const exchange: HttpExchange = { method: init.method ?? 'GET', headers: new Headers(init.headers), body: parseJson(init.body) };
+    exchanges.push(exchange);
+    const response = await fetch(url, init);
+    const body = exchange.method === 'POST' ? await rpcBody(response) : undefined;
+    exchange.response = { status: response.status, headers: response.headers, body };
+    return response;
+  }
+  return { fetch: recordedFetch, exchanges };
 }
 
 export function postMcp(authorization?: string): Promise<Response> {
@@ -191,6 +216,19 @@ function post(path: string, body: Record<string, string | string[]>, as: 'form' 
     headers: { 'content-type': isJson ? 'application/json' : 'application/x-www-form-urlencoded' },
     body: isJson ? JSON.stringify(body) : new URLSearchParams(body as Record<string, string>).toString(),
   });
+}
+
+function parseJson(body: unknown): unknown {
+  return typeof body === 'string' && body ? JSON.parse(body) : undefined;
+}
+
+// A POST's JSON-RPC reply, from a clone: a JSON body, or the last message of its event stream (which the
+// server closes once the reply is sent). GET streams are never read, as they may stay open.
+async function rpcBody(response: Response): Promise<unknown> {
+  const text = await response.clone().text();
+  if (!response.headers.get('content-type')?.includes('text/event-stream')) return parseJson(text);
+  const data = text.split('\n').filter((line) => line.startsWith('data:'));
+  return parseJson(data.at(-1)?.slice('data:'.length));
 }
 
 function pkceChallenge(codeVerifier: string): string {

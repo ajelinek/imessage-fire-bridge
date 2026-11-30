@@ -77,7 +77,7 @@ Feature: Owner-Locked MCP Connector
   # TSM003: Current and Older Protocol Clients
   #---------------------------------------------------------------------------
 
-  @TS005 @happyPath @status_pending
+  @TS005 @happyPath @status_done
   Scenario Outline: A <revision> client succeeds on its first request and calls the identity tool
     Given the bridge is running on the emulator suite behind its public address
     And a client speaking MCP revision <revision> holds a valid access token for the owner
