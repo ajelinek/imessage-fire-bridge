@@ -23,3 +23,6 @@
 {"type":"scenario_complete","ts":"2026-11-30T10:51:45Z","step":10,"module":"TSM001","scenario":"TS001","repair_rounds":1,"result":"done: d25 CHANGES_REQUIRED (F1 refresh audience escalation, F2 security -i 4095-byte line limit, F3, F4) -> d26 repaired -> d27 CLEAN; d28 acceptance pass. Deferred: /mcp accepts base-URL tokens (Feature Review); Keychain.read exit status (TS005)"}
 {"type":"scenario_complete","ts":"2026-11-30T10:57:23Z","step":10,"module":"TSM001","scenario":"TS002","repair_rounds":0,"result":"done: d30 CLEAN first review; d31 pass"}
 {"type":"gate","ts":"2026-11-30T10:57:23Z","step":10,"check":"module","module":"TSM001","layers":{"lint":"pass (pnpm typecheck)","test":"pass (daemon sign-in.test.ts + keychain.test.ts on emulator)"},"repair_rounds":0,"result":"pass"}
+{"type":"scenario_complete","ts":"2026-11-30T11:03:09Z","step":10,"module":"TSM002","scenario":"TS003","repair_rounds":0,"result":"done: d33 CLEAN; d34 pass"}
+{"type":"scenario_complete","ts":"2026-11-30T11:06:41Z","step":10,"module":"TSM002","scenario":"TS004","repair_rounds":0,"result":"done (test-only; behavior already existed, sanity-checked): d36 CLEAN; d37 pass"}
+{"type":"gate","ts":"2026-11-30T11:06:41Z","step":10,"check":"module","module":"TSM002","layers":{"lint":"pass (pnpm typecheck)","test":"pass (whole daemon suite on emulator)"},"repair_rounds":0,"result":"pass"}

@@ -1,11 +1,12 @@
 // The app's core, with Electron kept at the edge (main.ts): sign in, open the link, and publish the status the
-// menu shows. The status is a latest-value snapshot with listeners (the spike echo app's updateStatus/send).
+// menu shows. The status is a latest-value snapshot with listeners (the spike echo app's updateStatus/send); the
+// link's open send requests and their changes are passed through as they arrive.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { signIn } from './bridge-auth.js';
 import type { BridgeTarget } from './bridge.js';
 import { Keychain, type KeychainOptions } from './keychain.js';
-import { openLink, type Link } from './link.js';
+import { openLink, type Link, type OutboxChange } from './link.js';
 import type { Logger } from './logger.js';
 
 export type AppStatus = { state: 'signingIn' } | { state: 'linked'; host: string };
@@ -16,11 +17,17 @@ export type AppOptions = {
   openBrowser: (url: URL) => void | Promise<void>;
   logger: Logger;
 };
+/** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
+export type SendRequestFields = Readonly<Record<string, unknown>>;
 type StatusListener = (status: AppStatus) => void;
+type OutboxListener = (change: OutboxChange) => void;
+
+const NO_SEND_REQUESTS: ReadonlyMap<string, SendRequestFields> = new Map();
 
 export class BridgeApp {
   private readonly keychain: Keychain;
   private readonly listeners = new Set<StatusListener>();
+  private readonly outboxListeners = new Set<OutboxListener>();
   private latest: AppStatus | undefined;
   private link: Link | undefined;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
@@ -42,9 +49,20 @@ export class BridgeApp {
     return this.link?.auth.currentUser ?? null;
   }
 
+  /** The open send requests the link holds, by requestId; empty while unlinked. */
+  get openSendRequests(): ReadonlyMap<string, SendRequestFields> {
+    return this.link?.outbox ?? NO_SEND_REQUESTS;
+  }
+
   onStatus(listener: StatusListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Each change to the open send requests, in the order it happened, while linked. */
+  onOutboxChange(listener: OutboxListener): () => void {
+    this.outboxListeners.add(listener);
+    return () => this.outboxListeners.delete(listener);
   }
 
   /** First launch: sign in through the browser, then open the live link. */
@@ -52,7 +70,7 @@ export class BridgeApp {
     const { bridge, logger } = this.options;
     this.updateStatus({ state: 'signingIn' });
     const tokens = await this.signIn();
-    this.link = await openLink({ bridge, accessToken: tokens.access_token, logger });
+    this.link = await openLink({ bridge, accessToken: tokens.access_token, logger, onChange: (change) => this.publishOutboxChange(change) });
     this.updateStatus({ state: 'linked', host: bridge.baseUrl.host });
     logger.info('linked');
   }
@@ -86,5 +104,9 @@ export class BridgeApp {
   private updateStatus(status: AppStatus): void {
     this.latest = status;
     for (const listener of this.listeners) listener(status);
+  }
+
+  private publishOutboxChange(change: OutboxChange): void {
+    for (const listener of this.outboxListeners) listener(change);
   }
 }

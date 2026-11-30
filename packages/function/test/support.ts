@@ -307,6 +307,17 @@ export async function clientRecords(): Promise<FirestoreDocument[]> {
   return documents;
 }
 
+/** Writes these fields (Firestore REST field values) into a document as the Admin SDK would, creating it if absent; its other fields are kept. */
+export async function writeFirestoreDocument(path: string, fields: FirestoreFields): Promise<void> {
+  const mask = Object.keys(fields).map((field) => `updateMask.fieldPaths=${encodeURIComponent(field)}`);
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}?${mask.join('&')}`, {
+    method: 'PATCH',
+    headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  });
+  if (!response.ok) throw new Error(`firestore emulator write failed: ${response.status}`);
+}
+
 /** Deletes every self-registration still waiting for its first sign-in (expireAt in the future). */
 export async function deletePendingRegistrations(): Promise<void> {
   const now = Date.now();

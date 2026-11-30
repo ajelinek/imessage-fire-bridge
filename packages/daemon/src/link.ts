@@ -1,6 +1,7 @@
 // The live, read-only link (adapted from the spike's oauth-daemon, listen.ts and echo-app listen()): trade the
 // bridge access token at /firebase-token for a custom token carrying the owner claim, sign in to Firebase with
-// it, and keep the open outbox items in memory as they change. Outbox `to` and `text` are never logged.
+// it, keep the open outbox items in memory as they change, and report each change in order. Outbox `to` and
+// `text` are never logged.
 import { randomUUID } from 'node:crypto';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInWithCustomToken, type Auth } from 'firebase/auth';
@@ -26,7 +27,10 @@ export type Link = {
   outbox: Map<string, DocumentData>;
   close(): Promise<void>;
 };
-export type LinkOptions = { bridge: BridgeTarget; accessToken: string; logger: Logger };
+/** One change to the open outbox items, in snapshot order: no `to` or `text`, so listeners can log it as is. */
+export type OutboxChange = { id: string; type: 'added' | 'modified' | 'removed'; status: string };
+export type LinkOptions = { bridge: BridgeTarget; accessToken: string; logger: Logger; onChange: (change: OutboxChange) => void };
+type OutboxState = { outbox: Map<string, DocumentData>; onChange: LinkOptions['onChange'] };
 
 // Items the Mac may still have to act on (D03 outbox statuses).
 const OPEN_STATUSES = ['scheduled', 'queued', 'retry_wait', 'claimed', 'sending'];
@@ -34,7 +38,7 @@ const OPEN_STATUSES = ['scheduled', 'queued', 'retry_wait', 'claimed', 'sending'
 const DATABASE_ID = 'bridge';
 
 /** Opens the link; resolves once the outbox listener has delivered its first snapshot. */
-export async function openLink({ bridge, accessToken, logger }: LinkOptions): Promise<Link> {
+export async function openLink({ bridge, accessToken, logger, onChange }: LinkOptions): Promise<Link> {
   const customToken = await firebaseToken(bridge.baseUrl, accessToken);
   const app = initializeApp(WEB_CONFIG, `bridge-link-${randomUUID()}`);
   try {
@@ -42,7 +46,7 @@ export async function openLink({ bridge, accessToken, logger }: LinkOptions): Pr
     const { user } = await signInWithCustomToken(auth, customToken);
     logger.info(`signed in to Firebase as ${user.uid}`);
     const outbox = new Map<string, DocumentData>();
-    const unsubscribe = await listen(db, outbox, logger);
+    const unsubscribe = await listen(db, { outbox, onChange }, logger);
     return {
       auth,
       outbox,
@@ -77,14 +81,14 @@ function connect(app: FirebaseApp, { emulators }: BridgeTarget): { auth: Auth; d
   return { auth, db };
 }
 
-function listen(db: Firestore, outbox: Map<string, DocumentData>, logger: Logger): Promise<() => void> {
+function listen(db: Firestore, state: OutboxState, logger: Logger): Promise<() => void> {
   // A promise settles once: later snapshots and errors only update the map or the log.
   return new Promise((resolve, reject) => {
     const unsubscribe = onSnapshot(
       query(collection(db, 'outbox'), where('status', 'in', OPEN_STATUSES)),
       (snapshot) => {
-        applyChanges(outbox, snapshot);
-        logger.info(`outbox snapshot: ${outbox.size} open, ${snapshot.docChanges().length} changes`);
+        applyChanges(state, snapshot);
+        logger.info(`outbox snapshot: ${state.outbox.size} open, ${snapshot.docChanges().length} changes`);
         resolve(unsubscribe);
       },
       (error) => {
@@ -95,9 +99,10 @@ function listen(db: Firestore, outbox: Map<string, DocumentData>, logger: Logger
   });
 }
 
-function applyChanges(outbox: Map<string, DocumentData>, snapshot: QuerySnapshot): void {
-  for (const change of snapshot.docChanges()) {
-    if (change.type === 'removed') outbox.delete(change.doc.id);
-    else outbox.set(change.doc.id, change.doc.data());
+function applyChanges({ outbox, onChange }: OutboxState, snapshot: QuerySnapshot): void {
+  for (const { type, doc } of snapshot.docChanges()) {
+    if (type === 'removed') outbox.delete(doc.id);
+    else outbox.set(doc.id, doc.data());
+    onChange({ id: doc.id, type, status: String(doc.get('status')) });
   }
 }

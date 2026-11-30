@@ -60,7 +60,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM002: Receiving Send Requests Live
   #---------------------------------------------------------------------------
 
-  @TS003 @happyPath @status_pending
+  @TS003 @happyPath @status_done
   Scenario: Open send requests reach the linked app within 2 seconds and their status changes arrive in order
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
@@ -72,7 +72,7 @@ Feature: Mac App Sign-In and Live Link
     Then the app no longer holds it among its open send requests
     And no log the app wrote contains the send request's text or recipient
 
-  @TS004 @happyPath @status_pending
+  @TS004 @happyPath @status_done
   Scenario: The link keeps delivering send requests after the app's Firebase sign-in refreshes
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
