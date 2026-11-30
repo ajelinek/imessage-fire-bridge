@@ -78,6 +78,92 @@ test('the menu for the "Linked" state names the bridge and offers no action besi
   await expectTemplateIcon('solid');
 });
 
+test.each([
+  {
+    state: 'Signed out after the bridge ended it',
+    status: { state: 'signedOut', reason: 'bridgeEnded' },
+    statusLine: 'Signed out',
+    detailLine: 'The bridge ended this sign-in.',
+    offer: [{ label: 'Sign In…', intent: 'signIn' }],
+    icon: 'outline',
+  },
+  {
+    state: 'Bridge unreachable',
+    status: { state: 'bridgeUnreachable' },
+    statusLine: 'Needs attention: bridge unreachable',
+    detailLine: 'Retrying on its own.',
+    offer: [],
+    icon: 'attention',
+  },
+  {
+    state: 'Network down',
+    status: { state: 'networkDown' },
+    statusLine: 'Needs attention: network down',
+    detailLine: 'Retrying when the network is back.',
+    offer: [],
+    icon: 'attention',
+  },
+  {
+    state: 'App older (app API v1, bridge API v2)',
+    status: { state: 'apiMismatch', appVersion: 1, bridgeVersion: 2 },
+    statusLine: 'Needs attention: update the app',
+    detailLine: 'App API v1, bridge API v2.',
+    offer: [],
+    icon: 'attention',
+  },
+  {
+    state: 'Bridge older (app API v2, bridge API v1)',
+    status: { state: 'apiMismatch', appVersion: 2, bridgeVersion: 1 },
+    statusLine: 'Needs attention: redeploy the bridge',
+    detailLine: 'App API v2, bridge API v1.',
+    offer: [],
+    icon: 'attention',
+  },
+  {
+    state: 'Keychain locked',
+    status: { state: 'keychainLocked' },
+    statusLine: 'Needs attention: keychain locked',
+    detailLine: 'Enter the keychain password when macOS asks.',
+    offer: [{ label: 'Unlock Keychain…', intent: 'unlockKeychain' }],
+    icon: 'attention',
+  },
+] satisfies {
+  state: string;
+  status: AppStatus;
+  statusLine: string;
+  detailLine: string;
+  offer: { label: string; intent: keyof MenuIntents }[];
+  icon: MenuIcon;
+}[])('the menu for the "$state" state shows its status and detail, offers its action if any, then Quit @TS015 @errorPath', async ({
+  status,
+  statusLine,
+  detailLine,
+  offer,
+  icon: expectedIcon,
+}) => {
+  // Given the app is in the state; when the owner opens the menu-bar menu.
+  const { intents, chosen } = recordingIntents();
+  const { items, tooltip, icon } = menuFor(status, intents);
+
+  // Then the first two lines read the status and the detail, and neither can be chosen.
+  expect(items[0]).toMatchObject({ label: statusLine, enabled: false });
+  expect(items[1]).toMatchObject({ label: detailLine, enabled: false });
+  // And between them and the separator the menu offers the state's action, which does what it says, or none.
+  const offered = items.slice(2, -2);
+  expect(offered.map(({ label }) => label)).toEqual(offer.map(({ label }) => label));
+  for (const item of offered) clickMenuItem(item);
+  expect(chosen).toEqual(offer.map(({ intent }) => intent));
+  // And the menu ends with a separator and Quit with the shortcut ⌘Q.
+  expectSeparatorThenQuit(items.slice(-2));
+  clickMenuItem(items.at(-1));
+  expect(chosen.at(-1)).toBe('quit');
+  // And the menu-bar tooltip names the status.
+  expect(tooltip).toBe(`iMessage Fire Bridge: ${statusLine}`);
+  // And the menu-bar icon is the state's envelope.
+  expect(icon).toBe(expectedIcon);
+  await expectTemplateIcon(expectedIcon);
+});
+
 /** Intents that record which one the owner chose, by name. */
 function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)[] } {
   const chosen: (keyof MenuIntents)[] = [];

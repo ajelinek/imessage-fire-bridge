@@ -22,14 +22,17 @@ import { failureLine, type Logger } from './logger.js';
 // failures writes to the Keychain. 'networkDown' and 'bridgeUnreachable' are an outage: a restart from the Keychain
 // or a linked app's bridge-session refresh got no answer from the bridge (with the Mac offline, or online) and no
 // retry has succeeded since. The credential, and the link if one is open, stay, and the bridge session is retried,
-// however later retries fail, until one succeeds (Linked).
+// however later retries fail, until one succeeds (Linked). The menu also has copy for a 'signedOut' whose sign-in the
+// bridge ended (reason 'bridgeEnded': revoked, or expired) and for an 'apiMismatch' between the app's and the
+// bridge's API versions; nothing here publishes either yet.
 export type AppStatus =
-  | { state: 'signedOut' }
+  | { state: 'signedOut'; reason?: 'bridgeEnded' }
   | { state: 'signingIn' }
   | { state: 'linked'; host: string }
   | { state: 'networkDown' }
   | { state: 'bridgeUnreachable' }
-  | { state: 'keychainLocked' };
+  | { state: 'keychainLocked' }
+  | { state: 'apiMismatch'; appVersion: number; bridgeVersion: number };
 export type AppOptions = {
   bridge: BridgeTarget;
   /** The Keychain to keep the credential in; production passes {} (the login keychain, the real `security`). */

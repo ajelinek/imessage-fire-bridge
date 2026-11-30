@@ -300,7 +300,7 @@ Feature: Mac App Sign-In and Live Link
     And the menu-bar tooltip reads "iMessage Fire Bridge: Linked"
     And the menu-bar icon is the solid envelope
 
-  @TS015 @errorPath @status_pending
+  @TS015 @errorPath @status_done
   Scenario Outline: The menu for the "<state>" state shows its status and detail, offers <offer>, then Quit
     Given the app is in the "<state>" state
     When the owner opens the menu-bar menu
