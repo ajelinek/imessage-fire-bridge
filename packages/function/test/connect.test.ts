@@ -7,7 +7,8 @@ import {
   callTool,
   clientRecord,
   EMULATOR_OWNER_UID,
-  exchangeCode,
+  emulatorFixture,
+  exchangeForTokens,
   MCP_URL,
   ownerIdToken,
   postMcp,
@@ -16,7 +17,6 @@ import {
   RESOURCE_METADATA_URL,
   STATE,
   startAuthorization,
-  type Tokens,
 } from './support.js';
 
 const CLIENT_NAME = 'Claude <Desktop> & "Co"';
@@ -24,7 +24,7 @@ const ESCAPED_CLIENT_NAME = 'Claude &lt;Desktop&gt; &amp; &quot;Co&quot;';
 const RETURN_HOST = '127.0.0.1:7777';
 // Served by the Hosting emulator from hosting/emulator-test/client.json. Prod also publishes that file but
 // refuses it: it is http, and the http allowance exists only under the Functions emulator.
-const IDENTITY_URL = new URL('/emulator-test/client.json', PUBLIC_BASE_URL).href;
+const IDENTITY_URL = emulatorFixture('client.json');
 const IDENTITY_NAME = 'Fire Bridge emulator test client';
 
 test('a self-registering client connects from the bridge URL alone and calls whoami as the owner @TS001 @happyPath', async () => {
@@ -64,9 +64,7 @@ test('a self-registering client connects from the bridge URL alone and calls who
   expect(redirect.searchParams.get('state')).toBe(STATE);
 
   // The client exchanges the code with its PKCE verifier for both tokens.
-  const exchange = await exchangeCode(clientId, { code, codeVerifier: consent.codeVerifier });
-  expect(exchange.status).toBe(200);
-  const tokens = (await exchange.json()) as Tokens;
+  const tokens = await exchangeForTokens(clientId, { code, codeVerifier: consent.codeVerifier });
   expect(tokens).toMatchObject({ token_type: 'Bearer', access_token: expect.any(String), refresh_token: expect.any(String) });
 
   // whoami (protocol 2026-07-28) confirms the caller is the owner.
@@ -92,9 +90,7 @@ test('a client with a published identity connects without registering itself @TS
 
   // When the owner signs in and approves, and the client exchanges the code with its PKCE verifier.
   const { code } = await approveAuthorization(consent, idToken);
-  const exchange = await exchangeCode(IDENTITY_URL, { code, codeVerifier: consent.codeVerifier });
-  expect(exchange.status).toBe(200);
-  const tokens = (await exchange.json()) as Tokens;
+  const tokens = await exchangeForTokens(IDENTITY_URL, { code, codeVerifier: consent.codeVerifier });
 
   // Then whoami confirms the caller is the owner, connected as that identity.
   expect(await callTool(tokens.access_token, 'whoami', 'modern')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: IDENTITY_URL });

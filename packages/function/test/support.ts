@@ -11,9 +11,9 @@ import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
 
 export type Tokens = { access_token: string; refresh_token: string; expires_in: number; token_type: string };
 export type GoogleAccount = { sub: string; email: string };
-export type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
+type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
 type CodeGrant = { code: string; codeVerifier: string };
-export type Approval = CodeGrant & { redirect: URL };
+type Approval = CodeGrant & { redirect: URL };
 /** A connected client: its id, the tokens it was issued, and the sign-in code it exchanged for them. */
 export type Connection = { clientId: string; tokens: Tokens; approval: Approval };
 /** How post() encodes the body, and any extra request headers. */
@@ -22,14 +22,14 @@ type PostOptions = { as?: 'form' | 'json'; headers?: Record<string, string> };
 type PageStatus = { state: string; prefix: string; message: string };
 /** The refusal states the consent page's script runs on: a refused sign-in (for these response statuses)
  * and a disabled account (for this error in the reply; terminal hides the retry button). */
-export type ConsentPageData = {
+type ConsentPageData = {
   refused?: PageStatus & { statuses: number[] };
   disabled?: PageStatus & { error: string; terminal: boolean };
 };
 export type McpEra = 'modern' | 'legacy';
-export type FirestoreFields = Record<string, unknown>;
+type FirestoreFields = Record<string, unknown>;
 /** A Firestore REST document: its full resource name, field values and last update time. */
-export type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
+type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
 type RecordedMessage = { headers: Headers; body: unknown };
 /** One HTTP request an MCP client made, and the response once it arrived. */
 export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
@@ -42,6 +42,11 @@ export const MCP_URL = new URL('/mcp', PUBLIC_BASE_URL);
 export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oauth-protected-resource/mcp`;
 const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
+
+/** The URL of a fixture the Hosting emulator serves from hosting/emulator-test/. */
+export function emulatorFixture(name: string): string {
+  return new URL(`/emulator-test/${name}`, PUBLIC_BASE_URL).href;
+}
 
 const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
 const FIRESTORE_EMULATOR_API = 'http://127.0.0.1:8080/v1';
@@ -64,12 +69,16 @@ export async function registerClient(clientName = 'oauth test'): Promise<string>
 
 /** DCR: POST /register for a public PKCE client, returning the bridge's response as is. */
 export function requestRegistration(clientName: string): Promise<Response> {
-  return post('/register', {
-    client_name: clientName,
-    redirect_uris: [REDIRECT_URI],
-    token_endpoint_auth_method: 'none',
-    grant_types: ['authorization_code', 'refresh_token'],
-  });
+  return post(
+    '/register',
+    {
+      client_name: clientName,
+      redirect_uris: [REDIRECT_URI],
+      token_endpoint_auth_method: 'none',
+      grant_types: ['authorization_code', 'refresh_token'],
+    },
+    { as: 'json' },
+  );
 }
 
 /** GET /authorize with a fresh PKCE pair; returns the consent page and its signed pending request. */
@@ -138,9 +147,14 @@ export async function connectAsOwner(): Promise<Connection> {
 export async function connectWith(idToken: string): Promise<Connection> {
   const clientId = await registerClient();
   const approval = await authorizeWith(clientId, idToken);
-  const response = await exchangeCode(clientId, approval);
-  if (response.status !== 200) throw new Error(`token exchange failed: ${response.status}`);
-  return { clientId, tokens: (await response.json()) as Tokens, approval };
+  return { clientId, tokens: await exchangeForTokens(clientId, approval), approval };
+}
+
+/** Exchanges the sign-in code and expects success: the client's tokens. */
+export async function exchangeForTokens(clientId: string, input: CodeGrant): Promise<Tokens> {
+  const response = await exchangeCode(clientId, input);
+  expect(response.status).toBe(200);
+  return (await response.json()) as Tokens;
 }
 
 /** Refreshes and expects success: the client's new tokens. */
@@ -297,7 +311,7 @@ function codeGrantBody({ code, codeVerifier }: CodeGrant): Record<string, string
 }
 
 function post(path: string, body: Record<string, string | string[]>, { as = 'form', headers = {} }: PostOptions = {}): Promise<Response> {
-  const isJson = as === 'json' || Object.values(body).some(Array.isArray);
+  const isJson = as === 'json';
   return fetch(new URL(path, PUBLIC_BASE_URL), {
     method: 'POST',
     headers: { ...headers, 'content-type': isJson ? 'application/json' : 'application/x-www-form-urlencoded' },

@@ -16,15 +16,14 @@ import {
   clientRecords,
   connectAsOwner,
   deletePendingRegistrations,
+  emulatorFixture,
   EMULATOR_OWNER_UID,
-  exchangeCode,
   exchangeCodeWithBasicAuth,
+  exchangeForTokens,
   ownerIdToken,
-  PUBLIC_BASE_URL,
   registerClient,
   requestRegistration,
   startAuthorization,
-  type Tokens,
 } from './support.js';
 
 const HOSTILE_IDENTITIES = [
@@ -33,6 +32,26 @@ const HOSTILE_IDENTITIES = [
   { problem: "redirects to another address on the emulator's Hosting", clientId: emulatorFixture('redirected-client.json') },
   { problem: 'serves an identity document larger than the bridge accepts', clientId: emulatorFixture('oversized-client.json') },
   { problem: 'serves an identity document that declares a different client identity', clientId: emulatorFixture('mismatched-client.json') },
+];
+
+type Answer = { response: Response; body: string };
+
+// Each row's request, and the OAuth error the bridge answers it with instead of a server error.
+const MALFORMED_INPUTS = [
+  {
+    input: 'a published-identity client id that is not a valid URL',
+    action: 'starts sign-in',
+    send: sendUnparsableClientId,
+    status: 400,
+    error: 'invalid_client',
+  },
+  {
+    input: 'client credentials that cannot be decoded',
+    action: 'exchanges a sign-in code for tokens',
+    send: sendUndecodableCredentials,
+    status: 401,
+    error: 'invalid_client',
+  },
 ];
 
 test.each(HOSTILE_IDENTITIES)('a published identity that $problem is refused before consent and no registration is created @TS009 @errorPath', async ({ clientId }) => {
@@ -78,31 +97,9 @@ test('self-registrations beyond the cap are refused and existing registrations a
   expect(after).toEqual(before);
 
   // And a client that registered before the cap was reached can still connect and call whoami as the owner.
-  const exchange = await exchangeCode(preCapClientId, await authorizeWith(preCapClientId, idToken));
-  expect(exchange.status).toBe(200);
-  const tokens = (await exchange.json()) as Tokens;
+  const tokens = await exchangeForTokens(preCapClientId, await authorizeWith(preCapClientId, idToken));
   expect(await callTool(tokens.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: preCapClientId });
 });
-
-type Answer = { response: Response; body: string };
-
-// Each row's request, and the OAuth error the bridge answers it with instead of a server error.
-const MALFORMED_INPUTS = [
-  {
-    input: 'a published-identity client id that is not a valid URL',
-    action: 'starts sign-in',
-    send: sendUnparsableClientId,
-    status: 400,
-    error: 'invalid_client',
-  },
-  {
-    input: 'client credentials that cannot be decoded',
-    action: 'exchanges a sign-in code for tokens',
-    send: sendUndecodableCredentials,
-    status: 401,
-    error: 'invalid_client',
-  },
-];
 
 test.each(MALFORMED_INPUTS)('a client sending $input when it $action gets a clean OAuth error and the bridge keeps serving @TS011 @edgePath', async ({ send, status, error }) => {
   // Given the owner's account exists and is enabled.
@@ -138,8 +135,4 @@ async function sendUndecodableCredentials(): Promise<Answer> {
 /** Registers this many more clients, one at a time. */
 async function registerMore(count: number): Promise<void> {
   for (let index = 1; index <= count; index++) await registerClient(`up to the cap ${index}`);
-}
-
-function emulatorFixture(name: string): string {
-  return new URL(`/emulator-test/${name}`, PUBLIC_BASE_URL).href;
 }
