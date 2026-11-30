@@ -28,7 +28,7 @@ This overview covers the full v1 product: everything needed to go from an empty 
 
 _Lets the owner, and only the owner, connect any AI client and the Mac app to their bridge, and cut any of them off._
 
-### 🔵 F002 — Owner-Locked MCP Connector
+### 🟢 F002 — Owner-Locked MCP Connector
 
 An AI client adds the bridge's URL as a connector, signs in as the owner, and can call the bridge's tools. As the first feature, it also sets up the shared workspace and the emulator test suite every later feature builds on.
 

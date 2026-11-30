@@ -1,7 +1,7 @@
 ---
 feature: owner-locked-mcp-connector
 fid: F002
-status: implementing
+status: done
 ---
 
 # Owner-Locked MCP Connector (F002) — High-Level Design
