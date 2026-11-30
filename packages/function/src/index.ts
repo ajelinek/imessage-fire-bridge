@@ -1,14 +1,13 @@
-import { nodeHTTPRequestHandler } from '@trpc/server/adapters/node-http';
+// The `api` function: Express wiring for OAuth discovery, the authorization server and the MCP endpoint.
+// Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { createOAuthMetadata, getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
-import { metadataHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/metadata.js';
-import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
-import { getAuth } from 'firebase-admin/auth';
+import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
+import { createOAuthMetadata, mcpAuthRouter, metadataHandler } from '@modelcontextprotocol/server-legacy/auth';
 import { onRequest } from 'firebase-functions/https';
 import { defineInt, defineSecret, defineString } from 'firebase-functions/params';
+import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
-import { app as adminApp, appRouter, createContext, db, setAccessTokenVerifier } from './router.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
@@ -33,7 +32,7 @@ function buildServer(): Express {
     db,
     adminApp,
   );
-  setAccessTokenVerifier(provider);
+  // v2 resource-server middleware: a verifier OAuthError(InvalidToken) becomes 401 + WWW-Authenticate.
   const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });
 
   const server = express();
@@ -51,34 +50,22 @@ function buildServer(): Express {
   );
   server.post('/authorize-complete', express.json(), (req, res) => provider.completeAuthorization(req, res));
   server.use(['/token', '/revoke'], basicClientAuthToBody);
+  // Authorization server: the v1 auth router, kept in @modelcontextprotocol/server-legacy (v2 has none).
   // The SDK's limiter is per-instance memory, which means nothing on a scale-to-zero function.
   server.use(
     mcpAuthRouter({
       provider,
       issuerUrl: baseUrl,
       resourceServerUrl: mcpUrl,
-      resourceName: 'iMessage Fire Bridge (F001 spike)',
+      resourceName: 'iMessage Fire Bridge',
       authorizationOptions: { rateLimit: false },
       tokenOptions: { rateLimit: false },
       clientRegistrationOptions: { rateLimit: false, clientSecretExpirySeconds: 0 },
     }),
   );
 
-  server.post('/mcp', bearer, (req, res) => handleMcp(req, res));
-  server.all('/mcp', (_req, res) => {
-    res.set('Allow', 'POST').status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless server)' }, id: null });
-  });
-
-  // D02: the daemon trades its access token for a Firebase custom token for the outbox listener.
-  server.post('/firebase-token', bearer, async (req, res) => {
-    const uid = req.auth?.extra?.['uid'] as string;
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ customToken: await getAuth(adminApp).createCustomToken(uid, { owner: true }) });
-  });
-
-  server.use('/trpc', (req, res) =>
-    nodeHTTPRequestHandler({ router: appRouter, req, res, path: req.path.slice(1), createContext: () => createContext(req.headers.authorization) }),
-  );
+  // Stateless: legacy GET/DELETE get 405 from the handler. Firebase has already parsed the JSON body.
+  server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
@@ -101,7 +88,7 @@ function basicClientAuthToBody(req: Request, _res: Response, next: NextFunction)
   next();
 }
 
-// Spike evidence: which paths each client hits, and how long requests take (cold starts included).
+// Which paths each client hits, and how long requests take (cold starts included). Never logs tokens or bodies.
 function logRequest(req: Request, res: Response, next: NextFunction): void {
   const startedAt = Date.now();
   res.on('finish', () => {

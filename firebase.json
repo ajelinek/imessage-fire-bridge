@@ -8,7 +8,7 @@
   ],
   "functions": [
     {
-      "source": "spike",
+      "source": "packages/function",
       "codebase": "default",
       "runtime": "nodejs22",
       "predeploy": [
@@ -19,13 +19,10 @@
         ".git",
         "src",
         "test",
+        "scripts",
         "*.log",
         ".env.local",
-        "lib/electron",
-        "lib/scripts",
-        ".secret.local",
-        "hosting",
-        ".env.local"
+        ".secret.local"
       ]
     }
   ],
@@ -50,7 +47,7 @@
     }
   },
   "hosting": {
-    "public": "spike/hosting",
+    "public": "hosting",
     "ignore": [
       "**/.*"
     ],

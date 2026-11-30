@@ -1,0 +1,15 @@
+{
+  "name": "imessage-fire-bridge",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm build && node packages/function/scripts/emulator-env.mjs && firebase emulators:exec --only auth,firestore,functions,hosting --project imessage-fire-bridge \"pnpm --dir packages/function exec vitest run --no-file-parallelism --testTimeout=20000\"",
+    "emulators": "pnpm build && node packages/function/scripts/emulator-env.mjs && firebase emulators:start --only auth,firestore,functions,hosting,ui --project imessage-fire-bridge"
+  }
+}

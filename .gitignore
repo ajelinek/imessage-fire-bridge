@@ -1,1 +1,8 @@
 .firebase/
+node_modules/
+packages/*/lib/
+*.log
+# Emulator config and secrets (packages/function/scripts/emulator-env.mjs writes them); never commit.
+.env.local
+.env.*
+.secret.local

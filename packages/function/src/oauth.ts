@@ -1,4 +1,5 @@
-// F001: the function as its own OAuth 2.1 authorization server (D02 "OAuth facade").
+// The function as its own OAuth 2.1 authorization server (D02 "OAuth facade"), ported from the F001 spike
+// onto @modelcontextprotocol/server-legacy/auth (v2 has no authorization-server helpers).
 // Codes and tokens are HS256 JWTs signed with OAUTH_SIGNING_KEY (Secret Manager). Registered DCR
 // clients live in `oauthClients`; CIMD clients are fetched from their URL client_id on demand.
 // Any Firebase user who signs in gets a code. The lock is the Auth project: client sign-up is disabled,
@@ -7,19 +8,26 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { errors as joseErrors, jwtVerify, SignJWT, type JWTPayload } from 'jose';
-import type { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/server/auth/clients.js';
-import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
-import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import {
-  OAuthClientMetadataSchema,
+  OAuthError,
+  OAuthErrorCode,
+  specTypeSchemas,
+  type AuthInfo,
   type OAuthClientInformationFull,
+  type OAuthClientMetadata,
   type OAuthTokens,
-} from '@modelcontextprotocol/sdk/shared/auth.js';
+} from '@modelcontextprotocol/server';
+import {
+  InvalidGrantError,
+  InvalidRequestError,
+  type AuthorizationParams,
+  type OAuthRegisteredClientsStore,
+  type OAuthServerProvider,
+} from '@modelcontextprotocol/server-legacy/auth';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import type { App } from 'firebase-admin/app';
-import { FIREBASE_CDN_VERSION, WEB_CONFIG } from './web-config.js';
+import { CONSENT_PAGE_HEADERS, consentPage } from './oauth/consent-page.js';
 
 export type OAuthConfig = {
   baseUrl: URL;
@@ -31,6 +39,7 @@ type TokenType = 'req' | 'code' | 'at' | 'rt';
 type Claims = JWTPayload & { typ: TokenType; cid: string };
 type PendingRequest = Claims & { ru: string; cc: string; st?: string; res: string };
 type CodeClaims = PendingRequest & { sub: string };
+type Env = Readonly<Record<string, string | undefined>>;
 
 const CODE_TTL_SECONDS = 5 * 60;
 const PENDING_TTL_SECONDS = 10 * 60;
@@ -53,10 +62,10 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     this.mcpResource = new URL('/mcp', config.baseUrl).href;
     // MCP clients ask for the /mcp resource; the daemon may ask for the base URL. Both are this server.
     this.audiences = [this.mcpResource, config.baseUrl.href, config.baseUrl.href.replace(/\/$/, '')];
-    this.clientsStore = new FirestoreClientsStore(db);
+    this.clientsStore = new FirestoreClientsStore(db, config.baseUrl);
   }
 
-  /** Renders the sign-in page. The request parameters ride along as a signed, short-lived JWT. */
+  /** Renders the consent page. The request parameters ride along as a signed, short-lived JWT. */
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
     const resource = this.checkResource(params.resource?.href);
     const pending = await this.sign(
@@ -64,7 +73,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       PENDING_TTL_SECONDS,
     );
     console.log(`oauth authorize: client=${client.client_id} name=${client.client_name ?? '-'} redirect=${params.redirectUri}`);
-    res.status(200).type('html').send(authorizePage({ pending, clientName: client.client_name, redirectUri: params.redirectUri }));
+    res.status(200).set(CONSENT_PAGE_HEADERS).type('html').send(consentPage({ pending, clientName: client.client_name, redirectUri: params.redirectUri }));
   }
 
   /** POST /authorize-complete {pending, idToken}: issues the code. Returns where the page should go next. */
@@ -100,13 +109,9 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     return (await this.verifyCode(client, authorizationCode)).cc;
   }
 
-  async exchangeAuthorizationCode(
-    client: OAuthClientInformationFull,
-    authorizationCode: string,
-    _codeVerifier?: string,
-    redirectUri?: string,
-    resource?: URL,
-  ): Promise<OAuthTokens> {
+  // One rest parameter typed from the SDK interface keeps its five-argument signature.
+  async exchangeAuthorizationCode(...args: Parameters<OAuthServerProvider['exchangeAuthorizationCode']>): Promise<OAuthTokens> {
+    const [client, authorizationCode, , redirectUri, resource] = args;
     const code = await this.verifyCode(client, authorizationCode);
     if (redirectUri !== undefined && redirectUri !== code.ru) throw new InvalidGrantError('redirect_uri does not match');
     if (resource !== undefined && this.checkResource(resource.href) !== code.res) throw new InvalidGrantError('resource does not match');
@@ -140,7 +145,8 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     try {
       claims = await this.verify(token, 'at');
     } catch (error) {
-      throw new InvalidTokenError(error instanceof joseErrors.JWTExpired ? 'Token expired' : 'Invalid token');
+      // v2 requireBearerAuth answers OAuthError(InvalidToken) with 401 + WWW-Authenticate (anything else is a 500).
+      throw new OAuthError(OAuthErrorCode.InvalidToken, error instanceof joseErrors.JWTExpired ? 'Token expired' : 'Invalid token');
     }
     return { token, clientId: claims.cid, scopes: [], expiresAt: claims.exp, resource: new URL(claims.aud), extra: { uid: claims.sub } };
   }
@@ -202,14 +208,17 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
 }
 
 class FirestoreClientsStore implements OAuthRegisteredClientsStore {
-  constructor(private readonly db: Firestore) {}
+  constructor(
+    private readonly db: Firestore,
+    private readonly baseUrl: URL,
+  ) {}
 
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
     const ref = this.ref(clientId);
     const snapshot = await ref.get();
     if (snapshot.get('revoked') === true) return undefined;
-    if (isCimdClientId(clientId)) {
-      const client = await fetchClientMetadataDocument(clientId);
+    if (isCimdClientId(clientId, this.baseUrl)) {
+      const client = await fetchClientMetadataDocument(clientId, this.baseUrl);
       if (client) await ref.set({ clientId, via: 'cimd', clientName: client.client_name ?? null, lastSeenAt: FieldValue.serverTimestamp() }, { merge: true });
       return client;
     }
@@ -239,14 +248,19 @@ class FirestoreClientsStore implements OAuthRegisteredClientsStore {
   }
 }
 
-function isCimdClientId(clientId: string): boolean {
-  return clientId.startsWith('https://');
+/**
+ * Whether a client_id is a published identity URL (CIMD). Only https URLs, except under the Functions
+ * emulator, where an http URL on exactly the bridge's own public origin (the Hosting emulator) also counts.
+ */
+export function isCimdClientId(clientId: string, baseUrl: URL, env: Env = process.env): boolean {
+  if (clientId.startsWith('https://')) return true;
+  return env['FUNCTIONS_EMULATOR'] === 'true' && URL.parse(clientId)?.origin === baseUrl.origin;
 }
 
 /** SEP-991 Client ID Metadata Document: the client_id is an HTTPS URL serving the client's metadata. */
-async function fetchClientMetadataDocument(clientId: string): Promise<OAuthClientInformationFull | undefined> {
+async function fetchClientMetadataDocument(clientId: string, baseUrl: URL): Promise<OAuthClientInformationFull | undefined> {
   const url = new URL(clientId);
-  if (url.protocol !== 'https:' || url.pathname === '/') return undefined;
+  if (!isCimdClientId(clientId, baseUrl) || url.pathname === '/') return undefined;
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(CIMD_FETCH_TIMEOUT_MS), headers: { accept: 'application/json' } });
     if (!response.ok) {
@@ -254,14 +268,15 @@ async function fetchClientMetadataDocument(clientId: string): Promise<OAuthClien
       return undefined;
     }
     const document = (await response.json()) as Record<string, unknown>;
-    const parsed = OAuthClientMetadataSchema.safeParse(document);
-    if (!parsed.success || document['client_id'] !== clientId) {
-      console.warn(`oauth CIMD ${clientId}: invalid document (${parsed.success ? 'client_id mismatch' : parsed.error.message})`);
+    const parsed = specTypeSchemas.OAuthClientMetadata['~standard'].validate(document);
+    if (parsed.issues || document['client_id'] !== clientId) {
+      console.warn(`oauth CIMD ${clientId}: invalid document (${parsed.issues ? parsed.issues.map((issue) => issue.message).join('; ') : 'client_id mismatch'})`);
       return undefined;
     }
-    console.log(`oauth CIMD: client=${clientId} name=${parsed.data.client_name ?? '-'} redirects=${parsed.data.redirect_uris.join(',')}`);
+    const metadata = parsed.value as OAuthClientMetadata;
+    console.log(`oauth CIMD: client=${clientId} name=${metadata.client_name ?? '-'} redirects=${metadata.redirect_uris.join(',')}`);
     // A CIMD client has no secret, so the SDK's client authentication treats it as public.
-    return { ...parsed.data, client_id: clientId };
+    return { ...metadata, client_id: clientId };
   } catch (error) {
     console.warn(`oauth CIMD fetch ${clientId} failed: ${String(error)}`);
     return undefined;
@@ -272,60 +287,4 @@ function redirectWith(redirectUri: string, params: Record<string, string | undef
   const url = new URL(redirectUri);
   for (const [key, value] of Object.entries(params)) if (value !== undefined) url.searchParams.set(key, value);
   return url.href;
-}
-
-function authorizePage(input: { pending: string; clientName: string | undefined; redirectUri: string }): string {
-  const cdn = `https://www.gstatic.com/firebasejs/${FIREBASE_CDN_VERSION}`;
-  const authEmulator = process.env['FUNCTIONS_EMULATOR'] === 'true' ? process.env['FIREBASE_AUTH_EMULATOR_HOST'] : undefined;
-  // Everything dynamic goes in as JSON and is set with textContent, so a client_name can't inject markup.
-  const data = JSON.stringify({
-    pending: input.pending,
-    clientName: input.clientName ?? 'An unnamed app',
-    redirectHost: new URL(input.redirectUri).host,
-    config: WEB_CONFIG,
-    authEmulator: authEmulator ? `http://${authEmulator}` : null,
-  }).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in to iMessage Fire Bridge</title>
-<style>body{font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem}button{font:inherit;padding:.6rem 1.2rem}#status{min-height:1.5em}</style>
-</head><body>
-<h1>iMessage Fire Bridge</h1>
-<p><strong id="client"></strong> wants access to your messages. It will return to <code id="host"></code>.</p>
-<p>Only the bridge owner can approve this.</p>
-<button id="go">Sign in with Google</button>
-<p id="status" role="status"></p>
-<script type="module">
-import { initializeApp } from '${cdn}/firebase-app.js';
-import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithPopup } from '${cdn}/firebase-auth.js';
-const data = ${data};
-const $ = (id) => document.getElementById(id);
-$('client').textContent = data.clientName;
-$('host').textContent = data.redirectHost;
-const auth = getAuth(initializeApp(data.config));
-if (data.authEmulator) connectAuthEmulator(auth, data.authEmulator, { disableWarnings: true });
-$('go').onclick = async () => {
-  $('go').disabled = true;
-  $('status').textContent = 'Signing in…';
-  try {
-    const { user } = await signInWithPopup(auth, new GoogleAuthProvider());
-    const response = await fetch('authorize-complete', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ pending: data.pending, idToken: await user.getIdToken() }),
-    });
-    const result = await response.json();
-    if (result.owner) {
-      $('status').textContent = 'Approved. Returning to the app…';
-      location.replace(result.redirect);
-    } else {
-      $('status').textContent = 'Sign-in failed: ' + (result.error_description || result.error);
-    }
-  } catch (error) {
-    $('status').textContent = 'Sign-in failed: ' + error.message;
-  } finally {
-    $('go').disabled = false;
-  }
-};
-</script></body></html>`;
 }

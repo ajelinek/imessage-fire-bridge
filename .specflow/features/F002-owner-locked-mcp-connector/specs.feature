@@ -17,7 +17,7 @@ Feature: Owner-Locked MCP Connector
   # TSM001: Connecting a Client — First Sign-In
   #---------------------------------------------------------------------------
 
-  @TS001 @happyPath @status_pending
+  @TS001 @happyPath @status_done
   Scenario: A self-registering client connects from the bridge URL alone and calls the identity tool as the owner
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -34,7 +34,7 @@ Feature: Owner-Locked MCP Connector
     When the client calls the identity tool with its access token
     Then the identity tool confirms the caller is the owner
 
-  @TS002 @happyPath @status_pending
+  @TS002 @happyPath @status_done
   Scenario: A client with a published identity connects without registering itself
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
