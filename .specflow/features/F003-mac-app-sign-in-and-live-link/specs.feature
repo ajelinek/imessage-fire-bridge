@@ -19,8 +19,8 @@
 # "The owner cancels macOS's prompt to unlock the keychain" (TS014, TS021-TS024) is replayed: from then on, every
 # Keychain read the app makes gets `security`'s answer for a cancelled unlock prompt from a test runner, because a
 # test cannot answer a real prompt. "The owner unlocks the keychain at macOS's prompt" ends the replay, so the
-# app's next read is answered by the dedicated test keychain itself. The app's item stays in the dedicated test
-# keychain throughout. "The app asks the Keychain" is one read of the app's item, counted through that runner;
+# app's next read is answered by the dedicated test keychain itself. The replay itself never changes the app's item
+# in the dedicated test keychain. "The app asks the Keychain" is one read of the app's item, counted through that runner;
 # while the login keychain is locked, each one is a macOS unlock prompt the owner sees.
 # "The app's stored sign-in has expired" (TS017) means the Keychain holds the app's registration and a
 # refresh token whose 30-day lifetime has passed, minted for the test with the emulator bridge's signing key.
@@ -201,7 +201,7 @@ Feature: Mac App Sign-In and Live Link
       | the login keychain is locked and the owner cancels macOS's prompt to unlock it | Needs attention: keychain locked | Enter the keychain password when macOS asks. | the action "Unlock Keychain…" |
       | the app's Keychain item holds a value that is not a readable bridge credential | Signed out                       | Sign in to link this Mac to the bridge.      | the action "Sign In…"         |
 
-  @TS021 @edgePath @status_pending
+  @TS021 @errorPath @status_pending
   Scenario: After the owner cancels the unlock prompt at start, unlocking through "Unlock Keychain…" links the app with no browser and no new registration
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
@@ -214,7 +214,7 @@ Feature: Mac App Sign-In and Live Link
     And the app has not registered itself with the bridge again
     And an open send request created now reaches the app within 2 seconds
 
-  @TS022 @edgePath @status_pending
+  @TS022 @errorPath @status_pending
   Scenario: After each refused unlock prompt the app never asks the Keychain again on its own, only when the owner chooses "Unlock Keychain…"
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running
@@ -248,7 +248,7 @@ Feature: Mac App Sign-In and Live Link
     Then the menu shows "Signing in…"
     And the browser is opened once, on the bridge's consent page
 
-  @TS024 @edgePath @status_pending
+  @TS024 @errorPath @status_pending
   Scenario: A bridge-session refresh refused because the keychain is locked keeps the live link and waits for the owner, and "Unlock Keychain…" resumes the refreshes
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
@@ -260,7 +260,8 @@ Feature: Mac App Sign-In and Live Link
     And the app's Keychain item is left as it was
     And the browser has not been opened
     When more than one access-token lifetime passes
-    Then the app has not asked the Keychain again since that refresh
+    Then the app has not asked the Keychain again since that refresh came due
+    And the app has made no bridge-session refresh since that refresh came due
     And the menu still shows "Needs attention: keychain locked"
     When the owner chooses "Unlock Keychain…" from the menu and unlocks the keychain at macOS's prompt
     Then the app refreshes its bridge session without the browser being opened

@@ -71,6 +71,7 @@ The owner builds the Mac menu-bar app from source and signs in once with their o
   - VoiceOver on the image-only status item: what it reads (it falls back to the tooltip).
   - The owner claim and the listener surviving a Firebase ID-token refresh on a run longer than an hour.
   - The deployed Token Creator grant.
+  - The real `security` exit status and error text for each refusal the app treats as a locked keychain (a cancelled unlock prompt, a prompt macOS could not show, a failed authentication). Then lock the login keychain, start the app, cancel the prompt, choose "Unlock Keychain…" and enter the password: the menu shows "Linked" with no browser.
 
 ---
 
