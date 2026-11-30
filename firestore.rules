@@ -1,0 +1,16 @@
+rules_version = '2';
+
+// F000 spike: clients only ever read. Every write goes through the Admin SDK in the function.
+// Owner identity is the developer claim {owner: true}, which only the function sets when it mints
+// the owner's custom token. Google ID tokens never carry it, so no UID is templated into rules.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /outbox/{id} {
+      allow read: if request.auth != null && request.auth.token.owner == true;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

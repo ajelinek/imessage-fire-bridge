@@ -1,0 +1,74 @@
+{
+  "firestore": [
+    {
+      "database": "bridge",
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
+    }
+  ],
+  "functions": [
+    {
+      "source": "spike",
+      "codebase": "default",
+      "runtime": "nodejs22",
+      "predeploy": [
+        "pnpm --dir \"$RESOURCE_DIR\" build"
+      ],
+      "ignore": [
+        "node_modules",
+        ".git",
+        "src",
+        "test",
+        "*.log",
+        ".env.local",
+        "lib/electron",
+        "lib/scripts",
+        ".secret.local",
+        "hosting",
+        ".env.local"
+      ]
+    }
+  ],
+  "emulators": {
+    "singleProjectMode": true,
+    "auth": {
+      "port": 9099
+    },
+    "firestore": {
+      "port": 8080,
+      "edition": "enterprise"
+    },
+    "functions": {
+      "port": 5001
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    },
+    "hosting": {
+      "port": 5002
+    }
+  },
+  "hosting": {
+    "public": "spike/hosting",
+    "ignore": [
+      "**/.*"
+    ],
+    "rewrites": [
+      {
+        "source": "/.well-known/**",
+        "function": {
+          "functionId": "api",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "**",
+        "function": {
+          "functionId": "api",
+          "region": "us-central1"
+        }
+      }
+    ]
+  }
+}

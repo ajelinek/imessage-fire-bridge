@@ -1,0 +1,8 @@
+# Cloud Build's pnpm enforces a minimum release age; pin transitive deps published too recently.
+overrides:
+  cross-spawn: 7.1.1
+  source-map-js: 1.2.4
+# Their install scripts aren't needed in the function; newer pnpm fails the build unless they're listed.
+ignoredBuiltDependencies:
+  - '@firebase/util'
+  - protobufjs

@@ -21,7 +21,7 @@ Project imessage_fire_bridge {
 
   Access:
   - Every write goes through the function's tRPC API (Admin SDK, owner check in code). There is no owner column.
-  - Clients may only read the outbox, as the owner UID, for the daemon's listener (Security Rules).
+  - Clients may only read the outbox, with the owner custom claim the function sets, for the daemon's listener (Security Rules).
 
   SENSITIVE fields (bodies, names, addresses) are stored in plaintext by design (D01) and are never logged.
   '''
@@ -234,9 +234,20 @@ Note business_rules {
   '''
 }
 
+Table oauthCodes {
+  jti string [pk, note: 'The authorization code JWT\'s jti']
+  usedAt timestamp [not null]
+  expireAt timestamp [not null, note: 'Code expiry plus a minute. Firestore TTL policy field']
+
+  Note: '''
+  Single-use marker (F001, 2026-11-30). Redeeming a code create()s this doc; a second redemption fails because the doc
+  exists. One write per sign-in. Function only: Security Rules deny all client access.
+  '''
+}
+
 Note open_questions {
   '''
-  - Single-use authorization codes: a stateless code with a 60s expiry and PKCE cannot be redeemed exactly once.
-    If strict single use is required, add a small usedCodes collection.
+  - oauthClients revocation: this model proposes tokenVersion in every token; the F001 spike used a revoked flag checked
+    at authorize and refresh, with the doc keyed by sha256(clientId) so CIMD URLs work as IDs. Settle it in the function design (D04 §6).
   '''
 }

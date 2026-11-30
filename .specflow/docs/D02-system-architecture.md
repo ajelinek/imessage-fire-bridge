@@ -65,7 +65,7 @@
   - **Credential theft**:
     - No service-account key is ever stored on disk.
     - The daemon's credential (the function's OAuth refresh token) lives in the macOS Keychain.
-    - The OAuth layer rejects any identity other than the owner's.
+    - The OAuth layer accepts only the owner: client sign-up is disabled in Firebase Auth, so the admin-created owner user is the only one that can sign in (owner decision, 2026-11-29; see D04 §4).
   - **Duplicate or lost sends**:
     - Each request carries a client-supplied request ID.
     - The daemon claims an outbox item with a transaction, and marks it `sending` just before calling AppleScript.
@@ -146,7 +146,7 @@
 
 | Path | Who authenticates | Mechanism (proposal) | Enforced by |
 |---|---|---|---|
-| MCP client → function | Owner, through the client | OAuth 2.1 with Protected Resource Metadata (RFC 9728) served by the MCP TypeScript SDK's auth router. The function also acts as the authorization-server facade: it issues its own tokens to clients registered through DCR or CIMD. Its `/authorize` step serves a small page that uses the **Firebase Auth JS SDK's Google sign-in**; the function checks the resulting ID token with Admin `verifyIdToken` | The function accepts only the owner's Firebase UID, set at setup. Registered apps live in `oauthClients` for troubleshooting and per-app revocation. Codes and tokens are signed JWTs and are not stored |
+| MCP client → function | Owner, through the client | OAuth 2.1 with Protected Resource Metadata (RFC 9728) served by the MCP TypeScript SDK's auth router. The function also acts as the authorization-server facade: it issues its own tokens to clients registered through DCR or CIMD. Its `/authorize` step serves a small page that uses the **Firebase Auth JS SDK's Google sign-in**; the function checks the resulting ID token with Admin `verifyIdToken` | Firebase Auth has client sign-up disabled, and the owner's user is created by an admin, so only the owner can sign in. The function accepts any signed-in user and never mints tokens for another UID (D04 §4). Registered apps live in `oauthClients` for troubleshooting and per-app revocation. Codes and tokens are signed JWTs and are not stored |
 | Function → Firestore | The function's runtime service account | Admin SDK with Application Default Credentials and no key file | IAM; Security Rules are bypassed by design |
 | Daemon → function | The owner, through the menu-bar app, **Confirmed** (same OAuth flow as AI clients) | The app is an OAuth 2.1 client of the function: a one-time browser sign-in with PKCE and a loopback redirect (RFC 8252). The function's refresh token is stored in the Keychain. tRPC calls carry the access token | The function's owner check; per-client revocation in `oauthClients` |
 | Daemon → Firestore | The owner | The app trades its access token at `/firebase-token` for a Firebase custom token, then calls `signInWithCustomToken`. Setup grants the function the Service Account Token Creator role | **Firestore Security Rules** (owner UID only, read-only, outbox only) |
@@ -183,14 +183,7 @@ Items marked **(discuss)** need a conversation with the owner before the compone
 - [x] **Menu-bar shell** (owner, 2026-11-29): Electron, built from source. No signed releases.
 - [ ] **`chat.db` change detection**: An FSEvents watcher on `chat.db-wal` with a periodic catch-up poll (recommended), or fixed-interval polling. Settle it in the daemon design.
 - [x] **Sleep behaviour** (owner, 2026-11-29): A settings toggle holds a power assertion (`powerSaveBlocker`) while sends are pending. Off by default.
-- [ ] **Spike before `104`**: Run these in a throwaway Enterprise project before the component designs:
-  - Client `onSnapshot` under owner-only read rules, and `signInWithCustomToken`.
-  - Admin SDK `search()` from Node.
-  - The `chat.db` change columns (`date_edited`, `date_retracted`, `date_delivered`, `date_read`).
-  - Whether chat GUIDs use the `any;-;` prefix on current macOS, which affects the AppleScript send target.
-  - The participant send and the URL-plus-Return fallback for new recipients.
-  - Real ingest, rebuild and search cost against the $5 target.
-- [ ] **Firebase sign-in on the function's domain**: The Firebase Auth sign-in page served by the function must be on an authorized domain (`run.app` / `cloudfunctions.net`, or a Hosting rewrite). Check this during the function design.
+- [x] **Firebase sign-in on the function's domain** (F001, 2026-11-30): A Firebase Hosting rewrite (`<project>.web.app/**` → `api`) gives the function a domain root for OAuth discovery, and `web.app` is an authorized domain by default. See D04 §1.
 - [ ] **Node `search()` support**: Confirm that the Admin SDK version exposes the Pipeline `search()` stage, then pin that version.
-- [ ] **OAuth facade details**: Check that the MCP TypeScript SDK's auth router can keep client and grant state in Firestore on a stateless function, and that it supports both CIMD and DCR.
+- [x] **OAuth facade details** (F001, 2026-11-30): The SDK auth router works on a stateless function, with DCR clients in Firestore and JWT codes and tokens. SDK 1.32.2 has no server-side CIMD support, so the function fetches CIMD documents itself. Claude.ai connects through CIMD. Gaps and the v2 SDK move are in D04 §6.
 - [ ] **Decoder port**: Port `attributedBody` and typedstream decoding from the Python plugin, or adopt an existing Node library after review. Settle it with fixture parity tests in the daemon design.
