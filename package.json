@@ -9,7 +9,10 @@
   "scripts": {
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm build && node packages/function/scripts/emulator-env.mjs && firebase emulators:exec --only auth,firestore,functions,hosting --project imessage-fire-bridge \"pnpm --dir packages/function exec vitest run --no-file-parallelism --testTimeout=20000\"",
-    "emulators": "pnpm build && node packages/function/scripts/emulator-env.mjs && firebase emulators:start --only auth,firestore,functions,hosting,ui --project imessage-fire-bridge"
+    "package": "pnpm build && node packages/function/scripts/package.mjs",
+    "check:package": "pnpm run package && node packages/function/scripts/check-package.mjs",
+    "test": "pnpm run package && node packages/function/scripts/emulator-env.mjs && firebase emulators:exec --only auth,firestore,functions,hosting --project imessage-fire-bridge \"pnpm --dir packages/function exec vitest run --no-file-parallelism --testTimeout=20000\"",
+    "emulators": "pnpm run package && node packages/function/scripts/emulator-env.mjs && firebase emulators:start --only auth,firestore,functions,hosting,ui --project imessage-fire-bridge",
+    "deploy": "node packages/function/scripts/deploy.mjs"
   }
 }

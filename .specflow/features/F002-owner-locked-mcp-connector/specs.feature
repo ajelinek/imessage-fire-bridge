@@ -96,7 +96,7 @@ Feature: Owner-Locked MCP Connector
   # TSM004: Workspace, Test Suite and Deploy
   #---------------------------------------------------------------------------
 
-  @TS006 @happyPath @status_pending
+  @TS006 @happyPath @status_done
   Scenario: The emulator suite runs the bridge from the same configuration the one-command deploy publishes, and sign-in leaves only expiring records
     Given the shared workspace is built
     When the emulator suite is started from the deploy configuration

@@ -8,18 +8,15 @@
   ],
   "functions": [
     {
-      "source": "packages/function",
+      "source": "dist/function",
       "codebase": "default",
       "runtime": "nodejs22",
       "predeploy": [
-        "pnpm --dir \"$RESOURCE_DIR\" build"
+        "pnpm --dir \"$PROJECT_DIR\" run package"
       ],
       "ignore": [
         "node_modules",
         ".git",
-        "src",
-        "test",
-        "scripts",
         "*.log",
         ".env.local",
         ".secret.local"

@@ -14,6 +14,7 @@ export type GoogleAccount = { sub: string; email: string };
 export type Authorization = { codeVerifier: string; pending: string; page: Response; html: string };
 export type Approval = { code: string; codeVerifier: string; redirect: URL };
 export type McpEra = 'modern' | 'legacy';
+export type FirestoreFields = Record<string, unknown>;
 type RecordedMessage = { headers: Headers; body: unknown };
 /** One HTTP request an MCP client made, and the response once it arrived. */
 export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
@@ -197,16 +198,35 @@ export async function disableEmulatorUser(uid: string): Promise<void> {
 }
 
 /** The bridge's `oauthClients` record for a client id (Firestore REST field values), or undefined if none. */
-export async function clientRecord(clientId: string): Promise<Record<string, unknown> | undefined> {
-  const docId = createHash('sha256').update(clientId).digest('hex');
-  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/oauthClients/${docId}`, { headers: { authorization: 'Bearer owner' } });
-  if (response.status === 404) return undefined;
-  if (!response.ok) throw new Error(`firestore emulator read failed: ${response.status}`);
-  return ((await response.json()) as { fields?: Record<string, unknown> }).fields ?? {};
+export function clientRecord(clientId: string): Promise<FirestoreFields | undefined> {
+  return firestoreRecord(`oauthClients/${createHash('sha256').update(clientId).digest('hex')}`);
+}
+
+/** The bridge's single-use marker for an authorization code (Firestore REST field values), or undefined if none. */
+export function codeMarker(code: string): Promise<FirestoreFields | undefined> {
+  return firestoreRecord(`oauthCodes/${jwtPayload(code)['jti']}`);
+}
+
+/** A signed token's claims, read without verifying it (tests only inspect what the bridge issued). */
+export function jwtPayload(token: string): Record<string, unknown> {
+  return JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>;
+}
+
+/** A Firestore REST timestamp field as epoch milliseconds, or undefined if the field is absent. */
+export function timestampMillis(fields: FirestoreFields | undefined, name: string): number | undefined {
+  const value = (fields?.[name] as { timestampValue?: string } | undefined)?.timestampValue;
+  return value === undefined ? undefined : Date.parse(value);
 }
 
 export function randomVerifier(): string {
   return randomBytes(32).toString('base64url');
+}
+
+async function firestoreRecord(path: string): Promise<FirestoreFields | undefined> {
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}`, { headers: { authorization: 'Bearer owner' } });
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`firestore emulator read failed: ${response.status}`);
+  return ((await response.json()) as { fields?: FirestoreFields }).fields ?? {};
 }
 
 function post(path: string, body: Record<string, string | string[]>, as: 'form' | 'json' = 'form'): Promise<Response> {

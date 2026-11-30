@@ -8,3 +8,5 @@ overrides:
 ignoredBuiltDependencies:
   - '@firebase/util'
   - protobufjs
+# `pnpm deploy` (packages/function/scripts/package.mjs) only deploys injected workspace packages.
+injectWorkspacePackages: true

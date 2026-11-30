@@ -44,6 +44,11 @@ type Env = Readonly<Record<string, string | undefined>>;
 const CODE_TTL_SECONDS = 5 * 60;
 const PENDING_TTL_SECONDS = 10 * 60;
 const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
+// A self-registration that never completes a sign-in is deleted by Firestore TTL on `expireAt` after this
+// long (scripts/deploy-policies.mjs); the first code exchange clears it. A used code's marker outlives the
+// code by MARKER_GRACE_SECONDS under the same TTL policy.
+const REGISTRATION_TTL_SECONDS = 24 * 60 * 60;
+const MARKER_GRACE_SECONDS = 60;
 const CIMD_FETCH_TIMEOUT_MS = 5_000;
 const ALG = 'HS256';
 
@@ -117,8 +122,14 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     if (resource !== undefined && this.checkResource(resource.href) !== code.res) throw new InvalidGrantError('resource does not match');
     // Single use: the code's jti is claimed once. D02 says codes are not stored; this one write per
     // sign-in is the cheapest way to meet OAuth 2.1's single-use rule on a stateless function.
+    // The same commit keeps the client: a used registration no longer expires (a merge, so it is
+    // idempotent and never fails on a CIMD client's record). A client past expireAt that TTL hasn't
+    // deleted yet still works.
+    const batch = this.db.batch();
+    batch.create(this.db.collection('oauthCodes').doc(code.jti!), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp! + MARKER_GRACE_SECONDS) });
+    batch.set(clientRef(this.db, client.client_id), { expireAt: FieldValue.delete() }, { merge: true });
     try {
-      await this.db.collection('oauthCodes').doc(code.jti!).create({ usedAt: FieldValue.serverTimestamp(), expireAt: Timestamp.fromMillis((code.exp! + 60) * 1000) });
+      await batch.commit();
     } catch {
       throw new InvalidGrantError('Authorization code already used');
     }
@@ -214,7 +225,7 @@ class FirestoreClientsStore implements OAuthRegisteredClientsStore {
   ) {}
 
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
-    const ref = this.ref(clientId);
+    const ref = clientRef(this.db, clientId);
     const snapshot = await ref.get();
     if (snapshot.get('revoked') === true) return undefined;
     if (isCimdClientId(clientId, this.baseUrl)) {
@@ -233,19 +244,25 @@ class FirestoreClientsStore implements OAuthRegisteredClientsStore {
     );
     // JSON round trip drops undefined fields, which Firestore rejects. The secret is stored in the
     // clear here; the real function should store a hash.
-    await this.ref(full.client_id).set({
+    await clientRef(this.db, full.client_id).set({
       clientId: full.client_id,
       via: 'dcr',
       clientName: full.client_name ?? null,
       client: JSON.parse(JSON.stringify(full)),
       createdAt: FieldValue.serverTimestamp(),
+      expireAt: expiresAt(Date.now() / 1000 + REGISTRATION_TTL_SECONDS),
     });
     return full;
   }
+}
 
-  private ref(clientId: string) {
-    return this.db.collection('oauthClients').doc(createHash('sha256').update(clientId).digest('hex'));
-  }
+/** A client's `oauthClients` record, keyed by a hash of its client_id (CIMD ids are URLs). */
+function clientRef(db: Firestore, clientId: string) {
+  return db.collection('oauthClients').doc(createHash('sha256').update(clientId).digest('hex'));
+}
+
+function expiresAt(epochSeconds: number): Timestamp {
+  return Timestamp.fromMillis(epochSeconds * 1000);
 }
 
 /**
