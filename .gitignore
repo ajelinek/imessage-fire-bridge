@@ -1,6 +1,8 @@
 .firebase/
 node_modules/
 packages/*/lib/
+# The Mac app build's stage, .app and LaunchAgent definition (packages/daemon/scripts/build-app.mjs).
+packages/daemon/out/
 # Generated functions source (packages/function/scripts/package.mjs), with its .env*/.secret* files.
 dist/
 *.log

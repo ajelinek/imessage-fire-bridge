@@ -1,0 +1,129 @@
+// Builds the Mac menu-bar app and installs the LaunchAgent that keeps it running (F003 TSM005), in one command:
+//   pnpm --dir packages/daemon run build:app [--target emulator|prod] [--no-install]
+// It compiles the daemon, stages it with production dependencies only (`pnpm deploy --prod`, hoisted, so the
+// .app holds real directories rather than pnpm's workspace symlinks), fixes the bridge address into the stage
+// (bridge-config.json, read by main.ts), and packages and signs the .app with @electron/packager: ad hoc by
+// default, with a named identity only when BRIDGE_SIGN_IDENTITY is set. Then it writes the per-user LaunchAgent
+// and loads it for the owner's session, booting out the previous job first on a rebuild. --no-install writes the
+// LaunchAgent definition next to the app instead and runs no launchctl step. Output goes to packages/daemon/out
+// (gitignored, rebuilt every run).
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { packager } from '@electron/packager';
+import { isCliEntry } from '../../function/scripts/cli-entry.mjs';
+
+const PACKAGE_DIR = fileURLToPath(new URL('..', import.meta.url));
+const REPO_ROOT = join(PACKAGE_DIR, '..', '..');
+const DEFAULT_OUT_DIR = join(PACKAGE_DIR, 'out');
+const LAUNCH_AGENTS_DIR = join(homedir(), 'Library', 'LaunchAgents');
+// The app's bundle id, and its LaunchAgent's label.
+const BUNDLE_ID = 'dev.imessage-fire-bridge.mac';
+const SIGN_IDENTITY_ENV = 'BRIDGE_SIGN_IDENTITY';
+const AD_HOC_IDENTITY = '-';
+const LAUNCHCTL = '/bin/launchctl';
+const PLUTIL = '/usr/bin/plutil';
+const TARGETS = ['emulator', 'prod'];
+// pnpm's install bookkeeping in the stage: not part of the app (.bin holds symlinks the app never runs).
+const STAGE_IGNORE = [/^\/node_modules\/\.bin(\/|$)/, /^\/node_modules\/\.modules\.yaml$/, /^\/node_modules\/\.pnpm/, /^\/pnpm-lock\.yaml$/];
+
+/**
+ * @typedef {'emulator' | 'prod'} BuildTarget
+ * @typedef {(args: string[]) => Promise<void>} Launchctl
+ * @typedef {{ appPath: string; executablePath: string; configPath: string; plistPath: string; label: string }} BuiltApp
+ */
+
+/**
+ * Builds the app for `target` into `outDir` and, unless `install` is false, installs its LaunchAgent.
+ * @param {{ target: BuildTarget; outDir: string; launchAgentsDir?: string; launchctl?: Launchctl; install?: boolean }} options
+ * @returns {Promise<BuiltApp>}
+ */
+export async function buildApp({ target, outDir, launchAgentsDir = LAUNCH_AGENTS_DIR, launchctl = runLaunchctl, install = true }) {
+  const plistPath = join(install ? launchAgentsDir : outDir, `${BUNDLE_ID}.plist`);
+  const session = `gui/${process.getuid?.()}`;
+  if (install && existsSync(plistPath)) await unloadPrevious(launchctl, session);
+  const { stageDir, configFile } = await stageApp(target, outDir);
+  const { appPath, executablePath } = await packageApp({ stageDir, outDir, configFile });
+  writeLaunchAgent(plistPath, executablePath);
+  if (install) await launchctl(['bootstrap', session, plistPath]);
+  const configPath = join(appPath, 'Contents', 'Resources', 'app.asar.unpacked', configFile);
+  return { appPath, executablePath, configPath, plistPath, label: BUNDLE_ID };
+}
+
+if (isCliEntry(import.meta.url)) await main();
+
+async function main() {
+  const { values } = parseArgs({ options: { target: { type: 'string', default: 'emulator' }, 'no-install': { type: 'boolean', default: false } } });
+  if (!TARGETS.includes(values.target)) throw new Error(`build-app: --target must be one of ${TARGETS.join(', ')}`);
+  const built = await buildApp({ target: /** @type {BuildTarget} */ (values.target), outDir: DEFAULT_OUT_DIR, install: !values['no-install'] });
+  console.log(`build-app: ${built.appPath}\nbuild-app: LaunchAgent ${built.plistPath}${values['no-install'] ? ' (not installed)' : ''}`);
+}
+
+/** A rebuild unloads the previous job first; one already unloaded (launchctl fails) is not an error. */
+async function unloadPrevious(launchctl, session) {
+  try {
+    await launchctl(['bootout', `${session}/${BUNDLE_ID}`]);
+  } catch (error) {
+    console.log(`build-app: no previous ${BUNDLE_ID} job to boot out (${error instanceof Error ? error.message : String(error)})`);
+  }
+}
+
+// The compiled daemon with its production dependencies, plus the bridge the build fixes for `target`.
+async function stageApp(target, outDir) {
+  const stageDir = join(outDir, 'stage');
+  execFileSync('pnpm', ['run', 'build'], { cwd: PACKAGE_DIR, stdio: 'inherit' });
+  rmSync(stageDir, { recursive: true, force: true });
+  const deploy = ['--filter', '@imessage-fire-bridge/daemon', 'deploy', '--prod', '--config.node-linker=hoisted', stageDir];
+  execFileSync('pnpm', deploy, { cwd: REPO_ROOT, stdio: 'inherit' });
+  // The compiled module, so the build resolves the address exactly as the app's own code does.
+  const { BRIDGE_CONFIG_FILE, bridgeConfigJson, bridgeTarget } = await import('../lib/daemon/src/bridge.js');
+  writeFileSync(join(stageDir, BRIDGE_CONFIG_FILE), bridgeConfigJson(bridgeTarget(target)));
+  return { stageDir, configFile: BRIDGE_CONFIG_FILE };
+}
+
+async function packageApp({ stageDir, outDir, configFile }) {
+  const { productName, devDependencies } = JSON.parse(readFileSync(join(PACKAGE_DIR, 'package.json'), 'utf8'));
+  const [appDir] = await packager({
+    dir: stageDir,
+    out: outDir,
+    overwrite: true,
+    platform: 'darwin',
+    arch: process.arch,
+    name: productName,
+    appBundleId: BUNDLE_ID,
+    // The stage installs no electron to infer the version from; it is exact-pinned in package.json.
+    electronVersion: devDependencies.electron,
+    extendInfo: { LSUIElement: true },
+    // Unpacked beside app.asar so the build's bridge address stays readable outside Electron; the app reads it
+    // through app.asar as usual.
+    asar: { unpack: configFile },
+    // `pnpm deploy --prod` already left production dependencies only.
+    prune: false,
+    ignore: STAGE_IGNORE,
+    osxSign: signOptions(process.env[SIGN_IDENTITY_ENV]),
+  });
+  const appPath = join(appDir, `${productName}.app`);
+  return { appPath, executablePath: join(appPath, 'Contents', 'MacOS', productName) };
+}
+
+function signOptions(identity) {
+  if (identity) return { identity, continueOnError: false };
+  // Ad hoc: no certificate to validate, and no hardened runtime, whose library validation refuses the
+  // ad hoc-signed Electron Framework (it has no team ID).
+  return { identity: AD_HOC_IDENTITY, identityValidation: false, continueOnError: false, optionsForFile: () => ({ hardenedRuntime: false }) };
+}
+
+// Starts the app at login (RunAtLoad) and restarts it only when it did not exit successfully: a menu Quit
+// (exit 0) stays quit until the next login.
+function writeLaunchAgent(plistPath, executablePath) {
+  const definition = { Label: BUNDLE_ID, ProgramArguments: [executablePath], RunAtLoad: true, KeepAlive: { SuccessfulExit: false } };
+  mkdirSync(dirname(plistPath), { recursive: true });
+  execFileSync(PLUTIL, ['-convert', 'xml1', '-o', plistPath, '-'], { input: JSON.stringify(definition) });
+}
+
+async function runLaunchctl(args) {
+  execFileSync(LAUNCHCTL, args, { stdio: 'inherit' });
+}

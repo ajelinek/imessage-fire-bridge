@@ -144,7 +144,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM005: Building the App and Deploying the Bridge
   #---------------------------------------------------------------------------
 
-  @TS009 @happyPath @status_pending
+  @TS009 @happyPath @status_done
   Scenario: One build command produces a menu-bar-only app and the LaunchAgent that keeps it running
     Given the shared workspace is installed
     When the owner runs the app's build command for the emulator build
@@ -156,7 +156,7 @@ Feature: Mac App Sign-In and Live Link
     When the owner runs the app's build command again
     Then the build install step plan unloads the previous job before it loads the new one
 
-  @TS010 @happyPath @status_pending
+  @TS010 @happyPath @status_done
   Scenario: The deploy configuration carries the app's link, and the emulator suite serves it from that same configuration
     Given the shared workspace is built
     And the owner's account exists and is enabled

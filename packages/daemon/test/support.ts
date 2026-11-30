@@ -66,11 +66,6 @@ export async function deleteTestKeychain({ dir, path }: TestKeychain): Promise<v
   await rm(dir, { recursive: true, force: true });
 }
 
-/** Locks the test keychain, as a locked login keychain would be. */
-export async function lockTestKeychain({ path }: TestKeychain): Promise<void> {
-  await run(SECURITY, ['lock-keychain', path]);
-}
-
 /** The app's Keychain item for the emulator bridge, parsed, or undefined when the item does not exist. */
 export async function readAppItem(keychain: TestKeychain): Promise<Record<string, unknown> | undefined> {
   const account = bridgeTarget('emulator').baseUrl.host;

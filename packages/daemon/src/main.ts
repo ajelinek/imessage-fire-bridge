@@ -1,15 +1,13 @@
 // Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu
 // follows the core's status. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement
 // at packaging (TSM005), and the spike's window-all-closed quit handler is gone.
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, Menu, nativeImage, shell, Tray, type NativeImage } from 'electron';
 import { BridgeApp, type AppStatus } from './app.js';
-import { bridgeTarget, type BuildTarget } from './bridge.js';
+import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { consoleLogger } from './logger.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from './menu.js';
-
-// Fixed per build: the TSM005 build sets it; a plain launch is the emulator build.
-const BUILD_TARGET: BuildTarget = process.env['BRIDGE_TARGET'] === 'prod' ? 'prod' : 'emulator';
 
 let tray: Tray | undefined;
 
@@ -17,7 +15,7 @@ void app.whenReady().then(start);
 
 async function start(): Promise<void> {
   const core = new BridgeApp({
-    bridge: bridgeTarget(BUILD_TARGET),
+    bridge: fixedBridge(),
     keychain: {},
     openBrowser: (url) => shell.openExternal(url.href),
     logger: consoleLogger,
@@ -30,6 +28,13 @@ async function start(): Promise<void> {
   };
   core.onStatus((status) => showStatus(status, intents));
   await core.start().catch(logFailure('start'));
+}
+
+// Fixed per build: the packaged app reads the bridge its build wrote (scripts/build-app.mjs); an unpackaged
+// launch (`electron .`) is the emulator build.
+function fixedBridge(): BridgeTarget {
+  if (!app.isPackaged) return bridgeTarget('emulator');
+  return parseBridgeConfig(readFileSync(join(app.getAppPath(), BRIDGE_CONFIG_FILE), 'utf8'));
 }
 
 // The Tray appears with the first status: a restart from the Keychain publishes none until Linked.

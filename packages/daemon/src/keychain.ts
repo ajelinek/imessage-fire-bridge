@@ -12,7 +12,7 @@ export const KEYCHAIN_SERVICE = 'imessage-fire-bridge';
 export type ProcessResult = { status: number | null; stdout: string; stderr: string };
 /** Starts `command` with `args`, writes `input` to its stdin, and resolves when it exits. */
 export type RunProcess = (command: string, args: readonly string[], input: string) => Promise<ProcessResult>;
-/** Production omits `path` (the login keychain) and `run`; tests pass a dedicated keychain and a recorder. */
+/** Production omits `path` (the login keychain) and `run`; tests pass a dedicated keychain and/or an injected runner. */
 export type KeychainOptions = { account: string; path?: string; run?: RunProcess };
 
 const SECURITY = '/usr/bin/security';
