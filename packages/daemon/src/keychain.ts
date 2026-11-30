@@ -21,6 +21,10 @@ const PROMPT = 'security> ';
 export const MAX_COMMAND_LINE_BYTES = 4095;
 // Interactive mode splits its command line on whitespace, so arguments may not contain any (or quotes).
 const UNSAFE_ARGUMENT = /[\s"'\\]/;
+// Only a missing item (errSecItemNotFound: exit 44, or its message where interactive mode reports it on
+// stderr) means there is nothing stored; any other failure must not pass for a first launch.
+const ITEM_NOT_FOUND_STATUS = 44;
+const ITEM_NOT_FOUND_MESSAGE = /could not be found in the keychain/;
 
 export class Keychain {
   private readonly account: string;
@@ -33,10 +37,12 @@ export class Keychain {
     this.run = run;
   }
 
-  /** The item's value, or undefined when there is none. */
+  /** The item's value, or undefined when there is none; throws when the keychain cannot be read (locked, denied). */
   async read(): Promise<string | undefined> {
-    const { stdout } = await this.security(['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', this.account, '-w']);
-    return stdout === '' ? undefined : stdout;
+    const { status, stdout, stderr } = await this.security(['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', this.account, '-w']);
+    if (status === 0 && stderr === '') return stdout;
+    if (status === ITEM_NOT_FOUND_STATUS || ITEM_NOT_FOUND_MESSAGE.test(stderr)) return undefined;
+    throw new Error(`Keychain read failed: ${stderr || `exit ${status}`}`);
   }
 
   /** Creates or replaces the item's value. */

@@ -7,8 +7,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 import { completeAuthorization, consentPageData, ownerIdToken, writeFirestoreDocument } from '../../function/test/support.js';
 import { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
@@ -35,6 +36,8 @@ export type LaunchedApp = {
   logs: string[];
   /** The argv (command first) of every process the app started. */
   commands: string[][];
+  /** Every exit code the app asked to exit with, in order. */
+  exits: number[];
 };
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
@@ -46,6 +49,10 @@ const SECURITY = '/usr/bin/security';
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
 const NO_INTENTS: MenuIntents = { quit: () => {}, reopenSignIn: () => {} };
+// An open send request reaches the linked app within this long of being created (F003 overview).
+const REALTIME_BUDGET_MS = 2_000;
+// Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
+const CREDENTIAL_CHANGE_SETTLE_MS = 500;
 
 export async function createTestKeychain(): Promise<TestKeychain> {
   const dir = await mkdtemp(join(tmpdir(), 'daemon-keychain-'));
@@ -57,6 +64,11 @@ export async function createTestKeychain(): Promise<TestKeychain> {
 export async function deleteTestKeychain({ dir, path }: TestKeychain): Promise<void> {
   await run(SECURITY, ['delete-keychain', path]);
   await rm(dir, { recursive: true, force: true });
+}
+
+/** Locks the test keychain, as a locked login keychain would be. */
+export async function lockTestKeychain({ path }: TestKeychain): Promise<void> {
+  await run(SECURITY, ['lock-keychain', path]);
 }
 
 /** The app's Keychain item for the emulator bridge, parsed, or undefined when the item does not exist. */
@@ -81,10 +93,11 @@ export function recordingRunner(): RecordingRunner {
   return { run, commands, inputs };
 }
 
-/** Builds the emulator app on this test keychain, as a launch would, without starting it. */
+/** Builds the emulator app on this test keychain, as a launch would, without starting it; launch again for a restart. */
 export function launchApp(keychain: TestKeychain): LaunchedApp {
   const { run: recordedRun, commands } = recordingRunner();
   const logs: string[] = [];
+  const exits: number[] = [];
   const opened: URL[] = [];
   let resolveFirstOpen: (url: URL) => void = () => {};
   const firstOpen = new Promise<URL>((resolve) => (resolveFirstOpen = resolve));
@@ -93,8 +106,14 @@ export function launchApp(keychain: TestKeychain): LaunchedApp {
     opened.push(url);
     resolveFirstOpen(url);
   }
-  const app = new BridgeApp({ bridge: bridgeTarget('emulator'), keychain: { path: keychain.path, run: recordedRun }, openBrowser, logger });
-  return { app, browser: { opened, firstOpen }, logs, commands };
+  const app = new BridgeApp({
+    bridge: bridgeTarget('emulator'),
+    keychain: { path: keychain.path, run: recordedRun },
+    openBrowser,
+    logger,
+    exit: (code) => exits.push(code),
+  });
+  return { app, browser: { opened, firstOpen }, logs, commands, exits };
 }
 
 /** The owner signs in on the launched app's consent page; resolves once the app is linked. */
@@ -133,8 +152,8 @@ export function recordOutboxChanges(app: BridgeApp): SeenChange[] {
   return seen;
 }
 
-/** The first recorded change matching all of these fields, once it arrives (within 2 s unless told otherwise). */
-export function waitForChange(seen: SeenChange[], expected: Partial<OutboxChange>, timeoutMs = 2_000): Promise<SeenChange> {
+/** The first recorded change matching all of these fields, once it arrives (within the realtime budget unless told otherwise). */
+export function waitForChange(seen: SeenChange[], expected: Partial<OutboxChange>, timeoutMs = REALTIME_BUDGET_MS): Promise<SeenChange> {
   const entries = Object.entries(expected) as [keyof OutboxChange, string][];
   return vi.waitFor(
     () => {
@@ -146,6 +165,31 @@ export function waitForChange(seen: SeenChange[], expected: Partial<OutboxChange
   );
 }
 
+/**
+ * Creates an open send request and asserts the app receives it (added, queued) within the 2 s realtime budget;
+ * returns the request and every outbox change recorded from just before it was created.
+ */
+export async function expectSendRequestWithinBudget(app: BridgeApp): Promise<{ request: TestSendRequest; changes: SeenChange[] }> {
+  const changes = recordOutboxChanges(app);
+  const createdAt = Date.now();
+  const request = await createSendRequest();
+  const added = await waitForChange(changes, { id: request.id, type: 'added', status: 'queued' });
+  expect(added.at - createdAt).toBeLessThan(REALTIME_BUDGET_MS);
+  return { request, changes };
+}
+
+/**
+ * Waits for the Firestore SDK's Listen stream to settle after a Firebase credential change (a forced ID-token refresh).
+ * The SDK closes and reopens the Listen stream on every credential change. In the Firestore emulator
+ * (cloud-firestore-emulator v1.21.0) a write committed while the new stream sends its first target response
+ * is written to that stream from a second thread, which garbles the gRPC frame; the client then gets
+ * RESOURCE_EXHAUSTED and backs off for over 60 s. The SDK raises no public event when the restart is done,
+ * so this is a fixed wait. It is an emulator workaround: the realtime budget is still measured from creation.
+ */
+export async function settleAfterCredentialChange(): Promise<void> {
+  await delay(CREDENTIAL_CHANGE_SETTLE_MS);
+}
+
 /** The menu's status and detail lines, and the menu-bar tooltip, for the app's current status. */
 export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } {
   const { items, tooltip } = currentMenu(app, NO_INTENTS);
@@ -155,7 +199,7 @@ export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } 
 /** Clicks the enabled menu item with this label, as the owner would; resolves once the app has acted on it. */
 export async function chooseFromMenu(app: BridgeApp, label: string): Promise<void> {
   const actions: Promise<void>[] = [];
-  const { items } = currentMenu(app, { ...NO_INTENTS, reopenSignIn: () => actions.push(app.reopenSignIn()) });
+  const { items } = currentMenu(app, { quit: () => actions.push(app.quit()), reopenSignIn: () => actions.push(app.reopenSignIn()) });
   const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
   if (!item?.click) throw new Error(`the menu has no enabled "${label}" item`);
   // Electron passes the item, window and event; the menu's handlers use none of them.

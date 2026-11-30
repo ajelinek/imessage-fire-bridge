@@ -4,7 +4,15 @@
 import { expect, test } from 'vitest';
 import { bridgeTarget } from '../src/bridge.js';
 import { Keychain, MAX_COMMAND_LINE_BYTES } from '../src/keychain.js';
-import { createTestKeychain, deleteTestKeychain, readAppItem, type RecordingRunner, recordingRunner, type TestKeychain } from './support.js';
+import {
+  createTestKeychain,
+  deleteTestKeychain,
+  lockTestKeychain,
+  readAppItem,
+  type RecordingRunner,
+  recordingRunner,
+  type TestKeychain,
+} from './support.js';
 
 /** A JSON value for the app's item, as written and as parsed. */
 type Value = { text: string; json: { padding: string } };
@@ -41,6 +49,23 @@ test('refuses a value one byte too long without starting security, and keeps the
     await expect(write).rejects.toThrow(`security reads at most ${MAX_COMMAND_LINE_BYTES}`);
     expect(runner.commands).toHaveLength(1);
     expect(await readAppItem(keychain)).toEqual({ padding: '' });
+  } finally {
+    await deleteTestKeychain(keychain);
+  }
+});
+
+// A locked (or access-denied) keychain must not read as an empty one, or a restart would look like a first
+// launch and open the browser to sign in again.
+test('refuses to read a locked keychain instead of reporting that it holds no item', async () => {
+  const keychain = await createTestKeychain();
+  try {
+    const item = new Keychain({ account: ACCOUNT, path: keychain.path });
+    await item.write(JSON.stringify({ padding: '' }));
+    await lockTestKeychain(keychain);
+
+    const read = item.read();
+
+    await expect(read).rejects.toThrow('Keychain read failed');
   } finally {
     await deleteTestKeychain(keychain);
   }

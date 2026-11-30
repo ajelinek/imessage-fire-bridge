@@ -1,7 +1,7 @@
 // Signing the app in to the bridge (D05 native-app OAuth), adapted from the spike's oauth-daemon onto the v2
 // OAuth client: discovery, DCR as a public client, PKCE, the browser sign-in and an RFC 8252 loopback
-// redirect on an OS-assigned port. No MCP connection: the app asks for the bridge's base-URL audience, the
-// one /firebase-token accepts. The registration and tokens live only in the Keychain; discovery state stays
+// redirect on an OS-assigned port; a restart refreshes the stored tokens instead, with no browser. No MCP
+// connection: the app asks for the bridge's base-URL audience, the one /firebase-token accepts. The registration and tokens live only in the Keychain; discovery state stays
 // in memory (it is public metadata, and keeping it out leaves the item well inside security's line bound).
 import { createServer } from 'node:http';
 import {
@@ -16,31 +16,81 @@ import type { Keychain } from './keychain.js';
 import type { Logger } from './logger.js';
 
 const APP_NAME = 'iMessage Fire Bridge for Mac';
+// A refresh opens no loopback, but the client only stays on the interactive (authorization-code) flow with a
+// redirect address; this one is never listened on, since that flow's browser step is refused (refuseBrowser).
+const UNUSED_REDIRECT_URL = 'http://127.0.0.1/callback';
 
 /** What the app keeps in its Keychain item. */
 type StoredCredential = { clientInformation?: StoredOAuthClientInformation; tokens?: StoredOAuthTokens };
 export type SignInOptions = { baseUrl: URL; keychain: Keychain; openBrowser: (url: URL) => void | Promise<void>; logger: Logger };
+/** A refresh never opens the browser. */
+export type RefreshOptions = Omit<SignInOptions, 'openBrowser'>;
 /** The authorization response the browser brought back: the code, and the issuer that sent it (RFC 9207). */
 type Callback = { authorizationCode: string; iss: string | undefined };
 type Loopback = { redirectUrl: string; callback: Promise<Callback>; close: () => Promise<void> };
 
-/** Signs in through the browser (registering first when the Keychain holds no registration); returns the tokens. */
-export async function signIn(options: SignInOptions): Promise<StoredOAuthTokens> {
+/**
+ * Starts the app's bridge session and returns its tokens. With a registration and tokens in the Keychain (a
+ * restart) it refreshes them without the browser; otherwise it signs in through the browser, registering first
+ * when the Keychain holds no registration.
+ */
+export async function startSession(options: SignInOptions): Promise<StoredOAuthTokens> {
+  const stored = await loadCredential(options.keychain);
+  if (stored.clientInformation && stored.tokens) return refreshSession(options, stored);
+  return signIn(options, stored);
+}
+
+/** While linked: refreshes the bridge session the Keychain holds, without the browser, and returns the rotated tokens (already saved). */
+export async function refreshStoredSession(options: RefreshOptions): Promise<StoredOAuthTokens> {
+  const stored = await loadCredential(options.keychain);
+  if (!stored.clientInformation || !stored.tokens) throw new Error('the Keychain holds no bridge session to refresh');
+  return refreshSession(options, stored);
+}
+
+// The refreshed tokens are saved to the Keychain by the client (saveTokens). When the bridge no longer
+// refreshes them, the client falls back to a new sign-in, whose browser step is refused rather than opened unasked.
+async function refreshSession(options: RefreshOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
+  const provider = new KeychainOAuthProvider({ ...options, openBrowser: refuseBrowser, redirectUrl: UNUSED_REDIRECT_URL }, stored);
+  await auth(provider, { serverUrl: options.baseUrl });
+  return issuedTokens(provider);
+}
+
+async function signIn(options: SignInOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
   const { baseUrl } = options;
   const loopback = await startLoopback();
   try {
-    const provider = await KeychainOAuthProvider.load({ ...options, redirectUrl: loopback.redirectUrl });
+    const provider = new KeychainOAuthProvider({ ...options, redirectUrl: loopback.redirectUrl }, stored);
     if ((await auth(provider, { serverUrl: baseUrl })) === 'REDIRECT') {
       const callback = await loopback.callback;
       await loopback.close();
       await auth(provider, { serverUrl: baseUrl, ...callback });
     }
-    const tokens = provider.tokens();
-    if (!tokens) throw new Error('sign-in finished without tokens');
-    return tokens;
+    return issuedTokens(provider);
   } finally {
     await loopback.close();
   }
+}
+
+/** The item's credential; it holds only what KeychainOAuthProvider.save wrote. */
+async function loadCredential(keychain: Keychain): Promise<StoredCredential> {
+  const value = await keychain.read();
+  if (value === undefined) return {};
+  try {
+    return JSON.parse(value) as StoredCredential;
+  } catch {
+    // JSON.parse's message quotes the item around the bad character, which can be part of a token.
+    throw new Error('the Keychain item is not a readable bridge credential');
+  }
+}
+
+function issuedTokens(provider: KeychainOAuthProvider): StoredOAuthTokens {
+  const tokens = provider.tokens();
+  if (!tokens) throw new Error('sign-in finished without tokens');
+  return tokens;
+}
+
+function refuseBrowser(): never {
+  throw new Error('the stored sign-in could not be refreshed; signing in again needs the browser');
 }
 
 type ProviderOptions = SignInOptions & { redirectUrl: string };
@@ -49,16 +99,10 @@ class KeychainOAuthProvider implements OAuthClientProvider {
   private verifier = '';
   private discovery: OAuthDiscoveryState | undefined;
 
-  private constructor(
+  constructor(
     private readonly options: ProviderOptions,
     private stored: StoredCredential,
   ) {}
-
-  static async load(options: ProviderOptions): Promise<KeychainOAuthProvider> {
-    const value = await options.keychain.read();
-    // The item holds only what save() below wrote.
-    return new KeychainOAuthProvider(options, value === undefined ? {} : (JSON.parse(value) as StoredCredential));
-  }
 
   get redirectUrl(): string {
     return this.options.redirectUrl;

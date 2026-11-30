@@ -15,23 +15,28 @@ let tray: Tray | undefined;
 void app.whenReady().then(start);
 
 async function start(): Promise<void> {
-  // Placeholder until the template icons (*Template.png) ship with packaging (TSM005).
-  tray = new Tray(nativeImage.createEmpty());
   const core = new BridgeApp({
     bridge: bridgeTarget(BUILD_TARGET),
     keychain: {},
     openBrowser: (url) => shell.openExternal(url.href),
     logger: consoleLogger,
+    exit: (code) => app.exit(code),
   });
-  const intents: MenuIntents = { quit: () => app.quit(), reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')) };
+  const intents: MenuIntents = {
+    quit: () => void core.quit().catch(logFailure('quit')),
+    reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
+  };
   core.onStatus((status) => showStatus(status, intents));
   await core.start().catch(logFailure('start'));
 }
 
+// The Tray appears with the first status: a restart from the Keychain publishes none until Linked.
 function showStatus(status: AppStatus, intents: MenuIntents): void {
   const view = menuFor(status, intents);
-  tray?.setContextMenu(Menu.buildFromTemplate(view.items));
-  tray?.setToolTip(view.tooltip);
+  // Placeholder icon until the template icons (*Template.png) ship with packaging (TSM005).
+  tray ??= new Tray(nativeImage.createEmpty());
+  tray.setContextMenu(Menu.buildFromTemplate(view.items));
+  tray.setToolTip(view.tooltip);
 }
 
 function logFailure(action: string): (error: unknown) => void {

@@ -86,7 +86,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM003: Staying Linked Without Signing In Again
   #---------------------------------------------------------------------------
 
-  @TS005 @happyPath @status_pending
+  @TS005 @happyPath @status_done
   Scenario: After the owner quits and the app starts again, it relinks with no browser and catches up on missed send requests
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is linked
@@ -98,7 +98,7 @@ Feature: Mac App Sign-In and Live Link
     Then the menu shows "Linked" without the browser being opened
     And the app holds the send request created while it was not running, exactly once
 
-  @TS006 @happyPath @status_pending
+  @TS006 @happyPath @status_done
   Scenario: The app refreshes its bridge session on its own before each access token expires and stays linked
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
