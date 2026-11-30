@@ -2,7 +2,7 @@
 
 **Last updated**: 2026-11-30
 **Inputs**: [D01](D01-project-overview.md), [D02](D02-system-architecture.md), [D03](D03-common-data-model.dbml), spikes [F000](../features/F000-firebase-tech-spike/overview.md) and [F001](../features/F001-mcp-oauth-spike/overview.md) (evidence in `spike/FINDINGS.md`, steps in `spike/SETUP.md`), and [F002](../features/F002-owner-locked-mcp-connector/overview.md) (the connector as built)
-**Scope**: The bridge function: its owners, entry points, auth, data access and operations. The daemon is a backend *client* here; its internals belong to its own design. **Proven** marks behaviour shown in production by F001; everything else is the confirmed design or a labelled proposal. Sections describe the function as built in F002 (`packages/function`); the tRPC router, `/firebase-token` and the message tools are not built yet (F003, F012).
+**Scope**: The bridge function: its owners, entry points, auth, data access and operations. The daemon is a backend *client* here; its internals belong to its own design. **Proven** marks behaviour shown in production by F001; everything else is the confirmed design or a labelled proposal. Sections describe the function as built in F002 (`packages/function`); the tRPC router and the message tools are not built yet (F005, F012), and `/firebase-token` arrives with F003.
 
 ## 1. Backend Structure
 
@@ -10,7 +10,7 @@
 
 The Express app is built on the first request and cached for the instance's lifetime, because function params and secrets only resolve at request time.
 
-Code lives in `packages/function` (the spike's `spike/src/functions` was moved there in F002). Shared types will go in `packages/shared` when a feature needs them (D02).
+Code lives in `packages/function` (the spike's `spike/src/functions` was moved there in F002). Shared types will go in `packages/shared` when a feature needs them (F005/F012, D02). Until then the API version constant and version-check helper live in a leaf module in `packages/function` (`src/api-contract.ts`).
 
 ### Entry and routing (`index.ts`)
 
@@ -27,7 +27,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 - **Responsibility**: A stateless endpoint on the v2 SDK (`createMcpHandler`). Each request gets a fresh `McpServer` from a factory, with JSON responses. It serves only `whoami` for now.
 - **Boundary**: Tools are thin adapters. Each will call `appRouter.createCaller({ uid })` with the UID from the verified access token (`whoami` reads it straight from the token), so tools hold no rules of their own. Tool descriptions mark message content as untrusted input (D02).
 
-### API router (`router.ts`, not built yet: F003, F012)
+### API router (`router.ts`, not built yet: F005, F012)
 
 - **Responsibility**: The one tRPC router. Every read that isn't event-driven, and every write, happens here (D02). The context comes from the bearer token: the function's own access token, or a Firebase ID token (F000 scripts only).
 - **Boundary**: The only place that uses the Admin SDK against Firestore. Search stays in one module because Pipeline `search()` is Preview (D02).
@@ -48,7 +48,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   | `/authorize-complete` | Firebase ID token in the body | `oauth.ts` |
   | `/mcp` (POST only; GET and DELETE return 405) | bearer access token | `mcp.ts` |
   | `/firebase-token` (POST), F003 | bearer access token | `index.ts` |
-  | `/trpc/*`, F003 | bearer access token | `router.ts` |
+  | `/trpc/*`, F005/F012 | bearer access token | `router.ts` |
 
 - **Hosting rewrites**: List `/.well-known/**` explicitly before `**`, because Hosting's `**` glob doesn't match dot-directories (F001). Static files in the Hosting public dir win over rewrites. The spike's CIMD document for the daemon, and the emulator tests' documents, live there (`hosting/`).
 - **MCP protocol**: The endpoint runs on SDK v2 (`@modelcontextprotocol/server` 2.4.0), stateless. It answers the 2026-07-28 `server/discover` and the 2025-11-25 `initialize` on the first request, with no failed round trip (F002 emulator tests). Claude.ai first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. The spike's SDK 1.32.2 rejected that with a 400, and Claude fell back to `2025-11-25`. **Proven** (F001).
@@ -61,7 +61,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   - Bearer failures return 401 with `WWW-Authenticate` naming the resource metadata URL, which is how MCP clients find the auth server.
   - tRPC returns `UNAUTHORIZED` when there is no valid token.
   - A tool failure is a tool error result, never a transport error.
-- **Versioning**: Proposed, per D02: every daemon call carries `apiVersion`, and the function rejects an incompatible daemon with an "update the app or redeploy" error. Not built yet.
+- **Versioning**: Checked on `/firebase-token` from F003 through a reusable helper that tRPC middleware adopts later (F005/F012). The daemon sends `apiVersion`, and the function rejects an incompatible daemon with an "update the app or redeploy" error.
 
 ## 3. Data Access & Rule Enforcement
 

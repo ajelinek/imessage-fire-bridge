@@ -6,12 +6,12 @@
 
 ## 1. Frontend Structure & Rendering
 
-**Governing conventions**: D02 (Electron, built from source; TypeScript; the `pnpm` monorepo with `packages/daemon`, `packages/function` and `packages/shared`) and D04 (backend contracts and security). There's no `AGENTS.md` yet, and no conflicts were found.
+**Governing conventions**: D02 (Electron, built from source; TypeScript; the `pnpm` monorepo with `packages/daemon` and `packages/function`; `packages/shared` is deferred to F005/F012) and D04 (backend contracts and security). There's no `AGENTS.md` yet, and no conflicts were found.
 
 - **Menu-bar app (Electron)**:
   - The main process is the daemon (D02). It does all network, Firebase, Keychain, `chat.db` and AppleScript work.
   - The renderer only displays state and sends user intents. It gets them through a `contextBridge` API in the preload script, with `contextIsolation: true` and `nodeIntegration: false`. **Proven** in the F000 echo app.
-  - The window is a tray popover, not a routed app. There is no client-side router.
+  - The window is a tray popover, not a routed app. There is no client-side router. In F003 the native tray menu (Electron `Tray` + `Menu`, no window) is the whole status and action surface; the tray popover arrives with the first feature that needs a form, fed by the same main-side snapshot store, and the §5 window accessibility baseline and §6 IPC-replay tests apply from that window on.
 - **`/authorize` page (function-served)**:
   - Server-rendered HTML from `oauth.ts` (D04), with one inline module script.
   - It loads the Firebase Auth JS SDK from the gstatic CDN, at the version pinned in `web-config.ts`, runs the Google popup, and posts the ID token to `/authorize-complete`. **Proven** (F001).
@@ -35,7 +35,7 @@ packages/
     test/
   function/
     src/oauth/               authorize page template and its inline script (D04 owns the endpoint)
-  shared/                    types, zod schemas and apiVersion, shared by daemon and function
+  shared/                    deferred to F005/F012: types and zod schemas shared by daemon and function (until then the API contract is a leaf module in function/src)
 ```
 
 ## 2. Component Boundaries & Core Rules
@@ -72,8 +72,8 @@ packages/
 
 - **Owner & mechanism**:
   - The main process runs the OAuth native-app flow. It registers through DCR, or through CIMD with a hosted metadata document, then uses PKCE and an RFC 8252 loopback redirect on a port the OS assigns.
-  - It stores the client registration and tokens in the macOS Keychain through Electron `safeStorage` or `keytar` (D02).
-  - The spike CLI uses the `security` command, which briefly puts the item on the process list. Fine for a spike, not for the app.
+  - It stores the client registration and tokens in the macOS Keychain through `/usr/bin/security -i`, with the command and the hex-encoded value (`-X`) on stdin (D02).
+  - Putting the command and value on stdin keeps them off the process list, which the spike CLI's argv use did not. The item's ACL trusts `/usr/bin/security`, so a same-user process can read it through that tool without a prompt: an accepted risk for a single-owner Mac.
 - **Lifetime**:
   - A refresh token lasts 30 days and rotates on every refresh (D04). A new start reuses it without a browser. **Proven** (F001).
   - A refresh failing with `invalid_grant` means the user was disabled or deleted, or the client was revoked. The app clears the stored tokens and shows "Sign in".
@@ -133,6 +133,6 @@ packages/
 ## 7. Open Questions
 
 - [ ] **Renderer framework**: Plain HTML and TypeScript, as in the echo app, or a small framework once the tray UI grows (send lists, trusted-list editor). Decide in D06 and D07, when the screens are known.
-- [ ] **Keychain library**: Electron `safeStorage` (built in, encrypts with a Keychain-held key) or `keytar` (stores directly in the Keychain, native module). `safeStorage` avoids a native dependency.
+- [x] **Keychain library** (F003, 2026-11-30): The built-in `/usr/bin/security` tool through stdin, with a hex-encoded value. No new dependency, and it adapts the spike code. Accepted risk: the item's ACL trusts `/usr/bin/security`, so any same-user process can read it through that tool without a prompt. Narrowing it with `-T <app path>` would bring back a prompt after every rebuild.
 - [ ] **Daemon registration**: DCR, the default, or a CIMD document hosted on the owner's Hosting site. DCR is proven for the daemon. The function's CIMD path is proven with Claude.ai, but the daemon's `--cimd` run hasn't happened yet. CIMD avoids a DCR record per install, but ties the client to the deployed site.
 - [ ] **Custom claim across refresh**: Confirm with a run longer than an hour that the `owner` claim survives the Firebase ID-token refresh (F000 check).
