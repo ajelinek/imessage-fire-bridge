@@ -16,7 +16,7 @@ import { expect, vi } from 'vitest';
 import { approvalRedirect, ownerIdToken, pendingRequest, writeFirestoreDocument } from '../../function/test/support.js';
 import { BridgeApp, type AppOptions } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
-import { KEYCHAIN_SERVICE, runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
+import { Keychain, KEYCHAIN_SERVICE, runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
 import type { OutboxChange } from '../src/link.js';
 import type { Logger } from '../src/logger.js';
 import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
@@ -77,6 +77,11 @@ export type SwitchableBridge = {
    * with no HTTP answer, as when the bridge is down.
    */
   stopAnswering(path?: string): void;
+  /**
+   * From now on every bridge call (or, given a path, only the calls to that path) is answered with this HTTP status
+   * and a body that is not an OAuth error, without reaching the bridge, as a failing bridge answers.
+   */
+  failWith(status: number, path?: string): void;
   /** From now on every bridge call reaches the bridge again. */
   answerAgain(): void;
   /** From now on the Mac has no network: every bridge call is refused at the connection, and isOnline() is false. */
@@ -84,6 +89,8 @@ export type SwitchableBridge = {
   /** The network returns: isOnline() is true, and every bridge call reaches the bridge again. */
   restoreNetwork(): void;
 };
+/** How the bridge stand-in answers a bridge call it keeps from the bridge. */
+type KeptCallAnswer = (target: URL, init?: RequestInit) => Promise<Response>;
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
 /** An outbox change the app delivered, stamped with when it arrived. */
@@ -98,8 +105,14 @@ const APP_ITEM = ['-s', KEYCHAIN_SERVICE, '-a', APP_KEYCHAIN_ACCOUNT];
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
 const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {} };
-// An open send request reaches the linked app within this long of being created (F003 overview).
-const REALTIME_BUDGET_MS = 2_000;
+/** An open send request reaches the linked app within this long of being created (F003 overview). */
+export const REALTIME_BUDGET_MS = 2_000;
+/** The emulator bridge's access-token lifetime: emulator-env.mjs forces ACCESS_TOKEN_TTL_SECONDS to 5 on every run. */
+export const EMULATOR_TOKEN_LIFETIME_S = 5;
+/** The bridge's OAuth token endpoint (its authorization-server metadata's token_endpoint), where a refresh ends. */
+export const TOKEN_ENDPOINT_PATH = '/token';
+// The name the app registers with the bridge, which its consent page shows.
+const APP_NAME = 'iMessage Fire Bridge for Mac';
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
 const CREDENTIAL_CHANGE_SETTLE_MS = 500;
 // What `security` reports when the owner cancels macOS's unlock prompt: errSecUserCanceled (-128) exits with its low
@@ -112,6 +125,8 @@ const CANCELLED_UNLOCK_PROMPT: ProcessResult = {
 };
 // The `security` command that reads a Keychain item (the app's command line starts with it).
 const READ_COMMAND = 'find-generic-password';
+// The body a failing bridge (or a proxy in front of it) answers with: plain text, not an OAuth error.
+const FAILING_BRIDGE_BODY = 'Service Unavailable';
 
 export async function createTestKeychain(): Promise<TestKeychain> {
   const dir = await mkdtemp(join(tmpdir(), 'daemon-keychain-'));
@@ -138,6 +153,11 @@ export async function readAppItem(keychain: TestKeychain): Promise<Record<string
 /** Deletes the app's Keychain item for the emulator bridge from this test keychain only; rejects when there is none. */
 export async function deleteAppItem(keychain: TestKeychain): Promise<void> {
   await run(SECURITY, ['delete-generic-password', ...APP_ITEM, keychain.path]);
+}
+
+/** The app's Keychain item on this test keychain, read and written as the app does (its raw value), through the real `security`. */
+export function appItem(keychain: TestKeychain): Keychain {
+  return new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path });
 }
 
 /** Records each process `underlying` is asked to start (the real runner when omitted), then starts it there. */
@@ -218,33 +238,43 @@ export async function withLaunchedApp(
 
 /**
  * A stand-in for the bridge's public address that the test can switch off: while off, each bridge call it refuses
- * goes to a loopback port nothing listens on, so it fails as a refused connection really does. The Auth and
+ * goes to a loopback port nothing listens on, so it fails as a refused connection really does (or, while failing, is
+ * answered with an HTTP error by the stand-in itself). The Auth and
  * Firestore emulators keep answering, since the app's Firebase traffic does not pass through this fetch. With the
  * network dropped, the Firebase traffic is not cut either: the app reaches none of it before a bridge call answers.
  */
 export async function switchableBridge(): Promise<SwitchableBridge> {
   const refusingHost = `127.0.0.1:${await closedPort()}`;
-  let refuses: (target: URL) => boolean = () => false;
+  // The calls kept from the bridge, and how each of them is answered instead; none is kept until the test switches.
+  let keeps: (target: URL) => boolean = () => false;
+  let answerKept: KeptCallAnswer = refuseConnection;
   let online = true;
   const calledPaths: string[] = [];
   function bridgeFetch(url: string | URL, init?: RequestInit): Promise<Response> {
     const target = new URL(url);
     calledPaths.push(target.pathname);
-    if (!refuses(target)) return fetch(url, init);
+    return keeps(target) ? answerKept(target, init) : fetch(url, init);
+  }
+  function keepFromBridge(path: string | undefined, answer: KeptCallAnswer): void {
+    keeps = (target) => path === undefined || target.pathname === path;
+    answerKept = answer;
+  }
+  function refuseConnection(target: URL, init?: RequestInit): Promise<Response> {
     target.host = refusingHost;
     return fetch(target, init);
   }
   function stopAnswering(path?: string): void {
-    refuses = (target) => path === undefined || target.pathname === path;
+    keepFromBridge(path, refuseConnection);
   }
   function answerAgain(): void {
-    refuses = () => false;
+    keeps = () => false;
   }
   return {
     fetch: bridgeFetch,
     calledPaths,
     isOnline: () => online,
     stopAnswering,
+    failWith: (status, path) => keepFromBridge(path, () => Promise.resolve(new Response(FAILING_BRIDGE_BODY, { status }))),
     answerAgain,
     dropNetwork() {
       online = false;
@@ -373,6 +403,11 @@ export async function chooseFromMenu(app: BridgeApp, label: string): Promise<voi
   if (!item) throw new Error(`the menu has no enabled "${label}" item`);
   clickMenuItem(item);
   await Promise.all(actions);
+}
+
+/** This consent page shows the app's name as the client asking for access. */
+export function expectConsentPageShowsAppName(html: string): void {
+  expect(html).toContain(`<span class="client" id="client">${APP_NAME}</span>`);
 }
 
 /** The owner signs in with Google and approves on this consent page; the browser follows the redirect back to the app. */

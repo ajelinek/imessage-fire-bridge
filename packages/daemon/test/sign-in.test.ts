@@ -9,6 +9,7 @@ import { clientRecords, EMULATOR_OWNER_UID, ownerIdToken, PUBLIC_BASE_URL } from
 import {
   approveOnConsentPage,
   chooseFromMenu,
+  expectConsentPageShowsAppName,
   filesContaining,
   menuShown,
   readAppItem,
@@ -16,7 +17,6 @@ import {
   type LaunchedApp,
 } from './support.js';
 
-const APP_NAME = 'iMessage Fire Bridge for Mac';
 // The sign-in flow timeout, shortened for the test, yet long enough to sign in on the flow "Sign In…" starts.
 const TEST_SIGN_IN_TIMEOUT_MS = 3_000;
 // Long enough for "Sign In…" to read the Keychain, rediscover the bridge and open the browser.
@@ -43,7 +43,7 @@ test('on first launch the owner signs in once in the browser and the app becomes
     const returnAddress = new URL(consentUrl.searchParams.get('redirect_uri') ?? '');
     expect(returnAddress.hostname).toBe('127.0.0.1');
     const html = await (await fetch(consentUrl)).text();
-    expect(html).toContain(`<span class="client" id="client">${APP_NAME}</span>`);
+    expectConsentPageShowsAppName(html);
     expect(html).toContain(`<code id="host">${returnAddress.host}</code>`);
 
     // When the owner signs in with Google and approves, and the browser follows the redirect back.

@@ -13,15 +13,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { clientRecords, jwtPayload, PUBLIC_BASE_URL } from '../../function/test/support.js';
 import { refreshDelayMs, type AppStatus, type BridgeApp } from '../src/app.js';
-import { Keychain, type RunProcess } from '../src/keychain.js';
+import type { RunProcess } from '../src/keychain.js';
 import type { MenuIcon } from '../src/menu.js';
 import {
-  APP_KEYCHAIN_ACCOUNT,
+  appItem,
   cancelledUnlockReplay,
   changesTo,
   chooseFromMenu,
   createSendRequest,
   deleteAppItem,
+  EMULATOR_TOKEN_LIFETIME_S,
   expectSendRequestWithinBudget,
   launchApp,
   linkOwner,
@@ -31,6 +32,7 @@ import {
   readAppItem,
   recordOutboxChanges,
   switchableBridge,
+  TOKEN_ENDPOINT_PATH,
   type LaunchedApp,
   type SwitchableBridge,
   type TestKeychain,
@@ -67,7 +69,6 @@ type UnusableCredential = {
 const REFRESH_WAIT_MS = 10_000;
 // Two emulator access-token lifetimes, plus linking and a send request (the suite default is 20 s).
 const TWO_LIFETIMES_TIMEOUT_MS = 30_000;
-const EMULATOR_TOKEN_LIFETIME_S = 5;
 // The bridge's exp counts whole seconds from issue, so a token can expire up to 1 s before its lifetime is up.
 const EXP_WHOLE_SECOND_FLOOR_MS = 1_000;
 const RECEIVED_AT_MS = 1_700_000_000_000;
@@ -86,8 +87,6 @@ const TOKEN_FRAGMENT_LENGTH = 4;
 const OUTAGE_RETRY_MS = 500;
 // More than one emulator access-token lifetime: a refresh timed by one, or an outage retry armed at its end, has come due.
 const PAST_ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000 + OUTAGE_RETRY_MS;
-// The bridge's OAuth token endpoint (its authorization-server metadata's token_endpoint), where a refresh ends.
-const TOKEN_ENDPOINT_PATH = '/token';
 const START_OUTAGES: StartOutage[] = [
   {
     outage: 'the Mac has no network',
@@ -644,11 +643,6 @@ test('a production one-hour access token is refreshed half an hour after it arri
   // Given: production's 3600 s tokens that arrived just now; then the refresh is due 30 min before they expire.
   expect(refreshDelayMs({ expiresInS: 3_600, receivedAtMs: RECEIVED_AT_MS, nowMs: RECEIVED_AT_MS })).toBe(1_800_000);
 });
-
-/** The app's Keychain item on this test keychain, read and written as the app does (its raw value), through the real `security`. */
-function appItem(keychain: TestKeychain): Keychain {
-  return new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path });
-}
 
 async function storedTokens(keychain: TestKeychain): Promise<TokenPair> {
   const item = await readAppItem(keychain);

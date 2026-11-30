@@ -19,16 +19,19 @@ export type KeychainOptions = { account: string; path?: string; run?: RunProcess
 
 const SECURITY = '/usr/bin/security';
 const PROMPT = 'security> ';
+// What `security` prints on stderr once it has deleted an item (measured on macOS 27 on a test keychain).
+const DELETED_MESSAGE = 'password has been deleted.';
 /** The longest command line, in bytes, that `security -i` reads as one command. */
 export const MAX_COMMAND_LINE_BYTES = 4095;
 // Interactive mode splits its command line on whitespace, so arguments may not contain any (or quotes).
 const UNSAFE_ARGUMENT = /[\s"'\\]/;
 // The read refusals the app tells apart, each by the exit status `security` gives its OSStatus (the low byte), or
 // else by its message where interactive mode reports it only on stderr. Only a missing item (errSecItemNotFound,
-// -25300) means there is nothing stored; any other failure must not pass for a first launch. A locked keychain that
-// stays locked is one cause: the owner cancelled macOS's unlock prompt (errSecUserCanceled, -128), macOS could not
-// show it (errSecInteractionNotAllowed, -25308), or the password was wrong (errSecAuthFailed, -25293). Their exits
-// are worked out from the OSStatus, not yet captured from a real run (a manual production check).
+// -25300) means there is nothing stored (a delete tells only this refusal apart); any other failure must not pass for
+// a first launch. A locked keychain that stays locked is one cause: the owner cancelled macOS's unlock prompt
+// (errSecUserCanceled, -128), macOS could not show it (errSecInteractionNotAllowed, -25308), or the password was wrong
+// (errSecAuthFailed, -25293). Their exits are worked out from the OSStatus, not yet captured from a real run (a manual
+// production check).
 const READ_REFUSALS: readonly { cause: ReadRefusal; statuses: readonly number[]; message: RegExp }[] = [
   { cause: 'itemNotFound', statuses: [44], message: /could not be found in the keychain/ },
   {
@@ -75,6 +78,17 @@ export class Keychain {
     const hex = Buffer.from(value, 'utf8').toString('hex');
     const { status, stderr } = await this.security(['add-generic-password', '-U', '-s', KEYCHAIN_SERVICE, '-a', this.account, '-X', hex]);
     if (status !== 0 || stderr !== '') throw new Error(`Keychain write failed (${securityExit(status)})`);
+  }
+
+  /**
+   * Deletes the item, registration and tokens together; no item to delete is not an error. A failure's error quotes
+   * nothing of `security`'s output.
+   */
+  async delete(): Promise<void> {
+    const { status, stderr } = await this.security(['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', this.account]);
+    if (status === 0 && stderr === DELETED_MESSAGE) return;
+    if (readRefusal(status, stderr) === 'itemNotFound') return;
+    throw new Error(`Keychain delete failed (${securityExit(status)})`);
   }
 
   private async security(args: string[]): Promise<ProcessResult> {

@@ -352,7 +352,7 @@ Feature: Mac App Sign-In and Live Link
   # TSM006: When the Bridge Ends the App's Sign-In
   #---------------------------------------------------------------------------
 
-  @TS016 @errorPath @status_pending
+  @TS016 @errorPath @status_done
   Scenario Outline: When <cause>, the linked app signs out cleanly within one access-token lifetime and can start a new sign-in
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
@@ -372,7 +372,7 @@ Feature: Mac App Sign-In and Live Link
       | the owner's account is deleted                  |
       | the app's registration is revoked at the bridge |
 
-  @TS017 @errorPath @status_pending
+  @TS017 @errorPath @status_done
   Scenario Outline: A start from a stored sign-in the bridge no longer accepts, because <reason>, shows "Signed out" and opens no browser
     Given the bridge is running on the emulator suite behind its public address
     And the owner signed in once and the app is not running

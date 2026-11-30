@@ -37,6 +37,7 @@ const UNCLAIMED_FAILURE: ProcessResult = {
 const ITEM_CALLS: { call: string; attempt: (item: Keychain) => Promise<unknown> }[] = [
   { call: 'read', attempt: (item) => item.read() },
   { call: 'write', attempt: (item) => item.write('{}') },
+  { call: 'delete', attempt: (item) => item.delete() },
 ];
 
 test('stores and reads back the largest value whose command fits the security line bound', async () => {
@@ -85,6 +86,22 @@ test('refuses to read a locked keychain instead of reporting that it holds no it
   const read = item.read();
 
   await expect(read).rejects.toThrow(KeychainLockedError);
+});
+
+// A sign-in the bridge ended deletes the item, and a delete that finds none (already gone) is no failure.
+test('deletes the item, and a delete with no item left to delete succeeds', async () => {
+  const keychain = await createTestKeychain();
+  try {
+    const item = new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path });
+    await item.write('{}');
+
+    await item.delete();
+
+    expect(await item.read()).toBeUndefined();
+    await expect(item.delete()).resolves.toBeUndefined();
+  } finally {
+    await deleteTestKeychain(keychain);
+  }
 });
 
 test.each(ITEM_CALLS)('a $call that security fails names its exit status and quotes nothing security printed', async ({ attempt }) => {

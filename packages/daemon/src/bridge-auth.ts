@@ -36,10 +36,13 @@ export type SignInOptions = {
   /** Called when the start is a restart (the Keychain holds a bridge session to refresh), before any bridge call. */
   onRestart?: () => void;
   /**
-   * The owner chose "Sign In…": a Keychain item that is not a readable bridge credential counts as none, so the
-   * browser sign-in registers anew and replaces it. Otherwise such an item fails the start (UnreadableCredentialError).
+   * The owner chose "Sign In…": the start signs in through the browser over whatever stored credential it cannot use.
+   * A Keychain item that is not a readable bridge credential counts as none, and a bridge session the item still holds
+   * is not refreshed: Signed out leaves one only when the bridge ended its sign-in and the Keychain failed to delete it.
+   * Either way the browser sign-in registers anew and replaces the item. Without it, an unreadable item fails the start
+   * (UnreadableCredentialError). A locked keychain fails the start either way.
    */
-  replaceUnreadable?: boolean;
+  replaceStored?: boolean;
   /**
    * The owner chose "Unlock Keychain…": the start is a restart or nothing, so a Keychain that holds no bridge session
    * fails it (NoStoredSessionError) without the browser or a new registration.
@@ -47,7 +50,7 @@ export type SignInOptions = {
   restartOnly?: boolean;
 };
 /** A refresh never opens the browser. */
-export type RefreshOptions = Omit<SignInOptions, 'openBrowser' | 'signInTimeoutMs' | 'onRestart' | 'replaceUnreadable' | 'restartOnly'>;
+export type RefreshOptions = Omit<SignInOptions, 'openBrowser' | 'signInTimeoutMs' | 'onRestart' | 'replaceStored' | 'restartOnly'>;
 
 /** The Keychain item holds a value that is not a readable bridge credential; its message quotes none of it. */
 export class UnreadableCredentialError extends Error {
@@ -71,9 +74,13 @@ type Loopback = { redirectUrl: string; callback: Promise<Callback>; close: () =>
  * Starts the app's bridge session and returns its tokens. With a registration and tokens in the Keychain (a
  * restart) it refreshes them without the browser; otherwise it signs in through the browser, registering first
  * when the Keychain holds no registration (unless `restartOnly`, when it rejects with NoStoredSessionError instead).
+ * With `replaceStored`, a bridge session in the Keychain is signed in over through the browser, registering anew.
  */
 export async function startSession(options: SignInOptions): Promise<StoredOAuthTokens> {
-  const stored = await loadCredential(options.keychain, options.replaceUnreadable);
+  const stored = await loadCredential(options.keychain, options.replaceStored);
+  // Not a restart: the item is read first, so a locked keychain still fails the start, but the session is the one a
+  // sign-in the bridge ended left behind. The new registration's save overwrites it before the sign-in page opens.
+  if (options.replaceStored && hasSession(stored)) return signIn(options, {});
   if (!hasSession(stored)) {
     if (options.restartOnly) throw new NoStoredSessionError();
     return signIn(options, stored);

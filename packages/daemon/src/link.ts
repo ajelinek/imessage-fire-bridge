@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
-import { connectAuthEmulator, getAuth, signInWithCustomToken, type Auth } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, signInWithCustomToken, signOut, type Auth } from 'firebase/auth';
 import {
   collection,
   connectFirestoreEmulator,
@@ -26,6 +26,7 @@ export type Link = {
   auth: Auth;
   /** Open outbox items by id, kept current by the listener. */
   outbox: Map<string, DocumentData>;
+  /** Ends the outbox listener, then the Firebase sign-in, and deletes the link's Firebase app. */
   close(): Promise<void>;
 };
 /** One change to the open outbox items, in snapshot order: no `to` or `text`, so listeners can log it as is. */
@@ -60,6 +61,7 @@ export async function openLink({ bridge, accessToken, logger, onChange, fetch: b
       outbox,
       close: async () => {
         unsubscribe();
+        await signOut(auth);
         await deleteApp(app);
       },
     };
