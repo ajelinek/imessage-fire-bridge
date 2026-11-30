@@ -5,6 +5,10 @@
 # "The Keychain" is a dedicated test keychain reached through the same macOS `security` tool the app
 # uses in production, never the owner's login keychain. "Restarting the app" means stopping and
 # starting the app's main process in the test; launchd itself is not involved.
+# "The build install step plan" (TSM005) is the list of `launchctl` commands the build's install step
+# would run, recorded by a fake launchctl runner and inspected without touching the real launchd.
+# "The deploy command plan" (TSM005) is the list of commands the one-command deploy would run,
+# inspected without running them and without calling gcloud.
 #
 # Manual verification on production (not scenarios, never automated against production):
 #   - A real Google sign-in from the app.
@@ -148,12 +152,18 @@ Feature: Mac App Sign-In and Live Link
     And the app is marked to show no Dock icon
     And the app's bridge address is the emulator's Hosting address, with no address for the owner to type
     And a per-user LaunchAgent definition for the app is written that starts it at login and restarts it only when it did not exit successfully
+    And the build install step plan loads the LaunchAgent for the owner's session
+    When the owner runs the app's build command again
+    Then the build install step plan unloads the previous job before it loads the new one
 
   @TS010 @happyPath @status_pending
   Scenario: The deploy configuration carries the app's link, and the emulator suite serves it from that same configuration
     Given the shared workspace is built
+    And the owner's account exists and is enabled
+    And the owner holds an access token issued by the bridge
     When the emulator suite is started from the deploy configuration
-    Then the bridge's public address serves the Firebase token exchange
+    Then a request at the bridge's public address carrying the owner's access token and the matching API version gets back a sign-in token for the owner's account carrying the owner claim
     And the security rules let a session with the owner claim read open send requests in the bridge's outbox
-    And the deploy's setup grants the bridge's runtime account the role it needs to sign Firebase sign-ins, alongside the F002 policies
-    And running that setup a second time leaves the grant unchanged
+    When the deploy command plan is inspected
+    Then the plan grants the bridge function's runtime service account the Service Account Token Creator role it needs to sign Firebase sign-ins, alongside the F002 policies
+    And the grant is an add-binding command that a second run leaves unchanged
