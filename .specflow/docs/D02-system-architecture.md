@@ -1,6 +1,6 @@
 # D02 — System Architecture
 
-**Last updated**: 2026-11-29
+**Last updated**: 2026-11-30
 **Inputs**: [D01 Project Overview](D01-project-overview.md), [Domain Knowledge](../context/domain-knowledge.md)
 **Scope**: System shape, the three moving parts, and auth boundaries only. All TypeScript (owner decision, 2026-11-28; replaces the earlier Python decision). Each component gets its own detailed design later. Everything here is *proposed* unless marked **Confirmed**.
 
@@ -120,12 +120,12 @@
     - `firebase-functions` Node `onRequest` is Express-based, which the MCP TypeScript SDK supports directly, so no ASGI/WSGI adapter is needed.
     - The MCP TypeScript SDK is the reference implementation.
     - Trade-off: the Python `iphone` plugin is no longer reused directly. Its decoding logic and `references/attributed-body.md` become the porting spec.
-- **Monorepo and tooling**: `pnpm` workspaces with `packages/daemon`, `packages/function` and `packages/shared` (types, Firestore schemas, validation, `apiVersion`). ESLint plus Prettier (or Biome), and `tsc --noEmit` in CI.
+- **Monorepo and tooling**: A root `pnpm` workspace (`packages/*`). Only `packages/function` exists so far; `packages/shared` (types, Firestore schemas, validation, `apiVersion`) and `packages/daemon` arrive with the features that need them. There is no ESLint or Prettier yet: `pnpm typecheck` (`tsc --noEmit`) stands in for lint, and Biome is the follow-up if linting is needed.
   - **Rationale / source**: Shared types between the daemon and the function prevent schema drift.
 - **API: tRPC** — **Confirmed** (owner, 2026-11-29)
   - **Rationale / source**: One typed router serves both MCP tools and the menu-bar app, so each operation is written once. The daemon sends the shared `apiVersion` on every call.
-- **MCP server: `@modelcontextprotocol/sdk`**, using `StreamableHTTPServerTransport` in stateless mode with JSON responses.
-  - **Rationale / source**: The reference SDK. Stateless mode suits scale-to-zero. The SDK ships server-side auth building blocks: an auth router with metadata, DCR and token endpoints, plus bearer-token middleware ([MCP TS SDK](https://github.com/modelcontextprotocol/typescript-sdk)). CIMD support in the pinned version still needs checking.
+- **MCP server: `@modelcontextprotocol/server` (SDK v2)**, stateless, answering both the 2026-07-28 `server/discover` and the 2025-11-25 `initialize` (built in F002).
+  - **Rationale / source**: The reference SDK. Stateless mode suits scale-to-zero. v2 has no authorization-server helpers, so the OAuth server (auth router with metadata, DCR and token endpoints) stays on the deprecated `@modelcontextprotocol/server-legacy/auth` and must move off it before SDK v3; bearer-token middleware comes from `@modelcontextprotocol/express` ([MCP TS SDK](https://github.com/modelcontextprotocol/typescript-sdk), D04 §6). The SDK has no server-side CIMD support, so the function fetches CIMD documents itself.
 - **Function hosting: Cloud Functions for Firebase (2nd gen, Node 22)**, a single `onRequest` HTTPS function — **Confirmed** (single function, D01).
   - **Rationale / source**: An Express-compatible request and response, the Admin SDK through Application Default Credentials, and scale-to-zero.
 - **Database: Firestore Enterprise edition, Native mode** — **Confirmed**
