@@ -1,9 +1,11 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
-// disabled detail line, the state's action item if it has one, then a separator and Quit. Pure, so each state
-// is tested without Electron.
+// disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
+// Connected Apps section (F004 overview "Menu structure") sits before that separator. Also the confirmation alert a
+// revoke shows. Pure, so each state is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
+import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 
 /**
  * The template icon variant: hollow envelope while signed out or signing in, solid once linked, and solid with a
@@ -12,7 +14,21 @@ import type { AppStatus } from './app.js';
 export type MenuIcon = 'outline' | 'solid' | 'attention';
 export type MenuView = { items: MenuItemConstructorOptions[]; tooltip: string; icon: MenuIcon };
 /** What the menu's actions do; main.ts wires them to Electron. */
-export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void; unlockKeychain(): void };
+export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void; unlockKeychain(): void; revoke(app: ConnectedApp): void };
+/**
+ * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the ids of
+ * the apps being revoked, the time now, and the locale and time zone its dates are written in (the system's when
+ * omitted; tests pin them).
+ */
+export type ConnectedAppsSection = {
+  view: ConnectedAppsView | undefined;
+  revoking?: ReadonlySet<string>;
+  nowMs: number;
+  locale?: string;
+  timeZone?: string;
+};
+/** A confirmation alert, as Electron's dialog.showMessageBox takes it; it answers with the index of the button chosen. */
+export type ConfirmAlert = { type: 'none'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
 
 /**
  * Each icon's @1x file in the package's assets folder; Electron loads the @2x file beside it, and the
@@ -25,11 +41,19 @@ export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
 };
 
 type FixedCopyState = Exclude<AppStatus['state'], 'linked' | 'apiMismatch'>;
-type ActionIntent = Exclude<keyof MenuIntents, 'quit'>;
+type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke'>;
 /** A state's menu copy and icon; a state without an action offers only Quit. */
 type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
 const APP_TITLE = 'iMessage Fire Bridge';
+// The Connected Apps section's copy (F004 overview "New strings").
+const SECTION_LABEL = 'Connected Apps';
+const VIEW_LINES = { loading: 'Loading…', empty: 'No connected apps', failed: 'Couldn’t load connected apps', refreshFailed: 'Couldn’t refresh connected apps' };
+const UNNAMED_APP = 'Unnamed app';
+// A longer display name keeps its first MAX_NAME_LENGTH - 1 characters and an ellipsis.
+const MAX_NAME_LENGTH = 40;
+const HOUR_MS = 60 * 60 * 1_000;
+const DAY_MS = 24 * HOUR_MS;
 // The fixed copy for each state other than Linked, whose detail names the host, and an API mismatch, whose lines
 // name the side to update and both API versions (F003 overview's menu copy table): Signed out and Signing in show
 // the outline icon, and every Needs-attention state the attention icon.
@@ -63,16 +87,21 @@ const FIXED_COPY_MENUS: Readonly<Record<FixedCopyState, MenuCopy>> = {
     action: { label: 'Unlock Keychain…', intent: 'unlockKeychain' },
   },
 };
+// The revoke alert's buttons: Revoke is the default (Return), Cancel the cancel button (Escape).
+const REVOKE_BUTTONS = ['Revoke', 'Cancel'];
+// The failed-revoke alert's only button, both its default (Return) and its cancel button (Escape).
+const OK_BUTTONS = ['OK'];
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
-export function menuFor(status: AppStatus, intents: MenuIntents): MenuView {
+export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection): MenuView {
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
   return {
     items: [
-      { label: statusLine, enabled: false },
-      { label: detailLine, enabled: false },
+      disabledLine(statusLine),
+      disabledLine(detailLine),
       ...actions,
+      ...(status.state === 'linked' ? sectionItems(connectedApps, intents) : []),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },
@@ -80,6 +109,36 @@ export function menuFor(status: AppStatus, intents: MenuIntents): MenuView {
     tooltip: `${APP_TITLE}: ${statusLine}`,
     icon,
   };
+}
+
+/** The alert that confirms revoking this app (F004 overview "Revoke alert"); Revoke is its default button. */
+export function revokeAlert(app: ConnectedApp): ConfirmAlert {
+  const name = displayName(app.name);
+  const { message, detail } = app.isThisCaller
+    ? {
+        message: 'Revoke this Mac?',
+        detail: 'This Mac signs out of the bridge right away and stops receiving send requests. To link it again, choose Sign In… from this menu.',
+      }
+    : {
+        message: `Revoke “${name}”?`,
+        detail: `${name} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
+      };
+  return { type: 'none', message, detail, buttons: REVOKE_BUTTONS, defaultId: 0, cancelId: 1 };
+}
+
+/**
+ * The alert after this app's revoke failed (F004 overview "After a revoke"): it says the app is still connected (this
+ * Mac: still linked) and why, offline or the bridge didn't answer; OK is its only button.
+ */
+export function revokeFailedAlert(app: ConnectedApp, offline: boolean): ConfirmAlert {
+  const name = displayName(app.name);
+  const { message, stillThere } = app.isThisCaller
+    ? { message: 'Couldn’t revoke this Mac', stillThere: 'this Mac is still linked' }
+    : { message: `Couldn’t revoke “${name}”`, stillThere: `${name} is still connected` };
+  const detail = offline
+    ? `This Mac is offline, so ${stillThere}. Try again when the network is back.`
+    : `The bridge didn’t answer, so ${stillThere}. Try again in a moment.`;
+  return { type: 'none', message, detail, buttons: OK_BUTTONS, defaultId: 0, cancelId: 0 };
 }
 
 function describe(
@@ -109,4 +168,91 @@ function menuCopy(status: AppStatus): MenuCopy {
 function apiMismatchCopy({ appVersion, bridgeVersion }: Extract<AppStatus, { state: 'apiMismatch' }>): MenuCopy {
   const fix = compareApiVersions(appVersion, bridgeVersion) === 'update-app' ? 'update the app' : 'redeploy the bridge';
   return { statusLine: `Needs attention: ${fix}`, detailLine: `App API v${appVersion}, bridge API v${bridgeVersion}.`, icon: 'attention' };
+}
+
+/** The Connected Apps section: a separator, the disabled label, then the app rows or the view's line. */
+function sectionItems(section: ConnectedAppsSection | undefined, intents: MenuIntents): MenuItemConstructorOptions[] {
+  if (section?.view === undefined) return [];
+  return [{ type: 'separator' }, disabledLine(SECTION_LABEL), ...viewItems(section.view, section, intents)];
+}
+
+function viewItems(view: ConnectedAppsView, section: ConnectedAppsSection, intents: MenuIntents): MenuItemConstructorOptions[] {
+  if (view.kind !== 'loaded') return [disabledLine(VIEW_LINES[view.kind])];
+  const rows = view.apps.length === 0 ? [disabledLine(VIEW_LINES.empty)] : appRows(view.apps, section, intents);
+  return view.refreshFailed ? [...rows, disabledLine(VIEW_LINES.refreshFailed)] : rows;
+}
+
+function disabledLine(label: string): MenuItemConstructorOptions {
+  return { label, enabled: false };
+}
+
+/**
+ * Other apps by last use (newest first; ties by name A–Z, then newest connection), this Mac last. Each row opens a
+ * submenu: its disabled connected date, a separator and "Revoke…"; a row being revoked reads "revoking…", disabled,
+ * with no submenu.
+ */
+function appRows(apps: ConnectedApp[], section: ConnectedAppsSection, intents: MenuIntents): MenuItemConstructorOptions[] {
+  const dates = menuDates(section);
+  const named = apps.map((app) => ({ app, name: displayName(app.name) }));
+  const others = named.filter(({ app }) => !app.isThisCaller).sort((a, b) => b.app.lastUsedAt - a.app.lastUsedAt || a.name.localeCompare(b.name) || b.app.connectedAt - a.app.connectedAt);
+  const thisMac = named.filter(({ app }) => app.isThisCaller);
+  const tags = duplicateTags(named, dates);
+  return [...others, ...thisMac].map(({ app, name }): MenuItemConstructorOptions => {
+    const label = `${name}${tags.get(app) ?? ''}`;
+    if (section.revoking?.has(app.id)) return disabledLine(`${label} — revoking…`);
+    return {
+      label: `${label} — ${app.isThisCaller ? 'this Mac' : lastUsedText(section.nowMs - app.lastUsedAt)}`,
+      submenu: [disabledLine(`Connected ${dates.date(app.connectedAt)}`), { type: 'separator' }, { label: 'Revoke…', click: () => intents.revoke(app) }],
+    };
+  });
+}
+
+/** The name as rows and alerts show it: no control characters, at most MAX_NAME_LENGTH characters, never empty. */
+function displayName(name: string | null): string {
+  const characters = [...(name ?? '').replace(/\p{Cc}/gu, '').trim()];
+  if (characters.length === 0) return UNNAMED_APP;
+  return characters.length > MAX_NAME_LENGTH ? `${characters.slice(0, MAX_NAME_LENGTH - 1).join('')}…` : characters.join('');
+}
+
+/**
+ * Rows sharing a display name tell apart by their connected date: every one but this Mac's adds " (connected <date>)",
+ * or " (connected <date>, <time>)" when another tagged row of the name was connected the same day.
+ */
+function duplicateTags(named: { app: ConnectedApp; name: string }[], dates: MenuDates): Map<ConnectedApp, string> {
+  const tags = new Map<ConnectedApp, string>();
+  for (const { name } of named) {
+    const group = named.filter((row) => row.name === name);
+    const tagged = group.length > 1 ? group.filter(({ app }) => !app.isThisCaller).map(({ app }) => app) : [];
+    for (const app of tagged) {
+      const day = dates.date(app.connectedAt);
+      const sameDay = tagged.some((other) => other !== app && dates.date(other.connectedAt) === day);
+      tags.set(app, ` (connected ${sameDay ? `${day}, ${dates.time(app.connectedAt)}` : day})`);
+    }
+  }
+  return tags;
+}
+
+/** How long ago the app was last used, rounded down (F004 overview "Row text"); a time ahead counts as the last hour. */
+function lastUsedText(elapsedMs: number): string {
+  if (elapsedMs < HOUR_MS) return 'used in the last hour';
+  if (elapsedMs < 2 * HOUR_MS) return 'used 1 hour ago';
+  if (elapsedMs < DAY_MS) return `used ${Math.floor(elapsedMs / HOUR_MS)} hours ago`;
+  if (elapsedMs < 2 * DAY_MS) return 'used yesterday';
+  return `used ${Math.floor(elapsedMs / DAY_MS)} days ago`;
+}
+
+type MenuDates = { date(epochMs: number): string; time(epochMs: number): string };
+
+/** Short month and day (with the year when it isn't this year), and the short time, in the section's locale and time zone. */
+function menuDates({ nowMs, locale, timeZone }: ConnectedAppsSection): MenuDates {
+  const format = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { timeZone, ...options });
+  const year = format({ year: 'numeric' });
+  const thisYear = year.format(nowMs);
+  const dayInYear = format({ month: 'short', day: 'numeric' });
+  const dayWithYear = format({ month: 'short', day: 'numeric', year: 'numeric' });
+  const time = format({ timeStyle: 'short' });
+  return {
+    date: (epochMs) => (year.format(epochMs) === thisYear ? dayInYear : dayWithYear).format(epochMs),
+    time: (epochMs) => time.format(epochMs),
+  };
 }

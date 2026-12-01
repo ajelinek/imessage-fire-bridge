@@ -5,6 +5,9 @@
 // Any Firebase user who signs in gets a code. The lock is the Auth project: client sign-up is disabled,
 // so the only user is the owner, created in the console. Refresh re-checks that the user still exists
 // and isn't disabled, so deleting or disabling the user cuts every client off within one access-token TTL.
+// Revoking a connected app (F004) bumps its record's tokenVersion: every code, access and refresh token carries the
+// version it was issued under, and each use reads the record, so a revoked app is cut off at once. Only a fresh
+// consent-page sign-in, whose code carries the current version, brings it back.
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { errors as joseErrors, jwtVerify, SignJWT, type JWTPayload } from 'jose';
@@ -16,7 +19,7 @@ import {
   type OAuthServerProvider,
 } from '@modelcontextprotocol/server-legacy/auth';
 import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
-import { FieldValue, type Firestore } from 'firebase-admin/firestore';
+import { FieldValue, GrpcStatus, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import type { App } from 'firebase-admin/app';
 import { clientRef, expiresAt, FirestoreClientsStore } from './oauth/clients.js';
 import { CONSENT_PAGE_HEADERS, consentPage } from './oauth/consent-page.js';
@@ -28,17 +31,28 @@ export type OAuthConfig = {
 };
 
 type TokenType = 'req' | 'code' | 'at' | 'rt';
-type Claims = JWTPayload & { typ: TokenType; cid: string };
+// `ver`: the client record's tokenVersion a code, access or refresh token was issued under; one from before F004 has none.
+type Claims = JWTPayload & { typ: TokenType; cid: string; ver?: number };
 type PendingRequest = Claims & { ru: string; cc: string; st?: string; res: string };
 type CodeClaims = PendingRequest & { sub: string; jti: string; exp: number };
 
 const CODE_TTL_SECONDS = 5 * 60;
 const PENDING_TTL_SECONDS = 10 * 60;
-const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
+/** A refresh token's lifetime: an app unused for this long is signed out, and leaves the connected-apps list. */
+export const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
 // A used code's marker outlives the code by this long under the `expireAt` TTL policy
 // (scripts/deploy-policies.mjs) that also deletes unused self-registrations (oauth/clients.ts).
 const MARKER_GRACE_SECONDS = 60;
 const ALG = 'HS256';
+// The version of a record that has no tokenVersion (never revoked), and of a token issued before versioning.
+const FIRST_TOKEN_VERSION = 1;
+const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
+
+/** The tokenVersion a client's record is at: a token issued under any other is refused. */
+export function tokenVersionOf(record: DocumentSnapshot): number {
+  const version = record.get('tokenVersion') as unknown;
+  return typeof version === 'number' ? version : FIRST_TOKEN_VERSION;
+}
 
 export class BridgeOAuthProvider implements OAuthServerProvider {
   readonly clientsStore: FirestoreClientsStore;
@@ -95,7 +109,9 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       return;
     }
     const { typ: _typ, iat: _iat, exp: _exp, iss: _iss, jti: _jti, ...request } = pending;
-    const code = await this.sign({ ...request, typ: 'code', sub: uid, jti: randomUUID() }, CODE_TTL_SECONDS);
+    // The code carries the client's current version (a first CIMD sign-in has no record yet), so a revoke before its exchange refuses it.
+    const ver = tokenVersionOf(await clientRef(this.db, pending.cid).get());
+    const code = await this.sign({ ...request, typ: 'code', sub: uid, jti: randomUUID(), ver }, CODE_TTL_SECONDS);
     console.log(`oauth code issued: client=${pending.cid}`);
     // The SDK's metadata claims authorization_response_iss_parameter_supported, and it only appends `iss` to
     // redirects it sends itself; this one comes from the consent step, so `iss` is added here (RFC 9207).
@@ -114,19 +130,28 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     if (resource !== undefined && this.checkResource(resource.href) !== code.res) throw new InvalidGrantError('resource does not match');
     // Single use: the code's jti is claimed once. D02 says codes are not stored; this one write per
     // sign-in is the cheapest way to meet OAuth 2.1's single-use rule on a stateless function.
-    // The same commit keeps the now-approved client (approvedClientRecord): a used registration no longer
-    // expires, and a CIMD client is first recorded. A merge, so it is idempotent. A client past expireAt
-    // that TTL hasn't deleted yet still works.
-    const batch = this.db.batch();
-    batch.create(this.db.collection('oauthCodes').doc(code.jti), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp + MARKER_GRACE_SECONDS) });
-    batch.set(clientRef(this.db, client.client_id), this.clientsStore.approvedClientRecord(client), { merge: true });
+    // The same transaction keeps the now-approved client (approvedClientRecord): a used registration no longer
+    // expires, a CIMD client is first recorded, and a revoked one is signed in again. A merge, so it is idempotent.
+    // A client past expireAt that TTL hasn't deleted yet still works.
+    // A code issued before a revoke is refused; a missing record (a first CIMD sign-in) is at the first version.
+    const version = versionOf(code);
     try {
-      await batch.commit();
-    } catch {
-      throw new InvalidGrantError('Authorization code already used');
+      await this.db.runTransaction(async (transaction) => {
+        const record = await transaction.get(clientRef(this.db, client.client_id));
+        if (record.exists && tokenVersionOf(record) > version) throw new InvalidGrantError(SIGNED_OUT_DESCRIPTION);
+        transaction.create(this.db.collection('oauthCodes').doc(code.jti), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp + MARKER_GRACE_SECONDS) });
+        transaction.set(record.ref, this.clientsStore.approvedClientRecord(client, version), { merge: true });
+      });
+    } catch (error) {
+      // Only the marker's create conflict means a replay; a stale code's refusal and any backend failure pass through
+      // (the SDK answers server_error for the latter, which is logged here).
+      const errorCode = codeOf(error);
+      if (errorCode === GrpcStatus.ALREADY_EXISTS) throw new InvalidGrantError('Authorization code already used');
+      if (!(error instanceof InvalidGrantError)) console.warn(`oauth code exchange failed: client=${client.client_id} (${errorCode ?? 'error'})`);
+      throw error;
     }
     console.log(`oauth token issued (code): client=${client.client_id}`);
-    return this.issueTokens(code.sub, client.client_id, code.res);
+    return this.issueTokens(code.sub, client.client_id, code.res, version);
   }
 
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, _scopes?: string[], resource?: URL): Promise<OAuthTokens> {
@@ -137,12 +162,14 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError('Invalid refresh token');
     }
     if (claims.cid !== client.client_id) throw new InvalidGrantError('Refresh token was issued to another client');
+    if (!(await this.isCurrent(claims))) throw new InvalidGrantError(SIGNED_OUT_DESCRIPTION);
     if (!(await this.userIsActive(claims.sub))) throw new InvalidGrantError('User no longer exists or is disabled');
     // A refresh keeps the audience the sign-in was for, like the code exchange: a connector (/mcp) token
     // must never become a base-URL token, the one /firebase-token accepts.
     if (resource !== undefined && this.checkResource(resource.href) !== claims.aud) throw new InvalidGrantError('resource does not match');
+    await this.recordLastUse(client.client_id);
     console.log(`oauth token issued (refresh): client=${client.client_id}`);
-    return this.issueTokens(claims.sub, client.client_id, claims.aud);
+    return this.issueTokens(claims.sub, client.client_id, claims.aud, versionOf(claims));
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
@@ -153,7 +180,24 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       // v2 requireBearerAuth answers OAuthError(InvalidToken) with 401 + WWW-Authenticate (anything else is a 500).
       throw new OAuthError(OAuthErrorCode.InvalidToken, error instanceof joseErrors.JWTExpired ? 'Token expired' : 'Invalid token');
     }
+    // One record read per call: a revoked app's unexpired token stops working at once.
+    if (!(await this.isCurrent(claims))) throw new OAuthError(OAuthErrorCode.InvalidToken, SIGNED_OUT_DESCRIPTION);
     return { token, clientId: claims.cid, scopes: [], expiresAt: claims.exp, resource: new URL(claims.aud), extra: { uid: claims.sub } };
+  }
+
+  // Whether the client's record still exists and is at the version these claims were issued under.
+  private async isCurrent(claims: Claims): Promise<boolean> {
+    const record = await clientRef(this.db, claims.cid).get();
+    return record.exists && tokenVersionOf(record) === versionOf(claims);
+  }
+
+  // An update, so a client with no record gets none (a refresh needs the record, so this only fails on a race).
+  private async recordLastUse(clientId: string): Promise<void> {
+    try {
+      await clientRef(this.db, clientId).update({ lastUsedAt: FieldValue.serverTimestamp() });
+    } catch (error) {
+      console.warn(`oauth last use not recorded: client=${clientId} (${codeOf(error) ?? 'error'})`);
+    }
   }
 
   private async userIsActive(uid: string): Promise<boolean> {
@@ -164,14 +208,14 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     }
   }
 
-  private async issueTokens(uid: string, clientId: string, audience: string): Promise<OAuthTokens> {
+  private async issueTokens(uid: string, clientId: string, audience: string, version: number): Promise<OAuthTokens> {
     const ttl = this.config.accessTokenTtlSeconds;
     return {
-      access_token: await this.sign({ typ: 'at', cid: clientId, sub: uid, aud: audience }, ttl),
+      access_token: await this.sign({ typ: 'at', cid: clientId, sub: uid, aud: audience, ver: version }, ttl),
       token_type: 'Bearer',
       expires_in: ttl,
-      // Rotated on every refresh. The old one stays valid until it expires (no store to revoke it).
-      refresh_token: await this.sign({ typ: 'rt', cid: clientId, sub: uid, aud: audience, jti: randomUUID() }, REFRESH_TTL_SECONDS),
+      // Rotated on every refresh. The old one stays valid until it expires or the app is revoked (no per-token store).
+      refresh_token: await this.sign({ typ: 'rt', cid: clientId, sub: uid, aud: audience, ver: version, jti: randomUUID() }, REFRESH_TTL_SECONDS),
     };
   }
 
@@ -210,6 +254,15 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     if (payload['typ'] !== typ) throw new Error(`expected ${typ} token`);
     return payload as T;
   }
+}
+
+// The gRPC or Node error code a failure carries, for the logs (never its message, which may quote data).
+function codeOf(error: unknown): unknown {
+  return (error as { code?: unknown }).code;
+}
+
+function versionOf(claims: Claims): number {
+  return claims.ver ?? FIRST_TOKEN_VERSION;
 }
 
 function redirectWith(redirectUri: string, params: Record<string, string | undefined>): string {

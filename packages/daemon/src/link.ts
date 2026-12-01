@@ -1,7 +1,8 @@
 // The live, read-only link (adapted from the spike's oauth-daemon, listen.ts and echo-app listen()): trade the
 // bridge access token at /firebase-token for a custom token carrying the owner claim, sign in to Firebase with
 // it, keep the open outbox items in memory as they change, and report each change in order. Outbox `to` and
-// `text` are never logged.
+// `text` are never logged. callBridge is also the app's bridge-call seam (GET with the apiVersion query, POST with
+// a JSON body); its refusals are ApiVersionMismatchError and BridgeRefusalError.
 import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
@@ -40,7 +41,7 @@ export type LinkOptions = {
   accessToken: string;
   logger: Logger;
   onChange: (change: OutboxChange) => void;
-  /** The fetch for the call to the bridge's /firebase-token (Firebase's own traffic does not use it); the global fetch when omitted. */
+  /** The fetch for the app's calls to the bridge (/firebase-token, the connected-apps list and revoke; Firebase's own traffic does not use it); the global fetch when omitted. */
   fetch?: FetchLike;
   /** The API version the app tells the bridge it speaks (D04); the shared API_VERSION when omitted, as production does. */
   apiVersion?: number;
@@ -49,14 +50,25 @@ type OutboxState = { outbox: Map<string, DocumentData>; onChange: LinkOptions['o
 /** The body of the bridge's INCOMPATIBLE_API_VERSION_STATUS answer; `apiVersion` is the bridge's. */
 type IncompatibleApiVersionBody = { error?: unknown; apiVersion?: unknown };
 
-/** The bridge refused the link because the app's API version is not the bridge's (D04); it names both. */
+/** The bridge refused a call because the app's API version is not the bridge's (D04); it names both. */
 export class ApiVersionMismatchError extends Error {
   constructor(
     readonly appVersion: number,
     readonly bridgeVersion: number,
   ) {
-    super(`the bridge refused the link: app API v${appVersion}, bridge API v${bridgeVersion}`);
+    super(`the bridge speaks another API version: app API v${appVersion}, bridge API v${bridgeVersion}`);
     this.name = 'ApiVersionMismatchError';
+  }
+}
+
+/** The bridge refused the app's call to this path with this HTTP status, for any reason but another API version. */
+export class BridgeRefusalError extends Error {
+  constructor(
+    readonly path: string,
+    readonly status: number,
+  ) {
+    super(`${path} refused: HTTP ${status}`);
+    this.name = 'BridgeRefusalError';
   }
 }
 
@@ -92,18 +104,37 @@ export async function openLink(options: LinkOptions): Promise<Link> {
   }
 }
 
-async function firebaseToken({ bridge, accessToken, apiVersion = API_VERSION, fetch: bridgeFetch = fetch }: LinkOptions): Promise<string> {
-  const response = await bridgeFetch(new URL('/firebase-token', bridge.baseUrl), {
-    method: 'POST',
-    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ apiVersion }),
-  });
-  if (!response.ok) throw await tokenRefusal(response, apiVersion);
+async function firebaseToken(options: LinkOptions): Promise<string> {
+  const response = await callBridge(options, '/firebase-token', {});
   return ((await response.json()) as { customToken: string }).customToken;
 }
 
-/** Why /firebase-token refused: an API-version mismatch names the bridge's version; any other refusal, only its HTTP status. */
-async function tokenRefusal(response: Response, appVersion: number): Promise<Error> {
+/** The LinkOptions a bridge call takes. */
+export type BridgeCallOptions = Pick<LinkOptions, 'bridge' | 'accessToken' | 'fetch' | 'apiVersion'>;
+
+/**
+ * Calls the bridge at this path with the app's access token and API version: a GET carries the version in its query,
+ * and a call with fields is a POST carrying them and the version as JSON. Rejects with the bridge's refusal.
+ */
+export async function callBridge(
+  { bridge, accessToken, fetch: bridgeFetch = fetch, apiVersion = API_VERSION }: BridgeCallOptions,
+  path: string,
+  fields?: Record<string, unknown>,
+): Promise<Response> {
+  const url = new URL(path, bridge.baseUrl);
+  const authorization = `Bearer ${accessToken}`;
+  if (fields === undefined) url.searchParams.set('apiVersion', String(apiVersion));
+  const init: RequestInit =
+    fields === undefined
+      ? { headers: { authorization } }
+      : { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify({ apiVersion, ...fields }) };
+  const response = await bridgeFetch(url, init);
+  if (!response.ok) throw await bridgeRefusal(response, apiVersion, path);
+  return response;
+}
+
+/** Why the bridge refused the app's call to this path: an API-version mismatch names the bridge's version; any other refusal, only its HTTP status. */
+async function bridgeRefusal(response: Response, appVersion: number, path: string): Promise<ApiVersionMismatchError | BridgeRefusalError> {
   if (response.status === INCOMPATIBLE_API_VERSION_STATUS) {
     // A body that is not JSON is no mismatch; its parse error is dropped, since it would quote the body.
     const body = (await response.json().catch(() => undefined)) as IncompatibleApiVersionBody | undefined;
@@ -111,7 +142,7 @@ async function tokenRefusal(response: Response, appVersion: number): Promise<Err
       return new ApiVersionMismatchError(appVersion, body.apiVersion);
     }
   }
-  return new Error(`/firebase-token refused: HTTP ${response.status}`);
+  return new BridgeRefusalError(path, response.status);
 }
 
 function connect(app: FirebaseApp, { emulators }: BridgeTarget): { auth: Auth; db: Firestore } {

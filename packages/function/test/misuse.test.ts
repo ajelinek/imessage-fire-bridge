@@ -1,31 +1,42 @@
 // F002 TSM005: a connected client that misuses a sign-in code or a token is refused, is issued nothing and
 // runs no tool, while its genuine access token keeps working, end to end through the Hosting emulator.
 // Intended: the genuine token survives a code replay, as stateless tokens cannot be revoked.
+// A base-URL token at /mcp is F004 TS017's (connected-apps.test.ts).
 // F003 TSM007: a caller that misuses the bridge's Firebase sign-in exchange (/firebase-token) gets no sign-in token and
 // creates no account, while the Mac app's own access token still gets the owner's sign-in.
+// F004 TS012: a sign-in code issued before the owner revoked its client is refused at the exchange, the app's list drops
+// the client, and only a fresh consent with its existing registration brings it back.
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { SignJWT } from 'jose';
 import {
   authorizeWith,
   callTool,
+  clientRecordId,
+  clientRecords,
   type Connection,
   connectWith,
   EMULATOR_OWNER_UID,
   emulatorAccountUids,
   exchangeCode,
+  exchangeForTokens,
   expectInvalidGrant,
   expectInvalidToken,
   expectNotSignedIn,
+  expectSignedOut,
   expiredAccessToken,
+  ISSUED_OR_RUN,
+  listedAppIds,
   MCP_URL,
   ownerClaimSession,
   ownerIdToken,
   postMcp,
   PUBLIC_BASE_URL,
   randomVerifier,
+  registerClient,
   requestFirebaseToken,
   restoreEmulatorOwner,
+  revokeListedApp,
 } from './support.js';
 
 type ConnectedClient = Connection & { idToken: string };
@@ -36,9 +47,6 @@ type Misuse = {
 };
 /** A misuse at /firebase-token: the access token the caller sends (none when undefined), given the app's own connection. */
 type LinkMisuse = { misuse: string; accessToken: (app: ConnectedClient) => Promise<string | undefined> };
-
-// What a refused reply must not carry: a token issued by /token or a tool result run by /mcp.
-const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
 
 const MISUSES: Misuse[] = [
   {
@@ -117,6 +125,43 @@ test.each(LINK_MISUSES)("a caller that $misuse at the bridge's Firebase sign-in 
 
   // And the app's own access token still gets a sign-in token for the owner's account carrying the owner claim.
   await (await ownerClaimSession(app.tokens.access_token)).close();
+});
+
+test('a sign-in code issued before the owner revoked Claude Code is refused at the exchange, and only a fresh consent brings it back @TS012 @errorPath', async () => {
+  // Given the owner's account exists and is enabled, and Claude Code is connected.
+  await restoreEmulatorOwner();
+  const idToken = await ownerIdToken();
+  const claudeCode = await registerClient('Claude Code');
+  await exchangeForTokens(claudeCode, await authorizeWith(claudeCode, idToken));
+  const claudeCodeId = clientRecordId(claudeCode);
+  // And the owner has approved a new sign-in for Claude Code, which holds its sign-in code without exchanging it.
+  const staleCode = await authorizeWith(claudeCode, idToken);
+  // And the app is linked as the owner, and its list names Claude Code.
+  const app = await connectWith(idToken, PUBLIC_BASE_URL);
+  expect(await listedAppIds(app)).toContain(claudeCodeId);
+  // And the owner has then revoked Claude Code, as the menu does.
+  await revokeListedApp(app, claudeCodeId);
+
+  // When Claude Code exchanges that sign-in code, with its PKCE verifier, for tokens.
+  const response = await exchangeCode(claudeCode, staleCode);
+
+  // Then it is refused with a sign-in failure saying the owner signed it out, and it is issued no tokens.
+  await expectSignedOut(response.clone());
+  const reply = (await response.json()) as Record<string, unknown>;
+  for (const key of ISSUED_OR_RUN) expect(reply).not.toHaveProperty(key);
+  // And the connected-apps list the bridge gives the app does not name Claude Code.
+  expect(await listedAppIds(app)).not.toContain(claudeCodeId);
+
+  // When Claude Code starts sign-in again using its existing registration (no new one is created), the owner approves
+  // it, and Claude Code exchanges the new sign-in code.
+  const registrations = (await clientRecords()).length;
+  const tokens = await exchangeForTokens(claudeCode, await authorizeWith(claudeCode, idToken));
+  expect(await clientRecords()).toHaveLength(registrations);
+
+  // Then Claude Code's tool call with its new access token confirms the caller is the owner.
+  expect(await callTool(tokens.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCode });
+  // And the connected-apps list the bridge gives the app names Claude Code again.
+  expect(await listedAppIds(app)).toContain(claudeCodeId);
 });
 
 /** The owner approves the client again, and the client exchanges that new code with a verifier it never sent. */

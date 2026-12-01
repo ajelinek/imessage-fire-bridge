@@ -8,7 +8,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { jwtVerify, SignJWT } from 'jose';
+import { jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import { expect } from 'vitest';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
@@ -62,8 +62,8 @@ type FirestoreFields = Record<string, unknown>;
 /** A Firestore REST document: its full resource name, field values and last update time. */
 export type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
 type RecordedMessage = { headers: Headers; body: unknown };
-/** One HTTP request an MCP client made, and the response once it arrived. */
-export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
+/** One HTTP request a client made, to this address, and the response once it arrived. */
+export type HttpExchange = RecordedMessage & { method: string; url: URL; response?: RecordedMessage & { status: number } };
 
 /** Fixed owner UID in the Auth emulator. */
 export const EMULATOR_OWNER_UID = 'emulator-owner';
@@ -71,8 +71,13 @@ export const PUBLIC_BASE_URL = new URL(process.env['PUBLIC_URL'] ?? 'http://127.
 export const MCP_URL = new URL('/mcp', PUBLIC_BASE_URL);
 /** Where an unauthenticated MCP call is pointed: the resource metadata, at the root of the public address. */
 export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oauth-protected-resource/mcp`;
-const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
+/** What a refused reply must not carry: a token issued by /token or a tool result run by /mcp. */
+export const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
+/** Where every test client asks to be sent back after sign-in: the address its DCR registration and the Claude fixture declare. */
+export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
+/** The bridge's invalid_grant description for a sign-in code or refresh token once the owner has signed its app out (F004). */
+const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 
 /** The URL of a fixture the Hosting emulator serves from hosting/emulator-test/. */
 export function emulatorFixture(name: string): string {
@@ -99,8 +104,8 @@ const SIGNING_KEY_PREFIX = 'OAUTH_SIGNING_KEY=';
 // The bridge signs its codes and tokens with HS256 (src/oauth.ts).
 const SIGNING_ALG = 'HS256';
 
-/** DCR: registers a public PKCE client and returns its client_id. */
-export async function registerClient(clientName = 'oauth test'): Promise<string> {
+/** DCR: registers a public PKCE client (under no name at all when `clientName` is null) and returns its client_id. */
+export async function registerClient(clientName: string | null = 'oauth test'): Promise<string> {
   const response = await requestRegistration(clientName);
   if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
   return ((await response.json()) as { client_id: string }).client_id;
@@ -114,12 +119,15 @@ export async function registerConfidentialClient(authMethod: ConfidentialAuthMet
   return { clientId: registration.client_id, clientSecret: registration.client_secret, registration };
 }
 
-/** DCR: POST /register for a PKCE client (public unless an auth method is given), returning the bridge's response as is. */
-export function requestRegistration(clientName: string, authMethod: TokenEndpointAuthMethod = 'none'): Promise<Response> {
+/**
+ * DCR: POST /register for a PKCE client (public unless an auth method is given; with no client_name when `clientName`
+ * is null), returning the bridge's response as is.
+ */
+export function requestRegistration(clientName: string | null, authMethod: TokenEndpointAuthMethod = 'none'): Promise<Response> {
   return post(
     '/register',
     {
-      client_name: clientName,
+      ...(clientName === null ? {} : { client_name: clientName }),
       redirect_uris: [REDIRECT_URI],
       token_endpoint_auth_method: authMethod,
       grant_types: ['authorization_code', 'refresh_token'],
@@ -230,14 +238,48 @@ export async function ownerClaimSession(accessToken: string): Promise<FirebaseSe
   }
 }
 
+/** GET /connected-apps as the Mac app does: this bearer token, at the app's API version unless another is given. */
+export function requestConnectedApps(accessToken: string, apiVersion = API_VERSION): Promise<Response> {
+  return fetch(new URL(`/connected-apps?apiVersion=${apiVersion}`, PUBLIC_BASE_URL), { headers: { authorization: `Bearer ${accessToken}` } });
+}
+
+/** POST /connected-apps/revoke as the Mac app's menu does: this bearer token, the record id, and the app's API version unless another is given. */
+export function requestRevoke(accessToken: string, id: string, apiVersion = API_VERSION): Promise<Response> {
+  return fetch(new URL('/connected-apps/revoke', PUBLIC_BASE_URL), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ apiVersion, id }),
+  });
+}
+
+/** The record ids in the connected-apps list the bridge gives the app, as the Mac app lists them. */
+export async function listedAppIds(app: Connection): Promise<string[]> {
+  const response = await requestConnectedApps(await freshAccessToken(app));
+  expect(response.status).toBe(200);
+  const { apps } = (await response.json()) as { apps: { id: string }[] };
+  return apps.map(({ id }) => id);
+}
+
+/** The app revokes the connected app with this record id, as the Mac app's menu does. */
+export async function revokeListedApp(app: Connection, id: string): Promise<void> {
+  const response = await requestRevoke(await freshAccessToken(app), id);
+  expect(response.status).toBe(200);
+}
+
+/** The connection's access token after it refreshes its tokens, as the emulator's access tokens outlive few steps (5 s). */
+export async function freshAccessToken(connection: Connection): Promise<string> {
+  connection.tokens = await refreshTokens(connection.clientId, connection.tokens.refresh_token);
+  return connection.tokens.access_token;
+}
+
 /** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */
 export async function connectAsOwner(): Promise<Connection> {
   return connectWith(await ownerIdToken());
 }
 
-/** Registers a client and signs in through it with this ID token's account, for this audience, up to tokens. */
-export async function connectWith(idToken: string, resource = MCP_URL): Promise<Connection> {
-  const clientId = await registerClient();
+/** Registers a client (under this name, if given) and signs in through it with this ID token's account, for this audience, up to tokens. */
+export async function connectWith(idToken: string, resource = MCP_URL, clientName?: string): Promise<Connection> {
+  const clientId = await registerClient(clientName);
   const approval = await authorizeWith(clientId, idToken, resource);
   return { clientId, tokens: await exchangeForTokens(clientId, approval), approval };
 }
@@ -260,6 +302,12 @@ export async function refreshTokens(clientId: string, refreshToken: string): Pro
 export async function expectInvalidGrant(response: Response): Promise<void> {
   expect(response.status).toBe(400);
   expect(((await response.json()) as { error: string }).error).toBe('invalid_grant');
+}
+
+/** Expects the token endpoint's sign-in failure for an app the owner signed out: invalid_grant saying it must sign in again. */
+export async function expectSignedOut(response: Response): Promise<void> {
+  await expectInvalidGrant(response.clone());
+  expect(((await response.json()) as { error_description?: string }).error_description).toBe(SIGNED_OUT_DESCRIPTION);
 }
 
 /** Expects a bearer-protected endpoint's not-signed-in refusal: status 401 advertising invalid_token. */
@@ -302,14 +350,15 @@ export async function connectMcp(accessToken: string, { era = 'legacy', fetch }:
   return client;
 }
 
-/** A fetch that records each HTTP exchange in the order it was sent, with JSON bodies parsed. */
+/** A fetch that records each HTTP exchange in the order it was sent, with JSON bodies parsed (a GET's reply only when it is JSON). */
 export function recordingFetch(): { fetch: FetchLike; exchanges: HttpExchange[] } {
   const exchanges: HttpExchange[] = [];
   async function recordedFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
-    const exchange: HttpExchange = { method: init.method ?? 'GET', headers: new Headers(init.headers), body: parseJson(init.body) };
+    const exchange: HttpExchange = { method: init.method ?? 'GET', url: new URL(url), headers: new Headers(init.headers), body: parseJson(init.body) };
     exchanges.push(exchange);
     const response = await fetch(url, init);
-    const body = exchange.method === 'POST' ? await rpcBody(response) : undefined;
+    const readsReply = exchange.method === 'POST' || response.headers.get('content-type')?.includes('application/json');
+    const body = readsReply ? await rpcBody(response) : undefined;
     exchange.response = { status: response.status, headers: response.headers, body };
     return response;
   }
@@ -430,6 +479,16 @@ export async function writeFirestoreDocument(path: string, fields: FirestoreFiel
   if (!response.ok) throw new Error(`firestore emulator write failed: ${response.status}`);
 }
 
+/** Writes these fields (Firestore REST field values) into a client's `oauthClients` record as the Admin SDK would; its other fields are kept. */
+export function writeClientRecord(clientId: string, fields: FirestoreFields): Promise<void> {
+  return writeFirestoreDocument(clientRecordPath(clientId), fields);
+}
+
+/** Deletes every `oauthClients` record, approved or waiting, so a test starts with no connected apps. */
+export async function clearClientRecords(): Promise<void> {
+  await deleteDocuments(await clientRecords());
+}
+
 /** Deletes every self-registration still waiting for its first sign-in (expireAt in the future). */
 export async function deletePendingRegistrations(): Promise<void> {
   const now = Date.now();
@@ -459,6 +518,16 @@ export function expiredAccessToken(accessToken: string): Promise<string> {
   return expiredCopy(accessToken, 'access token');
 }
 
+/**
+ * An access or refresh token with this live one's claims but no `ver`, as the bridge issued before revocation existed
+ * (F004), signed with the emulator bridge's own key and good for lifetimeS from now. Its errors quote no token or key.
+ */
+export async function versionlessCopy(liveToken: string, lifetimeS: number): Promise<string> {
+  const { key, claims } = await liveClaims(liveToken, 'token');
+  delete claims['ver'];
+  return signedCopy(key, claims, nowSeconds(), lifetimeS);
+}
+
 /** A Firestore REST timestamp field as epoch milliseconds, or undefined if the field is absent. */
 export function timestampMillis(fields: FirestoreFields | undefined, name: string): number | undefined {
   const value = (fields?.[name] as { timestampValue?: string } | undefined)?.timestampValue;
@@ -469,9 +538,13 @@ export function randomVerifier(): string {
   return randomBytes(32).toString('base64url');
 }
 
-// A client's record is keyed by its id's SHA-256, so CIMD URLs work as document ids.
+/** The id of a client's `oauthClients` record, as the connected-apps list names it: its client id's SHA-256, so CIMD URLs work as document ids. */
+export function clientRecordId(clientId: string): string {
+  return createHash('sha256').update(clientId).digest('hex');
+}
+
 function clientRecordPath(clientId: string): string {
-  return `oauthClients/${createHash('sha256').update(clientId).digest('hex')}`;
+  return `oauthClients/${clientRecordId(clientId)}`;
 }
 
 // The key the functions emulator signs the bridge's codes and tokens with, encoded as src/oauth.ts does (the string's bytes).
@@ -483,15 +556,29 @@ async function emulatorSigningKey(): Promise<Uint8Array> {
 
 // A live token the bridge issued, re-signed with the bridge's key as if issued long enough ago that its own lifetime has passed.
 async function expiredCopy(liveToken: string, kind: string): Promise<string> {
+  const { key, claims } = await liveClaims(liveToken, kind);
+  // Only the issue and expiry times are replaced; the lifetime stays the live token's own.
+  const lifetimeS = (claims.exp ?? 0) - (claims.iat ?? 0);
+  return signedCopy(key, claims, nowSeconds() - lifetimeS - EXPIRED_FOR_S, lifetimeS);
+}
+
+// A live token the bridge issued: its claims, verified under the emulator bridge's signing key, and that key.
+async function liveClaims(liveToken: string, kind: string): Promise<{ key: Uint8Array; claims: JWTPayload }> {
   const key = await emulatorSigningKey();
-  // The live token verifying under the key shows the key is the bridge's, so the expiry is all the bridge can refuse.
+  // The live token verifying under the key shows the key is the bridge's, so a copy is refused only for what it changes.
   const { payload } = await jwtVerify(liveToken, key, { algorithms: [SIGNING_ALG] }).catch(() => {
     throw new Error(`the app's ${kind} does not verify under the emulator bridge's signing key (wrong key, or already expired)`);
   });
-  // Only the issue and expiry times are replaced; the lifetime stays the live token's own.
-  const lifetimeS = (payload.exp ?? 0) - (payload.iat ?? 0);
-  const issuedAtS = Math.floor(Date.now() / 1_000) - lifetimeS - EXPIRED_FOR_S;
-  return new SignJWT(payload).setProtectedHeader({ alg: SIGNING_ALG }).setIssuedAt(issuedAtS).setExpirationTime(issuedAtS + lifetimeS).sign(key);
+  return { key, claims: payload };
+}
+
+// These claims signed with the bridge's key, issued at issuedAtS and expiring lifetimeS later.
+function signedCopy(key: Uint8Array, claims: JWTPayload, issuedAtS: number, lifetimeS: number): Promise<string> {
+  return new SignJWT(claims).setProtectedHeader({ alg: SIGNING_ALG }).setIssuedAt(issuedAtS).setExpirationTime(issuedAtS + lifetimeS).sign(key);
+}
+
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1_000);
 }
 
 async function collectionDocuments(collection: string): Promise<FirestoreDocument[]> {

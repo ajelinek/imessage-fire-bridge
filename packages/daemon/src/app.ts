@@ -2,16 +2,19 @@
 // browser only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link,
 // refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
 // the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
-// quit, and publish the status the menu shows.
-// The status is a latest-value snapshot with listeners (the spike echo app's updateStatus/send); the link's
-// open send requests and their changes are passed through as they arrive.
+// quit, and publish the status the menu shows, and while linked, the owner's connected apps (F004), revoking one
+// once the owner confirms it.
+// The status and the connected-apps view are latest-value snapshots with listeners (the spike echo app's
+// updateStatus/send); the link's open send requests and their changes are passed through as they arrive.
 import { OAuthError, OAuthErrorCode, type FetchLike, type StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { NoStoredSessionError, refreshStoredSession, startSession, UnreadableCredentialError, type SignInOptions } from './bridge-auth.js';
 import type { BridgeTarget } from './bridge.js';
+import { failedView, fetchConnectedApps, revokeConnectedApp, type ConnectedApp, type ConnectedAppsView } from './connected-apps.js';
 import { Keychain, KeychainLockedError, type KeychainOptions } from './keychain.js';
-import { ApiVersionMismatchError, openLink, type Link, type OutboxChange } from './link.js';
+import { ApiVersionMismatchError, BridgeRefusalError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
 import { failureLine, type Logger } from './logger.js';
+import { revokeAlert, revokeFailedAlert, type ConfirmAlert } from './menu.js';
 
 // 'signedOut' follows a browser sign-in that failed or timed out after opening the sign-in page, a start whose
 // Keychain item is not a readable bridge credential, or an "Unlock Keychain…" or a linked app's bridge-session refresh
@@ -53,6 +56,11 @@ export type AppOptions = {
   signInTimeoutMs?: number;
   /** How long after a restart or a refresh that could not reach the bridge the app tries again; tests shorten it. */
   retryDelayMs?: number;
+  /**
+   * The least time between the starts of a connected-apps fetch and one a bridge-session refresh or a menu open
+   * would start; tests shorten it.
+   */
+  connectedAppsGapMs?: number;
   /** The fetch for every call to the bridge's public address (not Firebase's traffic); the global fetch when omitted. */
   fetch?: FetchLike;
   /**
@@ -62,10 +70,13 @@ export type AppOptions = {
   isOnline?: () => boolean;
   /** The API version the app speaks to the bridge; the shared API_VERSION when omitted, as production does. Tests set another. */
   apiVersion?: number;
+  /** Shows a confirmation alert and resolves with the index of the button the owner chose; production shows the native one. */
+  confirm: (alert: ConfirmAlert) => Promise<number>;
 };
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;
 type StatusListener = (status: AppStatus) => void;
+type ConnectedAppsListener = (view: ConnectedAppsView) => void;
 type OutboxListener = (change: OutboxChange) => void;
 type StartOptions = Pick<SignInOptions, 'replaceStored' | 'restartOnly'>;
 /** The status a start or refresh publishes when the credential the Keychain holds cannot be used. */
@@ -73,6 +84,8 @@ type UnusableCredentialState = Extract<AppStatus['state'], 'keychainLocked' | 's
 /** The status a start that failed publishes and stays at, retrying nothing and keeping the Keychain item. */
 type HeldStartStatus = Extract<AppStatus, { state: UnusableCredentialState | 'apiMismatch' }>;
 type SignedOutStatus = Extract<AppStatus, { state: 'signedOut' }>;
+/** Why the bridge's revoke call failed (the error it threw). */
+type RevokeFailure = { error: unknown };
 
 const NO_SEND_REQUESTS: ReadonlyMap<string, SendRequestFields> = new Map();
 // Refresh halfway through each access token's lifetime, counted from when the session call returned them: well before expiry
@@ -84,10 +97,17 @@ const REFRESH_AT_LIFETIME_FRACTION = 1 / 2;
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1_000;
 // How long the app waits to try the bridge again after an outage (no design doc fixes a value).
 const OUTAGE_RETRY_DELAY_MS = 30 * 1_000;
+// A bridge-session refresh or a menu open refetches the connected apps only this long after the last fetch started
+// (F004): so the emulator's 5 s tokens do not fetch every 2.5 s.
+const CONNECTED_APPS_GAP_MS = 60 * 1_000;
 // The OAuth errors with which the bridge refuses a refresh for good: it no longer accepts the refresh token
-// (invalid_grant: the owner's account is disabled or deleted, or the token expired) or the registration
-// (invalid_client, unauthorized_client: it was revoked). The client has retried once by then.
+// (invalid_grant: the owner revoked the app, the owner's account is disabled or deleted, or the token expired) or the
+// registration (invalid_client, unauthorized_client: its record is gone). The client has retried once by then.
 const BRIDGE_REFUSALS: readonly string[] = [OAuthErrorCode.InvalidGrant, OAuthErrorCode.InvalidClient, OAuthErrorCode.UnauthorizedClient];
+// The HTTP status with which the bridge refuses an app call whose access token has expired (or was revoked).
+const UNAUTHORIZED_STATUS = 401;
+// The HTTP status with which the bridge answers a revoke of an id it holds no registration under.
+const NOT_FOUND_STATUS = 404;
 
 /** When the next refresh is due, in ms from now: partway through the lifetime of tokens received at `receivedAtMs`, never negative. */
 export function refreshDelayMs({ expiresInS, receivedAtMs, nowMs }: { expiresInS: number; receivedAtMs: number; nowMs: number }): number {
@@ -98,7 +118,20 @@ export class BridgeApp {
   private readonly keychain: Keychain;
   private readonly listeners = new Set<StatusListener>();
   private readonly outboxListeners = new Set<OutboxListener>();
+  private readonly connectedAppsListeners = new Set<ConnectedAppsListener>();
   private latest: AppStatus | undefined;
+  // While linked only: the latest bridge access token (memory only, never logged), the connected-apps view, and how
+  // many list fetches have started (only the newest one's result is shown), how many have not settled yet, and when
+  // the last one started.
+  private accessToken: string | undefined;
+  private connectedAppsView: ConnectedAppsView | undefined;
+  private connectedAppsFetches = 0;
+  private connectedAppsInFlight = 0;
+  private connectedAppsStartedAtMs = Number.NEGATIVE_INFINITY;
+  // The ids of the connected apps being revoked, kept apart from the fetched view so a fetch landing meanwhile keeps
+  // them, and the revoke's alert that is open, if any (only one at a time).
+  private readonly revokingIds = new Set<string>();
+  private openAlert: Promise<number> | undefined;
   private link: Link | undefined;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
@@ -126,6 +159,16 @@ export class BridgeApp {
     return this.link?.auth.currentUser ?? null;
   }
 
+  /** What the menu's Connected Apps section shows while linked; undefined while not linked. */
+  get connectedApps(): ConnectedAppsView | undefined {
+    return this.connectedAppsView;
+  }
+
+  /** The ids of the connected apps whose revoke is in flight; the menu shows their rows as revoking. */
+  get revoking(): ReadonlySet<string> {
+    return this.revokingIds;
+  }
+
   /** The open send requests the link holds, by requestId; empty while unlinked. */
   get openSendRequests(): ReadonlyMap<string, SendRequestFields> {
     return this.link?.outbox ?? NO_SEND_REQUESTS;
@@ -134,6 +177,15 @@ export class BridgeApp {
   onStatus(listener: StatusListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Each change to the connected-apps view while linked (a fetch's result, or a revoke starting or ending); a status
+   * change publishes the rest.
+   */
+  onConnectedApps(listener: ConnectedAppsListener): () => void {
+    this.connectedAppsListeners.add(listener);
+    return () => this.connectedAppsListeners.delete(listener);
   }
 
   /** Each change to the open send requests, in the order it happened, while linked. */
@@ -175,6 +227,7 @@ export class BridgeApp {
         return;
       }
       this.link = link;
+      this.accessToken = tokens.access_token;
       this.publishLinked();
       this.scheduleRefresh(tokens, receivedAtMs);
     } catch (error) {
@@ -207,6 +260,34 @@ export class BridgeApp {
     }
   }
 
+  /**
+   * The menu opened (and, from refreshSession, a bridge-session refresh succeeded): while linked, fetches the connected
+   * apps again, unless a fetch is in flight or the last one started less than the least gap ago.
+   */
+  refreshConnectedApps(): void {
+    const { connectedAppsGapMs = CONNECTED_APPS_GAP_MS } = this.options;
+    if (this.connectedAppsInFlight > 0 || Date.now() - this.connectedAppsStartedAtMs < connectedAppsGapMs) return;
+    this.loadConnectedApps();
+  }
+
+  /**
+   * The owner chose "Revoke…" on a connected app's row: asks to confirm (a click while an alert is open is ignored), and
+   * on Revoke revokes it on the bridge. A revoke that failed is not tried again: once the row is back and the list is
+   * being fetched again, an alert says the app is still connected and why (offline, or the bridge didn't answer), once
+   * any other open alert has closed.
+   */
+  async revoke(app: ConnectedApp): Promise<void> {
+    const alert = revokeAlert(app);
+    const chosen = await this.showAlert(alert);
+    const accessToken = this.accessToken;
+    if (chosen !== alert.defaultId || accessToken === undefined) return;
+    const failure = await this.revokeOnBridge(app, accessToken);
+    // A revoke refused for an expired session whose renewal then left Linked ends as that renewal did (F003): no alert.
+    if (failure === undefined || (isExpiredSession(failure.error) && this.accessToken === undefined)) return;
+    // Offline is read now, when the revoke has failed; a Mac with no isOnline counts as online.
+    await this.showAlertWhenClosed(revokeFailedAlert(app, this.options.isOnline?.() === false));
+  }
+
   /** While signing in, opens the same sign-in page once more; finishing on either page completes the sign-in. */
   async reopenSignIn(): Promise<void> {
     if (this.pendingSignInPage === undefined) return;
@@ -224,6 +305,8 @@ export class BridgeApp {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     await this.refreshing;
+    // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
+    this.accessToken = undefined;
     const link = this.link;
     this.link = undefined;
     await link?.close();
@@ -295,14 +378,17 @@ export class BridgeApp {
     }, delayMs);
   }
 
-  // Runs a bridge-session refresh (or outage retry) now, as the one in progress that stop() waits for.
+  // Runs a bridge-session refresh (or outage retry) now, as the one in progress that stop() waits for. Any refresh or
+  // retry still armed is dropped: this one arms the next as it ends.
   private refreshNow(): Promise<void> {
+    clearTimeout(this.refreshTimer);
     this.refreshing = this.refreshSession();
     return this.refreshing;
   }
 
   // The first refresh that succeeds makes the app Linked; a restart that got no answer has no link yet, so the retry
-  // that succeeds opens it. A failed refresh ends as afterFailedRefresh says.
+  // that succeeds opens it. Any other that succeeds refetches the connected apps, as refreshConnectedApps allows. A
+  // failed refresh ends as afterFailedRefresh says.
   private async refreshSession(): Promise<void> {
     const { bridge, logger, fetch } = this.options;
     try {
@@ -310,7 +396,9 @@ export class BridgeApp {
       const receivedAtMs = Date.now();
       if (this.running && !this.link) this.link = await this.openLiveLink(tokens);
       if (!this.running) return;
+      this.accessToken = tokens.access_token;
       if (this.latest?.state !== 'linked') this.publishLinked();
+      else this.refreshConnectedApps();
       this.scheduleRefresh(tokens, receivedAtMs);
     } catch (error) {
       logger.error(failureLine('refreshing the bridge session', error));
@@ -352,6 +440,13 @@ export class BridgeApp {
     if (this.running) this.updateStatus(status);
   }
 
+  // This Mac's own registration was revoked. A refresh in progress settles first: it either fails now, ending the sign-in
+  // itself, or got tokens the revoke already killed and must not open a link once the sign-in has ended.
+  private async endRevokedSignIn(): Promise<void> {
+    await this.refreshing;
+    await this.endSignIn({ state: 'signedOut', reason: 'bridgeEnded' });
+  }
+
   // A delete that fails is logged (its exit status only), and the sign-out goes on.
   private async forgetCredential(): Promise<void> {
     try {
@@ -386,9 +481,133 @@ export class BridgeApp {
     return openLink({ bridge, accessToken: access_token, logger, fetch, apiVersion, onChange: (change) => this.publishOutboxChange(change) });
   }
 
+  // Becoming Linked (the first link, or a relink) shows the list loading and fetches it.
   private publishLinked(): void {
+    this.connectedAppsView = { kind: 'loading' };
     this.updateStatus({ state: 'linked', host: this.options.bridge.baseUrl.host });
     this.options.logger.info('linked');
+    this.loadConnectedApps();
+  }
+
+  // Shows this alert and resolves with the index of the button the owner chose; while another alert is open, shows
+  // nothing and resolves undefined (one alert at a time).
+  private async showAlert(alert: ConfirmAlert): Promise<number | undefined> {
+    return this.openAlert === undefined ? this.showOpenAlert(alert) : undefined;
+  }
+
+  // Shows this alert once no other alert is open (one alert at a time), and resolves with the button the owner chose.
+  private async showAlertWhenClosed(alert: ConfirmAlert): Promise<number> {
+    while (this.openAlert !== undefined) await this.openAlert.catch(() => undefined);
+    return this.showOpenAlert(alert);
+  }
+
+  private async showOpenAlert(alert: ConfirmAlert): Promise<number> {
+    const shown = this.options.confirm(alert);
+    this.openAlert = shown;
+    try {
+      return await shown;
+    } finally {
+      this.openAlert = undefined;
+    }
+  }
+
+  // Revokes the app on the bridge while its row shows as revoking, and resolves to its failure, if any. Success
+  // drops the row, or for this Mac's own row signs the app out as when the bridge ends its sign-in; a failure is logged
+  // (never the token). Either way the row stops revoking and, while still linked, the list is fetched again.
+  private async revokeOnBridge(app: ConnectedApp, accessToken: string): Promise<RevokeFailure | undefined> {
+    this.revokingIds.add(app.id);
+    this.publishConnectedApps();
+    try {
+      const failure = await this.revokedOnBridge(app, accessToken);
+      if (failure === undefined && app.isThisCaller) await this.endRevokedSignIn();
+      else if (failure === undefined) this.dropConnectedApp(app.id);
+      return failure;
+    } finally {
+      this.revokingIds.delete(app.id);
+      this.publishConnectedApps();
+      this.loadConnectedApps();
+    }
+  }
+
+  // Only the bridge's revoke call (made again once if the session had expired) can fail the revoke; a failure is logged.
+  // A bridge that holds no registration under this id (404) has none to revoke: the app is gone either way.
+  private async revokedOnBridge(app: ConnectedApp, accessToken: string): Promise<RevokeFailure | undefined> {
+    try {
+      await this.withRenewedSession(accessToken, (token) => revokeConnectedApp(this.bridgeCall(token), app.id));
+      return undefined;
+    } catch (error) {
+      if (error instanceof BridgeRefusalError && error.status === NOT_FOUND_STATUS) return undefined;
+      this.options.logger.error(failureLine('revoking a connected app', error));
+      return { error };
+    }
+  }
+
+  // Makes a bridge call with this access token. When the bridge answers 401 because the session expired while the app
+  // runs and is linked, the bridge session is refreshed now (or the refresh in progress is awaited) and, while still
+  // running and linked, the call is made once more with the new token, silently. A refused refresh signs out as any
+  // refresh does, and the call's refusal stands.
+  private async withRenewedSession<T>(accessToken: string, call: (accessToken: string) => Promise<T>): Promise<T> {
+    try {
+      return await call(accessToken);
+    } catch (error) {
+      if (!isExpiredSession(error) || !this.isRunningLinked()) throw error;
+      await (this.refreshing ?? this.refreshNow());
+      // A refresh that did not succeed has left Linked, dropping the access token.
+      const renewed = this.accessToken;
+      if (renewed === undefined || !this.running) throw error;
+      return call(renewed);
+    }
+  }
+
+  // The options of a call to the bridge made with this access token.
+  private bridgeCall(accessToken: string): BridgeCallOptions {
+    const { bridge, fetch, apiVersion } = this.options;
+    return { bridge, accessToken, fetch, apiVersion };
+  }
+
+  // The access token is kept only while linked.
+  private isRunningLinked(): boolean {
+    return this.running && this.accessToken !== undefined;
+  }
+
+  // Fetches the list while linked (the access token is kept only then). A failure is logged (the refusal's HTTP status
+  // or both API versions, never the token) and shown in the menu.
+  private loadConnectedApps(): void {
+    const { logger } = this.options;
+    const accessToken = this.accessToken;
+    if (accessToken === undefined) return;
+    const fetchNumber = ++this.connectedAppsFetches;
+    this.connectedAppsInFlight++;
+    this.connectedAppsStartedAtMs = Date.now();
+    void this.withRenewedSession(accessToken, (token) => fetchConnectedApps(this.bridgeCall(token)))
+      .then(
+        (apps) => this.showConnectedApps(fetchNumber, { kind: 'loaded', apps }),
+        (error: unknown) => {
+          logger.error(failureLine('loading the connected apps', error));
+          this.showConnectedApps(fetchNumber, failedView(this.connectedAppsView));
+        },
+      )
+      .finally(() => this.connectedAppsInFlight--);
+  }
+
+  // Only the newest fetch's result is shown, and only while the app still runs and is linked.
+  private showConnectedApps(fetchNumber: number, view: ConnectedAppsView): void {
+    if (fetchNumber !== this.connectedAppsFetches || !this.running || this.latest?.state !== 'linked') return;
+    this.connectedAppsView = view;
+    this.publishConnectedApps();
+  }
+
+  // A revoked app leaves the list shown at once, before the list is fetched again.
+  private dropConnectedApp(id: string): void {
+    const view = this.connectedAppsView;
+    if (view?.kind === 'loaded') this.connectedAppsView = { ...view, apps: view.apps.filter((app) => app.id !== id) };
+  }
+
+  // While linked only: with no view, the status change that dropped it has published already.
+  private publishConnectedApps(): void {
+    const view = this.connectedAppsView;
+    if (view === undefined) return;
+    for (const listener of this.connectedAppsListeners) listener(view);
   }
 
   // Only a browser sign-in says "Signing in…": a restart from the Keychain publishes nothing until it links or fails.
@@ -398,7 +617,12 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
+  // Leaving Linked drops the connected-apps view and the access token kept for it.
   private updateStatus(status: AppStatus): void {
+    if (status.state !== 'linked') {
+      this.connectedAppsView = undefined;
+      this.accessToken = undefined;
+    }
     this.latest = status;
     for (const listener of this.listeners) listener(status);
   }
@@ -406,6 +630,11 @@ export class BridgeApp {
   private publishOutboxChange(change: OutboxChange): void {
     for (const listener of this.outboxListeners) listener(change);
   }
+}
+
+// The bridge refused a call because the access token is no longer valid (an expired session).
+function isExpiredSession(error: unknown): boolean {
+  return error instanceof BridgeRefusalError && error.status === UNAUTHORIZED_STATUS;
 }
 
 /** Whether the bridge refused a bridge-session refresh for good, ending the sign-in, rather than failing to answer it. */

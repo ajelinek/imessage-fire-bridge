@@ -66,24 +66,31 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
     private readonly baseUrl: URL,
   ) {}
 
+  // A revoked client is still found, so it can sign in again on the consent page (F004): its tokens are refused by version.
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
-    const ref = clientRef(this.db, clientId);
-    const snapshot = await ref.get();
-    if (snapshot.get('revoked') === true) return undefined;
     // A CIMD client is only read here, never recorded: /authorize is unauthenticated (see approvedClientRecord).
     if (isCimdClientId(clientId, this.baseUrl)) return fetchClientMetadataDocument(clientId, { trustedOrigin: emulatorOrigin(this.baseUrl) });
+    const snapshot = await clientRef(this.db, clientId).get();
     return snapshot.exists ? (snapshot.get('client') as OAuthClientInformationFull) : undefined;
   }
 
   /**
-   * What the first code exchange merges into a client's record, once the owner has approved it: a used
-   * self-registration no longer expires, and a CIMD client is recorded only now, so strangers cannot grow
-   * the collection by pointing /authorize at URLs of their own.
+   * What every code exchange merges into a client's record, once the owner has approved it: a used
+   * self-registration no longer expires, the sign-in is recorded as the client's last consent (lastSeenAt) and
+   * last use, a revoked client is signed in again at the token version its code was issued under (never a new
+   * one: only a revoke moves it), and a CIMD client is recorded only now, so strangers cannot grow the collection
+   * by pointing /authorize at URLs of their own.
    */
-  approvedClientRecord(client: OAuthClientInformationFull): Record<string, unknown> {
-    const kept = { expireAt: FieldValue.delete() };
-    if (!isCimdClientId(client.client_id, this.baseUrl)) return kept;
-    return { ...kept, clientId: client.client_id, via: 'cimd', clientName: client.client_name ?? null, lastSeenAt: FieldValue.serverTimestamp() };
+  approvedClientRecord(client: OAuthClientInformationFull, tokenVersion: number): Record<string, unknown> {
+    const signedIn = {
+      expireAt: FieldValue.delete(),
+      revokedAt: FieldValue.delete(),
+      tokenVersion,
+      lastSeenAt: FieldValue.serverTimestamp(),
+      lastUsedAt: FieldValue.serverTimestamp(),
+    };
+    if (!isCimdClientId(client.client_id, this.baseUrl)) return signedIn;
+    return { ...signedIn, clientId: client.client_id, via: 'cimd', clientName: client.client_name ?? null };
   }
 
   async registerClient(client: Omit<OAuthClientInformationFull, 'client_id' | 'client_id_issued_at'>): Promise<OAuthClientInformationFull> {
@@ -114,14 +121,24 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
   /** Self-registrations still waiting for their first sign-in. Only these carry an expireAt still ahead (a
    * sign-in clears it; CIMD records have none), so a single-field range needs no composite index. */
   private async pendingRegistrations(): Promise<number> {
-    const query = this.db.collection(CLIENTS_COLLECTION).where('expireAt', '>', Timestamp.now());
+    const query = clientsCollection(this.db).where('expireAt', '>', Timestamp.now());
     return (await query.count().get()).data().count;
   }
 }
 
+/** The `oauthClients` collection: one record per client the bridge knows. */
+export function clientsCollection(db: Firestore) {
+  return db.collection(CLIENTS_COLLECTION);
+}
+
 /** A client's `oauthClients` record, keyed by a hash of its client_id (CIMD ids are URLs). */
 export function clientRef(db: Firestore, clientId: string) {
-  return db.collection(CLIENTS_COLLECTION).doc(sha256Hex(clientId));
+  return clientsCollection(db).doc(sha256Hex(clientId));
+}
+
+/** Whether this is the form of a `clientRef` record id (a SHA-256 in hex). */
+export function isClientRecordId(id: string): boolean {
+  return /^[0-9a-f]{64}$/.test(id);
 }
 
 /** The form a self-registered client's secret is stored and compared in: its SHA-256, never the secret itself. */

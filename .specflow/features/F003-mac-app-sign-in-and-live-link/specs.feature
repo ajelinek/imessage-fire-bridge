@@ -296,7 +296,7 @@ Feature: Mac App Sign-In and Live Link
     When the owner opens the menu-bar menu
     Then the first line reads "Linked" and cannot be chosen
     And the second line reads "Bridge: <the emulator's Hosting host>" and cannot be chosen
-    And the menu offers no action other than "Quit iMessage Fire Bridge" with the shortcut ⌘Q, after a separator
+    And besides the Connected Apps section (F004) the menu offers no action other than "Quit iMessage Fire Bridge" with the shortcut ⌘Q, after a separator
     And the menu-bar tooltip reads "iMessage Fire Bridge: Linked"
     And the menu-bar icon is the solid envelope
 

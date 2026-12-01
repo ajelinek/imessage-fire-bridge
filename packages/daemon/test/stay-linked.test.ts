@@ -10,7 +10,7 @@
 // the owner choosing "Unlock Keychain…" asks the Keychain again, and when the item is gone by then it shows Signed
 // out without the browser.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 import { clientRecords, jwtPayload } from '../../function/test/support.js';
 import { refreshDelayMs, type AppStatus, type BridgeApp } from '../src/app.js';
 import type { RunProcess } from '../src/keychain.js';
@@ -32,7 +32,6 @@ import {
   readAppItem,
   OUTAGE_RETRY_MS,
   recordOutboxChanges,
-  REFRESH_WAIT_MS,
   SERVER_ERROR_STATUS,
   storedTokens,
   switchableBridge,
@@ -46,12 +45,11 @@ import {
   UNEXPECTED_SIGN_IN_TIMEOUT_MS,
   UNFINISHED_SIGN_IN_TIMEOUT_MS,
   waitForMenuLines,
+  waitForNewTokens,
   withLaunchedApp,
   withRestartedApp,
 } from './support.js';
 
-/** A token pair the Keychain item came to hold, and when the test saw it there. */
-type SeenPair = { tokens: TokenPair; at: number };
 /** One row of @TS013's examples: the outage a start meets, how it ends, and the menu lines shown meanwhile. */
 type StartOutage = {
   outage: string;
@@ -625,18 +623,6 @@ test('a production one-hour access token is refreshed half an hour after it arri
   // Given: production's 3600 s tokens that arrived just now; then the refresh is due 30 min before they expire.
   expect(refreshDelayMs({ expiresInS: 3_600, receivedAtMs: RECEIVED_AT_MS, nowMs: RECEIVED_AT_MS })).toBe(1_800_000);
 });
-
-/** The token pair the Keychain item holds once it no longer holds `previous`, and when that was seen. */
-function waitForNewTokens(keychain: TestKeychain, previous: TokenPair): Promise<SeenPair> {
-  return vi.waitFor(
-    async () => {
-      const tokens = await storedTokens(keychain);
-      if (tokens.access_token === previous.access_token) throw new Error(`the Keychain still holds the same access token after ${REFRESH_WAIT_MS} ms`);
-      return { tokens, at: Date.now() };
-    },
-    { timeout: REFRESH_WAIT_MS, interval: 100 },
-  );
-}
 
 /** What a test over an app started with its keychain locked sees: the app, the keychain it signed in on, the unlock replay, and how many registrations existed. */
 type LockedKeychainStart = {
