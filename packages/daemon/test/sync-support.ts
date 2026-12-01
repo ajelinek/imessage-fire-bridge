@@ -307,6 +307,30 @@ export function remainingBudgetMs(sinceMs: number, budgetMs: number): number {
   return Math.max(0, sinceMs + budgetMs - Date.now());
 }
 
+/**
+ * The cloud copy's messages once every one of these texts is there and the test reader has seen each of them, so its
+ * counts and snapshots are judged complete; fails if that is not within `budgetMs` of `sinceMs`.
+ */
+export function caughtUp(reader: CloudCopyReader, texts: WrittenMessage[], sinceMs: number, budgetMs: number): Promise<Map<string, SyncedDocument>> {
+  return vi.waitFor(
+    async () => {
+      const messages = await cloudCopy('messages');
+      expect(texts.filter(({ guid }) => !messages.has(guid) || !reader.added.has(guid)).length).toBe(0);
+      return messages;
+    },
+    { timeout: remainingBudgetMs(sinceMs, budgetMs), interval: CLOUD_COPY_POLL_MS },
+  );
+}
+
+/** The index of every snapshot the reader got in which some text was present while an earlier-written one was not. */
+export function snapshotsWithAGap(reader: CloudCopyReader, written: WrittenMessage[]): number[] {
+  const order = written.map(({ guid }) => guid);
+  return reader.snapshots.flatMap((present, index) => {
+    const seen = order.filter((guid) => present.has(guid));
+    return seen.every((guid, position) => guid === order[position]) ? [] : [index];
+  });
+}
+
 /** An epoch-ms time as chat.db stores it, in Apple-epoch nanoseconds or whole seconds; 0 when there is none. */
 function appleTime(epochMs: number | undefined, unit: AppleTimeUnit): bigint {
   if (epochMs === undefined) return 0n;

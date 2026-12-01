@@ -347,7 +347,7 @@ Feature: Live Message Sync
       | the Mac sleeps                | the Mac wakes              |
       | the app's main process is stopped | the app's main process is started again |
 
-  @TS012 @errorPath @status_pending
+  @TS012 @errorPath @status_done
   Scenario Outline: Texts that arrive while <outage> all reach the cloud copy in order once <recovery>, with no gap and no duplicate
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -369,7 +369,7 @@ Feature: Live Message Sync
       | the Mac has no network     | the network returns      |
       | the bridge stops answering | the bridge answers again |
 
-  @TS013 @edgePath @status_pending
+  @TS013 @edgePath @status_done
   Scenario: A backlog of 200 texts of 70,000 bytes each reaches the cloud copy whole, in calls that each stay within the size limit
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -383,7 +383,7 @@ Feature: Live Message Sync
     And the test reader never saw a text appear before every earlier-written text was present
     And every one of the app's sync calls had a body of at most 1 MiB (1,048,576 bytes), carried at most 200 messages and was answered with a success
 
-  @TS014 @errorPath @status_pending
+  @TS014 @errorPath @status_done
   Scenario: When the bridge ends the app's sign-in, texts wait while it is signed out and all arrive once the owner signs in again
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

@@ -3,9 +3,10 @@
 // waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a pass
 // queues one more. Each pass reads the rows after the watermark in ROWID order, skips system and tapback rows and rows
 // on no service it knows (the watermark still passes them), and sends the rest with their chats in chunks, one call at
-// a time; the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for
-// this bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. Log lines carry counts, ROWIDs,
-// durations and error classes only: never text, handles, names or GUIDs.
+// a time, each of at most 200 messages and a body of at most 1 MiB; the watermark advances, and is saved, only once
+// the bridge has confirmed a call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so
+// nothing older is sent. Log lines carry counts, ROWIDs, durations and error classes only: never text, handles, names
+// or GUIDs.
 import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
@@ -55,6 +56,8 @@ const DEBOUNCE_MS = 500;
 const SAFETY_POLL_MS = 60 * 1_000;
 // Rows per call: the bridge takes up to 200 messages per call.
 const CHUNK_ROWS = 200;
+// A call's body (its input as JSON, in UTF-8, as the app's tRPC client sends it) is at most 1 MiB.
+const MAX_CALL_BODY_BYTES = 1_048_576;
 const WATERMARK_FILE = 'message-sync.json';
 // chat.style for a group chat.
 const GROUP_STYLE = 43;
@@ -161,18 +164,28 @@ export class MessageSync {
       const read = chatDb.rowsAfter(watermark, CHUNK_ROWS);
       const unlinked = read.findIndex((row) => isMessageRow(row) && row.chatGuid === null);
       const rows = unlinked === -1 ? read : read.slice(0, unlinked);
-      const first = rows[0];
-      const last = rows.at(-1);
-      if (first === undefined || last === undefined) return undefined;
-      const linked = rows.filter((row): row is LinkedRow => isMessageRow(row) && row.chatId !== null && row.chatGuid !== null);
-      const messages = linked.flatMap((row) => sentRow(row) ?? []);
-      if (messages.length < linked.length) this.logSkipped(linked.length - messages.length, first.rowid, last.rowid);
-      this.logWithheld(messages);
-      const input = messages.length > 0 ? pushInput(messages, chatDb, this.contacts.current()) : undefined;
-      return { firstRowid: first.rowid, lastRowid: last.rowid, more: read.length === CHUNK_ROWS && unlinked === -1, input };
+      return this.chunk(rows, read.length === CHUNK_ROWS && unlinked === -1, chatDb);
     } finally {
       chatDb.close();
     }
+  }
+
+  // The chunk of these rows (more when rows may follow them) and the call for their messages. A call cut short at the
+  // body limit covers the rows up to its last message; the rest are read next.
+  private chunk(rows: ChatDbRow[], more: boolean, chatDb: ChatDb): Chunk | undefined {
+    const first = rows[0];
+    const last = rows.at(-1);
+    if (first === undefined || last === undefined) return undefined;
+    const linked = rows.filter((row): row is LinkedRow => isMessageRow(row) && row.chatId !== null && row.chatGuid !== null);
+    const messages = linked.flatMap((row) => sentRow(row) ?? []);
+    const input = messages.length > 0 ? pushInput(messages, chatDb, this.contacts.current()) : undefined;
+    const sent = messages.slice(0, input?.messages.length);
+    const cut = sent.length < messages.length;
+    const lastRowid = cut ? (sent.at(-1) as SentRow).rowid : last.rowid;
+    const covered = linked.filter((row) => row.rowid <= lastRowid).length;
+    if (sent.length < covered) this.logSkipped(covered - sent.length, first.rowid, lastRowid);
+    this.logWithheld(sent);
+    return { firstRowid: first.rowid, lastRowid, more: cut || more, input };
   }
 
   // A message on no service the cloud copy stores is skipped (the watermark still passes it), so it never holds up later ones.
@@ -267,16 +280,36 @@ function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
   return itemType === 0 && associatedMessageType === 0;
 }
 
-// One call: these messages and each of their chats, with the chat's newest sentAt in the call; namesUnknown when the
-// Contacts couldn't be read, so the bridge keeps the names it has.
+// One call: the first of these messages, in order, whose call body stays within the limit (always at least one), and
+// each of their chats, with the chat's newest sentAt in the call; namesUnknown when the Contacts couldn't be read, so
+// the bridge keeps the names it has. The body is counted as it grows (callBytesAdded).
 function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
+  const input: PushMessagesInput = { messages: [], chats: [], ...(names.readable ? {} : { namesUnknown: true }) };
   const chats = new Map<string, SyncedChat>();
+  let bytes = jsonBytes(input);
   for (const row of rows) {
-    const chat = chats.get(row.chatGuid) ?? syncedChat(row, chatDb.participants(row.chatId).map(storedHandle), names);
+    const message = syncedMessage(row, names);
+    const known = chats.get(row.chatGuid);
+    const chat = known ?? syncedChat(row, chatDb.participants(row.chatId).map(storedHandle), names);
+    const added = callBytesAdded(message, chat, known === undefined);
+    if (input.messages.length > 0 && bytes + added > MAX_CALL_BODY_BYTES) break;
+    bytes += added;
     chat.lastMessageAt = Math.max(chat.lastMessageAt ?? 0, row.sentAt ?? 0) || null;
     chats.set(row.chatGuid, chat);
+    input.messages.push(message);
   }
-  return { messages: rows.map((row) => syncedMessage(row, names)), chats: [...chats.values()], ...(names.readable ? {} : { namesUnknown: true }) };
+  input.chats = [...chats.values()];
+  return input;
+}
+
+// The bytes a message adds to a call's body, and its chat's when new to the call (at its longest lastMessageAt), with commas.
+function callBytesAdded(message: SyncedMessage, chat: SyncedChat, newChat: boolean): number {
+  return jsonBytes(message) + 1 + (newChat ? jsonBytes({ ...chat, lastMessageAt: Number.MAX_SAFE_INTEGER }) + 1 : 0);
+}
+
+// The size in bytes of this value as JSON in UTF-8.
+function jsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value));
 }
 
 // The owner's own messages carry no sender: Messages still sets the other person's handle on them.
