@@ -25,7 +25,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 ### MCP adapter (`mcp.ts`)
 
 - **Responsibility**: A stateless endpoint on the v2 SDK (`createMcpHandler`). Each request gets a fresh `McpServer` from a factory, with JSON responses. It serves only `whoami` for now.
-- **Boundary**: Tools are thin adapters. Each will call `appRouter.createCaller({ uid })` with the UID from the verified access token (`whoami` reads it straight from the token), so tools hold no rules of their own. Tool descriptions mark message content as untrusted input (D02).
+- **Boundary**: Tools are thin adapters. Each will call `appRouter.createCaller({ uid, clientId })` with the UID and client ID from the verified access token (`whoami` reads it straight from the token), so tools hold no rules of their own. Tool descriptions mark message content as untrusted input (D02).
 
 ### API router (`router.ts`, not built yet: F005, F012)
 

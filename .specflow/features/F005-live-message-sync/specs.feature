@@ -18,35 +18,77 @@
 # the short and medium rows are the iphone plugin's two reference text blobs; the emoji, 200-byte and 70,000-byte
 # rows are built by the test in the same form, so they need the two-byte (0x81) and four-byte (0x82) length prefixes.
 # "<n> bytes of text" is UTF-8 text of exactly that length that ends in two spaces and starts with one, built by
-# the test; "exactly as written" means byte for byte, spaces included.
+# the test; "exactly as written" means byte for byte, spaces included. "<n> characters" counts UTF-16 code units, as
+# JavaScript counts a string's length.
+# A message "whose only content is a photo, as Messages writes one" (TS002) and a "photo with no text" (TS003) are
+# written as Messages writes a photo: only the attachment placeholder (U+FFFC) as its text, with
+# cache_has_attachments set to 1.
+# "The malformed reference blob" and "the tiny non-text reference blob" are the iphone plugin's reference
+# attributedBody blobs of those kinds (tests/test_server.py).
+# A text "with its times written in Apple-epoch seconds" has its date, date_delivered and date_read columns in
+# seconds from 2001-01-01, as older rows hold them; otherwise times are Apple-epoch nanoseconds.
+# A text "written with no chat link yet" is its message row without its chat_message_join row; "Messages adds its
+# chat link" writes that row. "The app's wait for a chat link" is its 2 minutes, shortened to 10 seconds for TS022.
+# "The Contacts can't be read" replaces the fixture AddressBook source database with a file that is not a SQLite
+# database, as the app sees Contacts it has no access to; "the Contacts can be read again" puts the database back.
+# A card "renamed" or "deleted" in the Contacts is changed in the fixture AddressBook database.
 # "The cloud copy" is the bridge's messages and chats collections on the Firestore emulator, read by the test as an
 # administrator. "Within 5 seconds" is timed from the moment the row is written. A field the step does not name is
 # not checked by that step. "The time the row was written" is the row's sent time to the millisecond.
 # "The Mac sleeps" emits the app's system suspend notice and holds the app's file watch and safety poll, as macOS
 # suspends the process; rows written meanwhile wait. "The Mac wakes" releases them and emits the system resume
-# notice. In TSM004 the app's 60-second safety poll is lengthened beyond the scenario, so only the wake, the
-# relaunch or the file watch can start the catch-up.
+# notice. In TSM004 the app's 60-second safety poll is lengthened beyond the scenario, so in TS006 only the wake,
+# the relaunch or the file watch can start the catch-up, and elsewhere only those, becoming Linked or a retry.
 # "A test reader watching the cloud copy" is an administrator listener on the messages collection that records the
 # order in which documents first appear.
 # "The app's log" is the app's own log output for the scenario; "the bridge's log" is the Functions emulator's log
 # output for the scenario. "Sentinel" values are unique strings the test generates and then searches for.
 # "The owner-claim session" is F003's: a Firebase sign-in with the token the bridge mints for the app's access token.
 #
+# Failing sync calls (TSM004, TSM006) go through the test stand-in in front of the Hosting emulator, as in F004, and
+# apply only to the app's sync calls (/trpc): every other bridge call keeps reaching the bridge. "The bridge answers
+# the app's sync calls with a server error" answers them with a server error (5xx); "the bridge holds the app's sync
+# calls" accepts them and never answers or forwards them; "the bridge has moved to an API version one above the
+# app's" answers them as the bridge on that version would (incompatible API version, naming its own version); "the
+# bridge's next answer to the app's sync call is a sign-in failure for an expired access token" is given once,
+# without reaching the bridge. The matching "... again" or "back on the app's API version" step ends each. "The Mac
+# has no network" and "the bridge stops answering" are F003's stand-ins and cover every call. "The app's sync calls"
+# are read from the stand-in's record of each sync call the app made or tried: when, its body size in bytes, and the
+# ROWIDs of the messages it carried. "The sync call timeout" is the app's 60 seconds, shortened to 5 seconds for TS020.
+# The safety poll is lengthened in TSM006 and TSM007 too, as in TSM004; the retry backoff (5 seconds, doubling) is
+# not shortened.
+# "The test sends a sync call" (TS015, TS016) is a tRPC sync.pushMessages call the test sends straight to the
+# bridge's public address with the credential and API version the step names. "A well-formed sync call" carries one
+# message and its chat as the app would build them. "Claude Code" is a test MCP client connected through the F002
+# sign-in, as in F004. "The access token of an app the owner revoked" is an access token for the bridge's public
+# address, minted for the test with the emulator bridge's signing key for a registration that has since been revoked,
+# with a lifetime longer than the scenario. "Contains no part of a sentinel" means no run of 8 or more of its
+# characters.
+#
 # Interpretations (not blocking): the owner's own messages carry no sender handle and no sender name, since the
 # name is looked up from the sender handle. The SMS-to-MMS rule is checked on messages only (TS003); a chat's own
 # service is not asserted for SMS groups.
+# Round 2: F005 adds no menu status for sync (overview, Out of Scope "Menu changes"), so a sync call failing with a
+# server error, no answer or a timeout leaves the menu as F003's link has it (TS017 asserts "Linked"); only a 409
+# (F003's API-mismatch status) and a refused session refresh (F003's "Signed out") change it. The overview's "when
+# Contacts can't be read, every name is null" applies to the names the app reads: a message synced meanwhile has
+# senderName null, a chat first stored meanwhile has null names, and a chat already in the cloud copy keeps the
+# participant names and displayName stored for it (round-1 advisory 3). A text longer than the bridge's
+# 100,000-character limit is stored with text null (TS008), as a malformed blob's is, so it never stalls sync.
 #
-# Coverage: Happy Path Only (round 1). A later Balanced pass is expected to add: replays of a call and of a pass
-# (exactly one document per Messages ID, updatedAt unchanged, a chat differing only in syncedAt, reactions and
-# attachments never cleared), catch-up after the network is down, the bridge is unreachable, a server error, or the
-# app was signed out; a failed call sending nothing past it; the 401 refresh-and-retry and a refused refresh; the
-# 409 API mismatch; a connector token and a revoked app's token refused by the sync call; an undecodable blob
-# falling back to the text column; a row with no chat link yet, and its 2-minute skip; Contacts that can't be read;
-# a chat's names refreshing after a Contacts change while older messages keep theirs; Apple-epoch seconds in older
-# rows; duplicate Contacts cards; the call's input limits; and a message deleted on the Mac staying in the cloud copy.
+# Coverage: Balanced (round 2). Round 1 (TS001-TS007) covered the happy paths. Round 2 adds the decoder fallback and
+# malformed blobs, the text-length limit, Apple-epoch seconds, Contacts changes and unreadable Contacts, catch-up
+# after the network is down, the bridge is unreachable or the app was signed out, a large backlog of long texts in
+# calls within the size limit, server errors retried with backoff from the first unstored text, the 401 renewal, the
+# 409 API mismatch, a hung call's timeout, replays of a call and of a pass (with a message deleted on the Mac), a row
+# with no chat link yet and its 2-minute skip, refused credentials, and the call's input limits and malformed body.
+# Left for a Comprehensive pass: duplicate Contacts cards, the backoff's 5-minute cap, a row skipped for an unknown
+# service, and a row linked only after its 2-minute skip.
+# Round 2 also corrects TS002's photo-only row (written with cache_has_attachments set, as Messages writes a photo);
+# its expected outcome is unchanged.
 #
-# Cross-feature note: no F002-F004 scenario changes. API_VERSION moves from 1 to 2, and the earlier scenarios state
-# API versions only relative to the bridge's (F003 TS020, F004 TS013/TS014/TS018).
+# Cross-feature note: no F002-F004 scenario changes, in round 1 or round 2. API_VERSION moves from 1 to 2, and the
+# earlier scenarios state API versions only relative to the bridge's (F003 TS020, F004 TS013/TS014/TS018).
 #
 # Manual verification on production (not scenarios, never automated against production; on the owner's Mac,
 # read-only):
@@ -120,7 +162,7 @@ Feature: Live Message Sync
       | with emoji                                   | stored only in the attributed body, with emoji                              | the emoji blob's text        |
       | longer than 127 bytes                        | of 200 bytes of text, stored only in the attributed body                    | all 200 bytes                |
       | longer than 65,535 bytes                     | of 70,000 bytes of text, stored only in the attributed body                 | all 70,000 bytes             |
-      | that is only a photo                         | whose only content is a photo, with only the attachment placeholder as text | null                         |
+      | that is only a photo                         | whose only content is a photo, as Messages writes one                       | null                         |
 
   @TS003 @happyPath @status_done
   Scenario Outline: A <message> in <chat> is stored with the service "<service>"
@@ -138,6 +180,40 @@ Feature: Live Message Sync
       | a one-to-one SMS chat                                | text                    | SMS      | false |
       | a one-to-one SMS chat                                | photo with no text      | MMS      | false |
       | an unnamed SMS group chat that also has +15550001111 | text                    | MMS      | true  |
+
+  @TS008 @edgePath @status_pending
+  Scenario Outline: A text <form> is stored with text <text>, and the text after it still syncs
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    When "+15551234567" texts the owner a message <stored>
+    And "+15551234567" then texts the owner "Next one"
+    Then within 5 seconds the cloud copy holds both messages in that chat, each exactly once
+    And the first message has text <text>
+    And "Next one" has text "Next one"
+    And the app's log holds no text from either message
+
+    Examples:
+      | form                                                  | stored                                                                                                       | text                       |
+      | whose attributed body can't be decoded                 | with "Fallback text" in the text column and the malformed reference blob as its attributed body              | "Fallback text"            |
+      | with a malformed attributed body and no text column    | with a NULL text column and the malformed reference blob as its attributed body                              | null                       |
+      | whose attributed body holds no text                    | with a NULL text column and the tiny non-text reference blob as its attributed body                          | null                       |
+      | at the bridge's 100,000-character limit                | of exactly 100,000 characters in the text column                                                             | all 100,000 characters     |
+      | longer than the bridge's 100,000-character limit       | of 100,001 characters in the text column                                                                     | null                       |
+
+  @TS009 @edgePath @status_pending
+  Scenario Outline: A text whose times are written in Apple-epoch <unit> is stored with the right sent, delivered and read times
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    When the owner sends "Times check" to "+15551234567" from the owner's iPhone, with its times written in Apple-epoch <unit>: sent 3 minutes ago, delivered 2 minutes ago and read 1 minute ago
+    Then within 5 seconds the cloud copy holds "Times check" with sentAt 3 minutes ago, deliveredAt 2 minutes ago and readAt 1 minute ago, each to the <precision>
+    And the chat's lastMessageAt is that sentAt
+
+    Examples:
+      | unit        | precision   |
+      | nanoseconds | millisecond |
+      | seconds     | second      |
 
   #---------------------------------------------------------------------------
   # TSM002: Group Chats and People's Names
@@ -175,6 +251,47 @@ Feature: Live Message Sync
       | +15559876543    | Acme Dental |
       | +15550001111    | null        |
     And its participantHandles hold exactly those 4 handles
+
+  @TS010 @edgePath @status_pending
+  Scenario: After a Contacts change, each chat's names update with its next message, while earlier messages keep the names they were stored with
+    Given the bridge is running on the emulator suite behind its public address
+    And the Contacts hold a card for "Jane Doe" with the phone number "(555) 123-4567"
+    And the Contacts hold a card for "Bob Smith" with the email "bob@example.com"
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567" and an iMessage group chat named "Hiking Crew" with "+15551234567" and "bob@example.com"
+    And the app is linked as the owner
+    And Jane texted "Trailhead at 8?" in "Hiking Crew" and "Hi" in the one-to-one chat, both in the cloud copy with senderName "Jane Doe"
+    When Jane's card is renamed "Jane Smith" and Bob's card is deleted in the Contacts
+    And Bob texts "Running late" in "Hiking Crew"
+    Then within 5 seconds the cloud copy holds "Running late" with senderHandle "bob@example.com" and senderName null
+    And "Hiking Crew"'s participants are now "+15551234567" named "Jane Smith" and "bob@example.com" named null, and its displayName is still "Hiking Crew"
+    And "Trailhead at 8?" still has senderName "Jane Doe" and the same updatedAt as before the change
+    And the one-to-one chat still has displayName "Jane Doe", as none of its messages has synced since the change
+    When Jane texts the owner "Got it" in the one-to-one chat
+    Then within 5 seconds the cloud copy holds "Got it" with senderName "Jane Smith"
+    And the one-to-one chat now has displayName "Jane Smith" and participants "+15551234567" named "Jane Smith"
+    And "Hi" still has senderName "Jane Doe"
+
+  @TS011 @errorPath @status_pending
+  Scenario: While the Contacts can't be read, texts still sync and each chat keeps the names already stored for it
+    Given the bridge is running on the emulator suite behind its public address
+    And the Contacts hold a card for "Jane Doe" with the phone number "(555) 123-4567"
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567" and an iMessage group chat named "Hiking Crew" with "+15551234567" and "+15550001111"
+    And the app is linked as the owner
+    And Jane texted the owner "Before" in the one-to-one chat and "Group before" in "Hiking Crew", both in the cloud copy with senderName "Jane Doe"
+    When the Contacts can't be read
+    And Jane texts the owner "During" in the one-to-one chat
+    And Jane texts "Group during" in "Hiking Crew"
+    And "+15559990000" texts the owner "Hello from a new number" in a new one-to-one iMessage chat
+    Then within 5 seconds the cloud copy holds "During", "Group during" and "Hello from a new number", each with senderName null
+    And the one-to-one chat with Jane still has displayName "Jane Doe" and participants "+15551234567" named "Jane Doe"
+    And "Hiking Crew"'s participants are still "+15551234567" named "Jane Doe" and "+15550001111" named null
+    And the new chat has displayName null and participants "+15559990000" named null
+    And each of the three chats has lastMessageAt equal to its newest text's sentAt
+    And the menu still shows "Linked"
+    When the Contacts can be read again
+    And Jane texts the owner "After" in the one-to-one chat
+    Then within 5 seconds the cloud copy holds "After" with senderName "Jane Doe"
+    And "During" still has senderName null
 
   #---------------------------------------------------------------------------
   # TSM003: Flagging One-Time Codes
@@ -225,6 +342,64 @@ Feature: Live Message Sync
       | the Mac sleeps                | the Mac wakes              |
       | the app's main process is stopped | the app's main process is started again |
 
+  @TS012 @errorPath @status_pending
+  Scenario Outline: Texts that arrive while <outage> all reach the cloud copy in order once <recovery>, with no gap and no duplicate
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And "+15551234567" texted the owner "Before the outage", which is in the cloud copy
+    And a test reader is watching the cloud copy
+    When <outage>
+    And 50 texts arrive in that chat
+    And the app's sync calls for them have failed twice
+    Then none of the 50 texts is in the cloud copy
+    When <recovery>
+    Then within 30 seconds the cloud copy holds every one of the 50 texts, each exactly once under its Messages ID
+    And the test reader never saw a text appear before every earlier-written text was present
+    And "Before the outage" is still stored exactly once, with the same updatedAt as before the outage
+    When "+15551234567" texts the owner "After the outage"
+    Then within 5 seconds the cloud copy holds "After the outage", and the cloud copy holds exactly 52 messages
+
+    Examples:
+      | outage                     | recovery                 |
+      | the Mac has no network     | the network returns      |
+      | the bridge stops answering | the bridge answers again |
+
+  @TS013 @edgePath @status_pending
+  Scenario: A backlog of 200 texts of 70,000 bytes each reaches the cloud copy whole, in calls that each stay within the size limit
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And a test reader is watching the cloud copy
+    When the app's main process is stopped
+    And 200 texts of 70,000 bytes of text each arrive in that chat, then 20 short texts
+    And the app's main process is started again
+    Then within 60 seconds the cloud copy holds all 220 texts, each exactly once under its Messages ID
+    And each of the 200 long texts has all 70,000 bytes, exactly as written
+    And the test reader never saw a text appear before every earlier-written text was present
+    And every one of the app's sync calls had a body of at most 1 MiB (1,048,576 bytes), carried at most 200 messages and was answered with a success
+
+  @TS014 @errorPath @status_pending
+  Scenario: When the bridge ends the app's sign-in, texts wait while it is signed out and all arrive once the owner signs in again
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And "+15551234567" texted the owner "Before the sign-out", which is in the cloud copy
+    And a test reader is watching the cloud copy
+    When the app's registration is revoked at the bridge
+    And "+15551234567" texts the owner "Sent at the revoke"
+    Then within one access-token lifetime the menu shows "Signed out" with the detail "The bridge ended this sign-in." and the action "Sign In…"
+    And the Keychain no longer holds the app's tokens
+    When 20 more texts arrive in that chat
+    Then after 10 seconds none of the 21 texts written since the revoke is in the cloud copy
+    And the app has made no sync call since the menu showed "Signed out"
+    When the owner chooses "Sign In…" from the menu and signs in with their Google account
+    Then the menu shows "Linked"
+    And within 15 seconds the cloud copy holds all 21 texts written since the revoke, each exactly once under its Messages ID
+    And the test reader never saw a text appear before every earlier-written text was present
+    And "Before the sign-out" is still stored exactly once, with the same updatedAt as before the revoke
+
   #---------------------------------------------------------------------------
   # TSM005: Keeping Message Content Private
   #---------------------------------------------------------------------------
@@ -242,3 +417,167 @@ Feature: Live Message Sync
     And neither the app's log nor the bridge's log contains any sentinel text, handle, name, group name, or either message's or the chat's Messages ID
     And the owner-claim session is denied a read of either message and a read of the chat
     And the owner-claim session is denied a query of the messages collection and of the chats collection
+
+  @TS015 @errorPath @status_pending
+  Scenario Outline: A sync call made with <credential> is refused as <answer> and writes nothing, while the app keeps syncing
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And Claude Code is connected and holds an access token issued for the bridge's MCP address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And "+15551234567" texted the owner "Before", which is in the cloud copy
+    When the test sends a well-formed sync call of a new message in a new chat, with <credential>
+    Then the answer is <answer>
+    And the cloud copy holds only "Before" and its chat, both unchanged
+    And the bridge's log holds no "sync pushed" line for that call
+    And when "+15551234567" next texts the owner, that text reaches the cloud copy within 5 seconds
+
+    Examples:
+      | credential                                                                                   | answer                                                                     |
+      | no access token, at the bridge's API version                                                 | not signed in (401)                                                        |
+      | Claude Code's access token for the bridge's MCP address, at the bridge's API version         | not signed in (401)                                                        |
+      | the access token of an app the owner revoked, at the bridge's API version                    | not signed in (401)                                                        |
+      | the app's access token, at an API version one above the bridge's                             | an API mismatch (409 incompatible_api_version) naming the bridge's version |
+      | the app's access token, at an API version one below the bridge's                             | an API mismatch (409 incompatible_api_version) naming the bridge's version |
+      | the app's access token, with an API version that is not a whole number                       | a bad request (400 invalid_request)                                        |
+
+  @TS016 @errorPath @status_pending
+  Scenario Outline: A sync call with <problem> is refused as <answer>, writes nothing, and neither the answer nor the bridge's log quotes any of it
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And the app holds an access token the bridge issued to it for the bridge's public address
+    When the test sends, with the app's access token at the bridge's API version, a sync call with <problem>, whose texts, handles, names and Messages IDs are sentinels
+    Then the answer is <answer>
+    And the cloud copy holds no messages and no chats
+    And the bridge's log holds no "sync pushed" line
+    And neither the answer nor the bridge's log contains any part of any sentinel
+    And a well-formed sync call of one message whose text is exactly 100,000 characters, sent next with the same token, is stored with all 100,000 characters
+
+    Examples:
+      | problem                                                                                  | answer                    |
+      | 201 messages                                                                             | a bad request (400)       |
+      | no messages                                                                              | a bad request (400)       |
+      | a text of 100,001 characters                                                             | a bad request (400)       |
+      | a message on the service "Fax"                                                           | a bad request (400)       |
+      | a Messages ID that contains "/"                                                          | a bad request (400)       |
+      | a body that is not valid JSON, cut off in the middle of a sentinel text                  | a bad request (400)       |
+      | a body over 1,200 KiB, made of 13 messages of 100,000 characters each and otherwise valid | too large (413)           |
+
+  #---------------------------------------------------------------------------
+  # TSM006: When a Sync Call Fails
+  #---------------------------------------------------------------------------
+
+  @TS017 @errorPath @status_pending
+  Scenario: Sync calls that fail with a server error partway through a backlog are retried with growing gaps from the first unstored text, and nothing is lost or stored twice
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And a test reader is watching the cloud copy
+    And the app's main process is stopped
+    And 450 texts arrive in that chat
+    And the bridge will answer the app's first sync call and then answer its sync calls with a server error
+    When the app's main process is started again
+    Then within 10 seconds the cloud copy holds exactly the texts the first sync call carried, the earliest-written ones
+    And the app tried again about 5 seconds after its first failed call, then about 10 seconds after its second
+    And each of the app's sync calls after the first started with the earliest-written text not yet in the cloud copy
+    And the app's log records each failed call with its ROWID range and the server error, and holds no text
+    And the menu still shows "Linked"
+    When the bridge answers the app's sync calls again
+    And "+15551234567" texts the owner "After the errors", before the app's next retry comes due
+    Then within 10 seconds the cloud copy holds every one of the 451 texts, each exactly once under its Messages ID
+    And the test reader never saw a text appear before every earlier-written text was present
+
+  @TS018 @errorPath @status_pending
+  Scenario: A sync call refused because the app's session expired is made again after a silent session renewal, and the text is stored once
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And the bridge's next answer to the app's sync call is a sign-in failure for an expired access token
+    When "+15551234567" texts the owner "After the renewal"
+    Then within 5 seconds the cloud copy holds "After the renewal", exactly once
+    And the Keychain holds a new token pair for the app, and the app made the sync call again with its new access token
+    And the menu still shows "Linked"
+    And the browser has not been opened
+
+  @TS019 @errorPath @status_pending
+  Scenario: A sync call refused for another API version holds the app at the API-mismatch status and sends nothing more until the versions match again
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And "+15551234567" texted the owner "Before the redeploy", which is in the cloud copy
+    And a test reader is watching the cloud copy
+    When the bridge has moved to an API version one above the app's
+    And "+15551234567" texts the owner "During 1", then "During 2"
+    Then within 5 seconds the menu shows "Needs attention: update the app"
+    And the detail reads "App API vN, bridge API vM.", where N is the app's API version and M is the bridge's
+    And the app's log names the app's API version and the bridge's API version
+    And neither text is in the cloud copy
+    When "+15551234567" texts the owner "During 3"
+    Then the app makes no further sync call within 10 seconds
+    When the bridge is back on the app's API version
+    And the app's main process is stopped and started again
+    Then the menu shows "Linked"
+    And within 10 seconds the cloud copy holds "During 1", "During 2" and "During 3", each exactly once
+    And the test reader saw them appear in that order
+    And "Before the redeploy" is still stored exactly once, with the same updatedAt as before
+
+  @TS020 @errorPath @status_pending
+  Scenario: A sync call the bridge never answers is given up after the sync call timeout and made again, and every text arrives once the bridge answers
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And a test reader is watching the cloud copy
+    And the bridge holds the app's sync calls
+    When "+15551234567" texts the owner "Held 1", then "Held 2"
+    Then the app gives up its first sync call once the sync call timeout passes, and tries again starting with "Held 1"
+    And the app's log records the timed-out call with its ROWID range, and holds no text
+    And neither text is in the cloud copy
+    When the bridge answers the app's sync calls again
+    And "+15551234567" texts the owner "After the hold"
+    Then within 10 seconds the cloud copy holds "Held 1", "Held 2" and "After the hold", each exactly once
+    And the test reader saw them appear in that order
+
+  #---------------------------------------------------------------------------
+  # TSM007: Every Text Stored Once and Never Removed
+  #---------------------------------------------------------------------------
+
+  @TS021 @edgePath @status_pending
+  Scenario Outline: When <replay>, every stored text, including one since deleted on the Mac, stays exactly as it was
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And "+15551234567" texted the owner "One", "Two" and "Three", which are in the cloud copy
+    And the test, as an administrator, has added reactions and attachments fields to "Two" in the cloud copy
+    And the test has recorded every field of the three messages and of the chat
+    And "One" has since been deleted from the Mac's Messages database, with its chat link
+    When <replay>
+    Then "One", "Two" and "Three" are each still stored exactly once under their Messages IDs, every field as recorded, updatedAt included
+    And "Two" still holds its reactions and attachments fields
+    And the chat differs from what was recorded only in its syncedAt, which is later
+    And the cloud copy holds exactly 3 messages and 1 chat
+    When "+15551234567" texts the owner "Four"
+    Then within 5 seconds the cloud copy holds "Four", and the cloud copy holds exactly 4 messages, "One" among them
+
+    Examples:
+      | replay                                                                                                                                                          |
+      | the app's main process is restarted with its watermark set back to before "One", as if it stopped after the bridge stored them but before it saved the watermark |
+      | the app's last sync call is sent to the bridge again, unchanged, with the app's access token                                                                    |
+
+  @TS022 @edgePath @status_pending
+  Scenario Outline: A text Messages hasn't filed under a chat yet holds back the texts after it until <resolution>, so nothing arrives out of order
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
+    And the app is linked as the owner
+    And a test reader is watching the cloud copy
+    When "+15551234567" texts the owner "Unfiled", written with no chat link yet
+    And "+15551234567" texts the owner "Filed"
+    Then after 5 seconds neither text is in the cloud copy
+    When <resolution>
+    Then within 5 seconds the cloud copy holds <stored>
+    And <afterwards>
+
+    Examples:
+      | resolution                                                               | stored                                       | afterwards                                                                     |
+      | Messages adds "Unfiled"'s chat link                                      | "Unfiled" and "Filed", each exactly once     | the test reader saw "Unfiled" appear before "Filed"                            |
+      | the app's wait for a chat link passes with no link written for "Unfiled" | only "Filed"                                 | the app's log holds a line counting 1 skipped row, with its ROWID and no text |
