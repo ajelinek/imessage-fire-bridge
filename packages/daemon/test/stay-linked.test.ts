@@ -33,9 +33,11 @@ import {
   OUTAGE_RETRY_MS,
   recordOutboxChanges,
   REFRESH_WAIT_MS,
+  SERVER_ERROR_STATUS,
   storedTokens,
   switchableBridge,
   TOKEN_ENDPOINT_PATH,
+  tokenRequestCount,
   type CancelledUnlockReplay,
   type LaunchedApp,
   type SwitchableBridge,
@@ -101,6 +103,15 @@ const START_OUTAGES: StartOutage[] = [
     statusLine: 'Needs attention: bridge unreachable',
     detailLine: 'Retrying on its own.',
     begin: (bridge) => bridge.stopAnswering(),
+    end: (bridge) => bridge.answerAgain(),
+  },
+  // Beyond the spec's rows: an answer that is neither a success nor a refusal is an outage too, as on a linked refresh (TS016).
+  {
+    outage: 'the bridge answers with a server error',
+    recovery: 'the bridge answers again',
+    statusLine: 'Needs attention: bridge unreachable',
+    detailLine: 'Retrying on its own.',
+    begin: (bridge) => bridge.failWith(SERVER_ERROR_STATUS, TOKEN_ENDPOINT_PATH),
     end: (bridge) => bridge.answerAgain(),
   },
 ];
@@ -663,11 +674,6 @@ function withAppStartedOverLockedKeychain(
 function expectKeychainLockedMenu(app: BridgeApp): void {
   expect(menuShown(app).lines[0]).toBe('Needs attention: keychain locked');
   expect(menuActionsShown(app)).toEqual(['Unlock Keychain…']);
-}
-
-/** How many bridge-session refreshes (token requests) the app has sent through this stand-in so far. */
-function tokenRequestCount(bridge: SwitchableBridge): number {
-  return bridge.calledPaths.filter((path) => path === TOKEN_ENDPOINT_PATH).length;
 }
 
 function expiresAtMs({ access_token }: TokenPair): number {

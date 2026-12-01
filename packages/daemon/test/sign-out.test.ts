@@ -35,6 +35,7 @@ import {
   OUTAGE_RETRY_MS,
   readAppItem,
   registeredClientId,
+  SERVER_ERROR_STATUS,
   storedTokens,
   switchableBridge,
   TOKEN_ENDPOINT_PATH,
@@ -63,8 +64,6 @@ type StaleSignIn = { reason: string; arrange: (keychain: TestKeychain) => Promis
 const ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000;
 // Linking, one access-token lifetime, the 2 s wait for a send request, and a timed-out "Sign In…" (the suite default is 20 s).
 const SIGN_OUT_TEST_TIMEOUT_MS = 30_000;
-// What a failing bridge answers instead of an OAuth error: a server error.
-const SERVER_ERROR_STATUS = 503;
 const SIGNED_OUT_DETAIL = 'Sign in to link this Mac to the bridge.';
 const BRIDGE_ENDED_DETAIL = 'The bridge ended this sign-in.';
 const KEYCHAIN_LOCKED_LINES = ['Needs attention: keychain locked', 'Enter the keychain password when macOS asks.'];

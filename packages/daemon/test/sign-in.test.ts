@@ -13,10 +13,14 @@ import {
   filesContaining,
   menuShown,
   onlyPageOpenedAfter,
+  OUTAGE_RETRY_MS,
   readAppItem,
   registeredClientId,
+  SERVER_ERROR_STATUS,
   storedTokens,
+  switchableBridge,
   UNFINISHED_SIGN_IN_TIMEOUT_MS,
+  waitForMenuLines,
   withLaunchedApp,
   type LaunchedApp,
 } from './support.js';
@@ -148,6 +152,33 @@ test('a browser sign-in the owner never finishes returns the app to "Signed out"
       expect(menuShown(app).lines[0]).toBe('Linked');
     },
     { signInTimeoutMs: UNFINISHED_SIGN_IN_TIMEOUT_MS },
+  );
+});
+
+test('a first sign-in the owner finishes whose link then gets a server error retries as an outage and links on its own, without the browser @TS001 @errorPath', async () => {
+  // Given: the bridge on the emulator suite behind its public address, whose /firebase-token answers with a server
+  // error, the owner's account, and an empty Keychain.
+  const idToken = await ownerIdToken();
+  const bridge = await switchableBridge();
+  bridge.failWith(SERVER_ERROR_STATUS, '/firebase-token');
+  await withLaunchedApp(
+    async ({ app, browser }, keychain) => {
+      // When the owner launches the app, and signs in with Google and approves it on the consent page.
+      const launched = app.start();
+      await approveOnConsentPage(await (await fetch(await browser.firstOpen)).text(), idToken);
+      await launched;
+
+      // Then the menu names the outage rather than "Signing in…", with both tokens in the Keychain, and the browser was opened once.
+      expect(menuShown(app).lines).toEqual(['Needs attention: bridge unreachable', 'Retrying on its own.']);
+      expect(await storedTokens(keychain)).toMatchObject({ access_token: expect.any(String) as unknown });
+      expect(browser.opened).toHaveLength(1);
+
+      // When the bridge answers again; then the app links on its own, without opening the browser again.
+      bridge.answerAgain();
+      await waitForMenuLines(app, ['Linked', `Bridge: ${PUBLIC_BASE_URL.host}`]);
+      expect(browser.opened).toHaveLength(1);
+    },
+    { fetch: bridge.fetch, retryDelayMs: OUTAGE_RETRY_MS },
   );
 });
 

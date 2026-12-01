@@ -25,12 +25,14 @@ import { failureLine, type Logger } from './logger.js';
 // is locked; its menu offers "Unlock Keychain…", which starts again only as a restart (never through the browser), or
 // with a link open runs the held refresh once, and nothing reads the Keychain again on its own. None of these
 // failures writes to the Keychain, but for a sign-in the bridge ended: that deletes the app's item, so "Sign In…"
-// registers again. 'networkDown' and 'bridgeUnreachable' are an outage: a restart from the Keychain or a linked app's
-// bridge-session refresh got no answer from the bridge (with the Mac offline, or online), or the refresh got one that
-// is neither a success nor a refusal (such as a server error), and no retry has succeeded since. The credential, and
-// the link if one is open, stay, and the bridge session is retried until one succeeds (Linked), unless a retry finds
-// the keychain locked or the sign-in ended. 'apiMismatch' follows a start whose link the bridge refused because the
-// app's and the bridge's API versions differ: no link opens, nothing is retried, and the Keychain item stays.
+// registers again. 'networkDown' and 'bridgeUnreachable' are an outage (named by whether the Mac is online): a start
+// once the Keychain holds a bridge session (a restart, or a browser sign-in that saved its tokens), or a linked app's
+// bridge-session refresh, got no answer from the bridge or one that is neither a success nor a refusal (such as a
+// server error), and no retry has succeeded since. The credential, and the link if one is open, stay, and the bridge
+// session is retried until one succeeds (Linked), unless a retry finds the keychain locked, the sign-in ended or the
+// API versions mismatched. 'apiMismatch' follows a start, or an outage retry opening the link, whose link the bridge
+// refused because the app's and the bridge's API versions differ: no link opens, nothing is retried, and the Keychain
+// item stays.
 export type AppStatus =
   | { state: 'signedOut'; reason?: 'bridgeEnded' }
   | { state: 'signingIn' }
@@ -82,10 +84,6 @@ const REFRESH_AT_LIFETIME_FRACTION = 1 / 2;
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1_000;
 // How long the app waits to try the bridge again after an outage (no design doc fixes a value).
 const OUTAGE_RETRY_DELAY_MS = 30 * 1_000;
-// Node's fetch rejects with a TypeError of this message when no HTTP answer came back (a refused, reset or
-// unresolvable connection; the socket error is its cause). A refresh rejects with that error whichever of its
-// bridge calls got no answer: bridge-auth rethrows it unchanged, even where the OAuth client swallows it.
-const NO_ANSWER_MESSAGE = 'fetch failed';
 // The OAuth errors with which the bridge refuses a refresh for good: it no longer accepts the refresh token
 // (invalid_grant: the owner's account is disabled or deleted, or the token expired) or the registration
 // (invalid_client, unauthorized_client: it was revoked). The client has retried once by then.
@@ -148,7 +146,8 @@ export class BridgeApp {
    * Starts the bridge session (first launch: through the browser; a restart: from the Keychain), then opens the live link.
    * A browser sign-in that fails or times out after opening the sign-in page publishes Signed out, and the start
    * rejects; starting again signs in through the browser once more, keeping the registration the Keychain holds.
-   * A restart that gets no answer from the bridge publishes the outage and resolves, and is retried until it links.
+   * A start that fails once the Keychain holds a bridge session (a restart, or a browser sign-in that saved its tokens
+   * and whose link then fails), other than as below, publishes the outage and resolves, and is retried until it links.
    * A restart the bridge refuses for good ends the sign-in as a refused refresh does (Signed out, the Keychain item
    * deleted) and resolves. A start whose stored credential cannot be used (the Keychain read refused as locked, an item
    * that is not a readable bridge credential, or with `restartOnly`, no bridge session at all) publishes Keychain
@@ -157,15 +156,17 @@ export class BridgeApp {
    */
   async start({ replaceStored = false, restartOnly = false }: StartOptions = {}): Promise<void> {
     this.running = true;
-    let fromKeychain = false;
+    // Whether the Keychain holds a bridge session to retry from: from a restart's first refresh, or once a browser sign-in saved its tokens.
+    let sessionStored = false;
     try {
       const tokens = await this.startSession({
         onRestart: () => {
-          fromKeychain = true;
+          sessionStored = true;
         },
         replaceStored,
         restartOnly,
       });
+      sessionStored = true;
       const receivedAtMs = Date.now();
       const link = await this.openLiveLink(tokens);
       // A stop() that landed meanwhile has returned without this link: close it here, so nothing stays linked.
@@ -177,7 +178,7 @@ export class BridgeApp {
       this.publishLinked();
       this.scheduleRefresh(tokens, receivedAtMs);
     } catch (error) {
-      await this.afterFailedStart(error, fromKeychain);
+      await this.afterFailedStart(error, sessionStored);
     }
   }
 
@@ -240,14 +241,15 @@ export class BridgeApp {
     }
   }
 
-  // A start whose stored credential cannot be used, whose link the bridge refused for another API version, or whose
-  // restart the bridge refused for good or did not answer, logs why (one line, quoting nothing of the item or of
-  // `security`'s output) and says so in the menu: a refusal ends the sign-in as a refused refresh does. Any other
-  // failure rejects the start. Once stopped (even mid-start), the menu is left as it is, as an outage retry leaves it.
-  private async afterFailedStart(error: unknown, fromKeychain: boolean): Promise<void> {
+  // A start whose stored credential cannot be used or whose link the bridge refused for another API version, or any
+  // failed start once the Keychain holds a bridge session (a restart, or a browser sign-in that saved its tokens), logs
+  // why (one line, quoting nothing of the item or of `security`'s output) and says so in the menu: a refusal from the
+  // bridge ends the sign-in as a refused refresh does, and any other failure is retried as an outage. Any failure before
+  // the Keychain holds a session rejects the start. Once stopped (even mid-start), the menu is left as it is.
+  private async afterFailedStart(error: unknown, sessionStored: boolean): Promise<void> {
     const held = heldStartStatus(error);
-    const refused = fromKeychain && isBridgeRefusal(error);
-    if (!held && !refused && !(fromKeychain && isNoAnswer(error))) throw error;
+    if (!held && !sessionStored) throw error;
+    const refused = sessionStored && isBridgeRefusal(error);
     this.options.logger.error(failureLine('starting the bridge session', error));
     if (refused) await this.endSignIn({ state: 'signedOut', reason: 'bridgeEnded' });
     else if (!held) this.retryAfterOutage();
@@ -322,14 +324,17 @@ export class BridgeApp {
   // a Keychain read refused because the keychain is locked keeps the credential and the link, even during an outage,
   // but publishes Keychain locked and schedules nothing: only "Unlock Keychain…" refreshes again (never from memory,
   // since the rotated refresh token could not be saved). A Keychain that holds no usable bridge session ends the
-  // sign-in, leaving any item for "Sign In…" to replace; a refusal from the bridge ends it too, and the item with it.
-  // Any other failure (no answer from the bridge, at discovery or at the token request, or an answer that is neither a
-  // success nor a refusal) keeps the credential and the link and is retried as an outage, however each retry fails.
+  // sign-in, leaving any item for "Sign In…" to replace; a refusal from the bridge ends it too, and the item with it. A
+  // retry whose link the bridge refused for another API version keeps the credential, publishes the API mismatch and
+  // schedules nothing, as such a start does. Any other failure (no answer from the bridge, at discovery, at the token
+  // request or at the link, or an answer that is neither a success nor a refusal) keeps the credential and the link and
+  // is retried as an outage, however each retry fails.
   private async afterFailedRefresh(error: unknown): Promise<void> {
     const unusable = unusableCredentialState(error);
     if (unusable === 'keychainLocked') this.holdUntilUnlocked();
     else if (unusable === 'signedOut') await this.endSignIn({ state: 'signedOut' });
     else if (isBridgeRefusal(error)) await this.endSignIn({ state: 'signedOut', reason: 'bridgeEnded' });
+    else if (error instanceof ApiVersionMismatchError) this.holdAtApiMismatch(error);
     else this.retryAfterOutage();
   }
 
@@ -359,6 +364,11 @@ export class BridgeApp {
   // The keychain is locked: publish so, and arm nothing. Once stopped (even mid-refresh), the menu is left as it is.
   private holdUntilUnlocked(): void {
     if (this.running) this.updateStatus({ state: 'keychainLocked' });
+  }
+
+  // The bridge refused the link for another API version: publish so, and arm nothing. Once stopped, the menu is left as it is.
+  private holdAtApiMismatch(error: ApiVersionMismatchError): void {
+    if (this.running) this.updateStatus(apiMismatchStatus(error));
   }
 
   // The outage is named by whether the Mac has a network, and published only when that changes, so a retry that
@@ -398,11 +408,6 @@ export class BridgeApp {
   }
 }
 
-/** Whether a bridge call failed with no HTTP answer at all (the bridge is unreachable), not a refusal the bridge sent. */
-function isNoAnswer(error: unknown): boolean {
-  return error instanceof TypeError && error.message === NO_ANSWER_MESSAGE;
-}
-
 /** Whether the bridge refused a bridge-session refresh for good, ending the sign-in, rather than failing to answer it. */
 function isBridgeRefusal(error: unknown): boolean {
   return error instanceof OAuthError && BRIDGE_REFUSALS.includes(error.code);
@@ -410,9 +415,14 @@ function isBridgeRefusal(error: unknown): boolean {
 
 /** The status a failed start holds at (its stored credential unusable, or the API versions mismatched), or undefined when the failure is another. */
 function heldStartStatus(error: unknown): HeldStartStatus | undefined {
-  if (error instanceof ApiVersionMismatchError) return { state: 'apiMismatch', appVersion: error.appVersion, bridgeVersion: error.bridgeVersion };
+  if (error instanceof ApiVersionMismatchError) return apiMismatchStatus(error);
   const unusable = unusableCredentialState(error);
   return unusable === undefined ? undefined : { state: unusable };
+}
+
+/** The status for a start or refresh whose link the bridge refused for another API version. */
+function apiMismatchStatus({ appVersion, bridgeVersion }: ApiVersionMismatchError): Extract<AppStatus, { state: 'apiMismatch' }> {
+  return { state: 'apiMismatch', appVersion, bridgeVersion };
 }
 
 /** The status for a start or refresh whose stored credential cannot be used, or undefined when the failure is another. */

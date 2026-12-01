@@ -131,6 +131,8 @@ export const OUTAGE_RETRY_MS = 500;
 export const REFRESH_WAIT_MS = 2 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
 /** The bridge's OAuth token endpoint (its authorization-server metadata's token_endpoint), where a refresh ends. */
 export const TOKEN_ENDPOINT_PATH = '/token';
+/** What a failing bridge answers instead of an OAuth error: a server error. */
+export const SERVER_ERROR_STATUS = 503;
 // The name the app registers with the bridge, which its consent page shows.
 const APP_NAME = 'iMessage Fire Bridge for Mac';
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
@@ -349,6 +351,11 @@ export async function switchableBridge(): Promise<SwitchableBridge> {
       answerAgain();
     },
   };
+}
+
+/** How many bridge-session refreshes (token requests) the app has sent through this stand-in so far. */
+export function tokenRequestCount(bridge: SwitchableBridge): number {
+  return bridge.calledPaths.filter((path) => path === TOKEN_ENDPOINT_PATH).length;
 }
 
 /** The owner signs in on the launched app's consent page; resolves once the app is linked. */
