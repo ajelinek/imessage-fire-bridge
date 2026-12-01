@@ -1,7 +1,7 @@
 ---
 feature: live-message-sync
 fid: F005
-status: implementing
+status: done
 ---
 
 # Live Message Sync (F005) — High-Level Design
