@@ -3,11 +3,11 @@
 // set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, Menu, nativeImage, net, shell, Tray, type NativeImage } from 'electron';
+import { app, dialog, Menu, nativeImage, net, shell, Tray, type NativeImage } from 'electron';
 import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { consoleLogger, failureLine } from './logger.js';
-import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from './menu.js';
+import { MENU_ICON_FILES, menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
 
 let tray: Tray | undefined;
 
@@ -21,12 +21,14 @@ async function start(): Promise<void> {
     logger: consoleLogger,
     exit: (code) => app.exit(code),
     isOnline: () => net.isOnline(),
+    confirm,
   });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),
     signIn: () => void core.signIn().catch(logFailure('sign in')),
     reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
     unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
+    revoke: (connected) => void core.revoke(connected).catch(logFailure('revoking a connected app')),
   };
   const show = () => showMenu(core, intents);
   core.onStatus(show);
@@ -46,7 +48,7 @@ function fixedBridge(): BridgeTarget {
 // time it opens asks the core to refetch the connected apps (which the core skips within a minute of the last fetch).
 function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
-  const view = menuFor(core.status, intents, { view: core.connectedApps, nowMs: Date.now() });
+  const view = menuFor(core.status, intents, { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() });
   const image = iconImage(view.icon);
   if (tray) tray.setImage(image);
   else tray = new Tray(image);
@@ -54,6 +56,12 @@ function showMenu(core: BridgeApp, intents: MenuIntents): void {
   menu.on('menu-will-show', () => core.refreshConnectedApps());
   tray.setContextMenu(menu);
   tray.setToolTip(view.tooltip);
+}
+
+// The app has no window, so the alert is brought to the front first, to take keyboard focus (Return, Escape).
+async function confirm(alert: ConfirmAlert): Promise<number> {
+  app.focus({ steal: true });
+  return (await dialog.showMessageBox(alert)).response;
 }
 
 // The icons ship in the package's assets folder, Electron's app path both unpackaged and inside the .app.

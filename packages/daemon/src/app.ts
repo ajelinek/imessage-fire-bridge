@@ -2,17 +2,19 @@
 // browser only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link,
 // refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
 // the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
-// quit, and publish the status the menu shows, and while linked, the owner's connected apps (F004).
+// quit, and publish the status the menu shows, and while linked, the owner's connected apps (F004), revoking one
+// once the owner confirms it.
 // The status and the connected-apps view are latest-value snapshots with listeners (the spike echo app's
 // updateStatus/send); the link's open send requests and their changes are passed through as they arrive.
 import { OAuthError, OAuthErrorCode, type FetchLike, type StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { NoStoredSessionError, refreshStoredSession, startSession, UnreadableCredentialError, type SignInOptions } from './bridge-auth.js';
 import type { BridgeTarget } from './bridge.js';
-import { failedView, fetchConnectedApps, type ConnectedAppsView } from './connected-apps.js';
+import { failedView, fetchConnectedApps, revokeConnectedApp, type ConnectedApp, type ConnectedAppsView } from './connected-apps.js';
 import { Keychain, KeychainLockedError, type KeychainOptions } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type Link, type OutboxChange } from './link.js';
 import { failureLine, type Logger } from './logger.js';
+import { revokeAlert, type ConfirmAlert } from './menu.js';
 
 // 'signedOut' follows a browser sign-in that failed or timed out after opening the sign-in page, a start whose
 // Keychain item is not a readable bridge credential, or an "Unlock Keychain…" or a linked app's bridge-session refresh
@@ -68,6 +70,8 @@ export type AppOptions = {
   isOnline?: () => boolean;
   /** The API version the app speaks to the bridge; the shared API_VERSION when omitted, as production does. Tests set another. */
   apiVersion?: number;
+  /** Shows a confirmation alert and resolves with the index of the button the owner chose; production shows the native one. */
+  confirm: (alert: ConfirmAlert) => Promise<number>;
 };
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;
@@ -118,6 +122,10 @@ export class BridgeApp {
   private connectedAppsFetches = 0;
   private connectedAppsInFlight = 0;
   private connectedAppsStartedAtMs = Number.NEGATIVE_INFINITY;
+  // The ids of the connected apps being revoked, kept apart from the fetched view so a fetch landing meanwhile keeps
+  // them, and whether a revoke's confirmation alert is open (only one at a time).
+  private readonly revokingIds = new Set<string>();
+  private alertOpen = false;
   private link: Link | undefined;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
@@ -150,6 +158,11 @@ export class BridgeApp {
     return this.connectedAppsView;
   }
 
+  /** The ids of the connected apps whose revoke is in flight; the menu shows their rows as revoking. */
+  get revoking(): ReadonlySet<string> {
+    return this.revokingIds;
+  }
+
   /** The open send requests the link holds, by requestId; empty while unlinked. */
   get openSendRequests(): ReadonlyMap<string, SendRequestFields> {
     return this.link?.outbox ?? NO_SEND_REQUESTS;
@@ -160,7 +173,10 @@ export class BridgeApp {
     return () => this.listeners.delete(listener);
   }
 
-  /** Each change to the connected-apps view while linked (a fetch's result); a status change publishes the rest. */
+  /**
+   * Each change to the connected-apps view while linked (a fetch's result, or a revoke starting or ending); a status
+   * change publishes the rest.
+   */
   onConnectedApps(listener: ConnectedAppsListener): () => void {
     this.connectedAppsListeners.add(listener);
     return () => this.connectedAppsListeners.delete(listener);
@@ -246,6 +262,40 @@ export class BridgeApp {
     const { connectedAppsGapMs = CONNECTED_APPS_GAP_MS } = this.options;
     if (this.connectedAppsInFlight > 0 || Date.now() - this.connectedAppsStartedAtMs < connectedAppsGapMs) return;
     this.loadConnectedApps();
+  }
+
+  /**
+   * The owner chose "Revoke…" on a connected app's row: asks to confirm (a click while an alert is open is ignored), and
+   * on Revoke shows the row as revoking while the bridge signs the app out. Success drops the row, or for this Mac's own
+   * row signs the app out as when the bridge ends its sign-in; a failure is logged (never the token) and the row comes
+   * back. Either way, while still linked, the list is fetched again.
+   */
+  async revoke(app: ConnectedApp): Promise<void> {
+    if (this.alertOpen) return;
+    this.alertOpen = true;
+    const alert = revokeAlert(app);
+    let chosen: number;
+    try {
+      chosen = await this.options.confirm(alert);
+    } finally {
+      this.alertOpen = false;
+    }
+    const accessToken = this.accessToken;
+    if (chosen !== alert.defaultId || accessToken === undefined) return;
+    const { bridge, fetch, apiVersion, logger } = this.options;
+    this.revokingIds.add(app.id);
+    this.publishConnectedApps();
+    try {
+      await revokeConnectedApp({ bridge, accessToken, fetch, apiVersion }, app.id);
+      if (app.isThisCaller) await this.endRevokedSignIn();
+      else this.dropConnectedApp(app.id);
+    } catch (error) {
+      logger.error(failureLine('revoking a connected app', error));
+    } finally {
+      this.revokingIds.delete(app.id);
+      this.publishConnectedApps();
+      this.loadConnectedApps();
+    }
   }
 
   /** While signing in, opens the same sign-in page once more; finishing on either page completes the sign-in. */
@@ -398,6 +448,13 @@ export class BridgeApp {
     if (this.running) this.updateStatus(status);
   }
 
+  // This Mac's own registration was revoked. A refresh in progress settles first: it either fails now, ending the sign-in
+  // itself, or got tokens the revoke already killed and must not open a link once the sign-in has ended.
+  private async endRevokedSignIn(): Promise<void> {
+    await this.refreshing;
+    await this.endSignIn({ state: 'signedOut', reason: 'bridgeEnded' });
+  }
+
   // A delete that fails is logged (its exit status only), and the sign-out goes on.
   private async forgetCredential(): Promise<void> {
     try {
@@ -464,6 +521,19 @@ export class BridgeApp {
   private showConnectedApps(fetchNumber: number, view: ConnectedAppsView): void {
     if (fetchNumber !== this.connectedAppsFetches || !this.running || this.latest?.state !== 'linked') return;
     this.connectedAppsView = view;
+    this.publishConnectedApps();
+  }
+
+  // A revoked app leaves the list shown at once, before the list is fetched again.
+  private dropConnectedApp(id: string): void {
+    const view = this.connectedAppsView;
+    if (view?.kind === 'loaded') this.connectedAppsView = { ...view, apps: view.apps.filter((app) => app.id !== id) };
+  }
+
+  // While linked only: with no view, the status change that dropped it has published already.
+  private publishConnectedApps(): void {
+    const view = this.connectedAppsView;
+    if (view === undefined) return;
     for (const listener of this.connectedAppsListeners) listener(view);
   }
 

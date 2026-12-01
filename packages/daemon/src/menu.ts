@@ -1,7 +1,7 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
-// Connected Apps section (F004 overview "Menu structure") sits before that separator. Pure, so each state is
-// tested without Electron.
+// Connected Apps section (F004 overview "Menu structure") sits before that separator. Also the confirmation alert a
+// revoke shows. Pure, so each state is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
@@ -14,12 +14,21 @@ import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 export type MenuIcon = 'outline' | 'solid' | 'attention';
 export type MenuView = { items: MenuItemConstructorOptions[]; tooltip: string; icon: MenuIcon };
 /** What the menu's actions do; main.ts wires them to Electron. */
-export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void; unlockKeychain(): void };
+export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void; unlockKeychain(): void; revoke(app: ConnectedApp): void };
 /**
- * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the
- * time now, and the locale and time zone its dates are written in (the system's when omitted; tests pin them).
+ * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the ids of
+ * the apps being revoked, the time now, and the locale and time zone its dates are written in (the system's when
+ * omitted; tests pin them).
  */
-export type ConnectedAppsSection = { view: ConnectedAppsView | undefined; nowMs: number; locale?: string; timeZone?: string };
+export type ConnectedAppsSection = {
+  view: ConnectedAppsView | undefined;
+  revoking?: ReadonlySet<string>;
+  nowMs: number;
+  locale?: string;
+  timeZone?: string;
+};
+/** A confirmation alert, as Electron's dialog.showMessageBox takes it; it answers with the index of the button chosen. */
+export type ConfirmAlert = { type: 'none'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
 
 /**
  * Each icon's @1x file in the package's assets folder; Electron loads the @2x file beside it, and the
@@ -32,7 +41,7 @@ export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
 };
 
 type FixedCopyState = Exclude<AppStatus['state'], 'linked' | 'apiMismatch'>;
-type ActionIntent = Exclude<keyof MenuIntents, 'quit'>;
+type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke'>;
 /** A state's menu copy and icon; a state without an action offers only Quit. */
 type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
@@ -78,6 +87,8 @@ const FIXED_COPY_MENUS: Readonly<Record<FixedCopyState, MenuCopy>> = {
     action: { label: 'Unlock Keychain…', intent: 'unlockKeychain' },
   },
 };
+// The revoke alert's buttons: Revoke is the default (Return), Cancel the cancel button (Escape).
+const REVOKE_BUTTONS = ['Revoke', 'Cancel'];
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
@@ -88,7 +99,7 @@ export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?:
       { label: statusLine, enabled: false },
       { label: detailLine, enabled: false },
       ...actions,
-      ...(status.state === 'linked' ? sectionItems(connectedApps) : []),
+      ...(status.state === 'linked' ? sectionItems(connectedApps, intents) : []),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },
@@ -96,6 +107,21 @@ export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?:
     tooltip: `${APP_TITLE}: ${statusLine}`,
     icon,
   };
+}
+
+/** The alert that confirms revoking this app (F004 overview "Revoke alert"); Revoke is its default button. */
+export function revokeAlert(app: ConnectedApp): ConfirmAlert {
+  const name = displayName(app.name);
+  const { message, detail } = app.isThisCaller
+    ? {
+        message: 'Revoke this Mac?',
+        detail: 'This Mac signs out of the bridge right away and stops receiving send requests. To link it again, choose Sign In… from this menu.',
+      }
+    : {
+        message: `Revoke “${name}”?`,
+        detail: `${name} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
+      };
+  return { type: 'none', message, detail, buttons: REVOKE_BUTTONS, defaultId: 0, cancelId: 1 };
 }
 
 function describe(
@@ -128,14 +154,14 @@ function apiMismatchCopy({ appVersion, bridgeVersion }: Extract<AppStatus, { sta
 }
 
 /** The Connected Apps section: a separator, the disabled label, then the app rows or the view's line. */
-function sectionItems(section: ConnectedAppsSection | undefined): MenuItemConstructorOptions[] {
+function sectionItems(section: ConnectedAppsSection | undefined, intents: MenuIntents): MenuItemConstructorOptions[] {
   if (section?.view === undefined) return [];
-  return [{ type: 'separator' }, { label: SECTION_LABEL, enabled: false }, ...viewItems(section.view, section)];
+  return [{ type: 'separator' }, { label: SECTION_LABEL, enabled: false }, ...viewItems(section.view, section, intents)];
 }
 
-function viewItems(view: ConnectedAppsView, section: ConnectedAppsSection): MenuItemConstructorOptions[] {
+function viewItems(view: ConnectedAppsView, section: ConnectedAppsSection, intents: MenuIntents): MenuItemConstructorOptions[] {
   if (view.kind !== 'loaded') return [disabledLine(VIEW_LINES[view.kind])];
-  const rows = view.apps.length === 0 ? [disabledLine(VIEW_LINES.empty)] : appRows(view.apps, section);
+  const rows = view.apps.length === 0 ? [disabledLine(VIEW_LINES.empty)] : appRows(view.apps, section, intents);
   return view.refreshFailed ? [...rows, disabledLine(VIEW_LINES.refreshFailed)] : rows;
 }
 
@@ -145,18 +171,23 @@ function disabledLine(label: string): MenuItemConstructorOptions {
 
 /**
  * Other apps by last use (newest first; ties by name A–Z, then newest connection), this Mac last. Each row opens a
- * submenu: its disabled connected date, a separator and "Revoke…".
+ * submenu: its disabled connected date, a separator and "Revoke…"; a row being revoked reads "revoking…", disabled,
+ * with no submenu.
  */
-function appRows(apps: ConnectedApp[], section: ConnectedAppsSection): MenuItemConstructorOptions[] {
+function appRows(apps: ConnectedApp[], section: ConnectedAppsSection, intents: MenuIntents): MenuItemConstructorOptions[] {
   const dates = menuDates(section);
   const named = apps.map((app) => ({ app, name: displayName(app.name) }));
   const others = named.filter(({ app }) => !app.isThisCaller).sort((a, b) => b.app.lastUsedAt - a.app.lastUsedAt || a.name.localeCompare(b.name) || b.app.connectedAt - a.app.connectedAt);
   const thisMac = named.filter(({ app }) => app.isThisCaller);
   const tags = duplicateTags(named, dates);
-  return [...others, ...thisMac].map(({ app, name }) => ({
-    label: `${name}${tags.get(app) ?? ''} — ${app.isThisCaller ? 'this Mac' : lastUsedText(section.nowMs - app.lastUsedAt)}`,
-    submenu: [disabledLine(`Connected ${dates.date(app.connectedAt)}`), { type: 'separator' }, { label: 'Revoke…' }],
-  }));
+  return [...others, ...thisMac].map(({ app, name }): MenuItemConstructorOptions => {
+    const label = `${name}${tags.get(app) ?? ''}`;
+    if (section.revoking?.has(app.id)) return disabledLine(`${label} — revoking…`);
+    return {
+      label: `${label} — ${app.isThisCaller ? 'this Mac' : lastUsedText(section.nowMs - app.lastUsedAt)}`,
+      submenu: [disabledLine(`Connected ${dates.date(app.connectedAt)}`), { type: 'separator' }, { label: 'Revoke…', click: () => intents.revoke(app) }],
+    };
+  });
 }
 
 /** The name as rows and alerts show it: no control characters, at most MAX_NAME_LENGTH characters, never empty. */

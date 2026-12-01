@@ -115,7 +115,7 @@ Feature: Connected Apps and Revocation
   # TSM002: Revoking an App
   #---------------------------------------------------------------------------
 
-  @TS004 @happyPath @status_pending
+  @TS004 @happyPath @status_done
   Scenario: Revoking another app signs it out everywhere at once while every other app keeps working
     Given the bridge is running on the emulator suite behind its public address
     And Claude and Claude Code are connected
@@ -136,7 +136,7 @@ Feature: Connected Apps and Revocation
     And the menu still shows "Linked", and an open send request created now reaches the app within 2 seconds
     And the bridge's log names Claude's registration as revoked and contains none of Claude's tokens
 
-  @TS005 @happyPath @status_pending
+  @TS005 @happyPath @status_done
   Scenario: Revoking this Mac from its own menu signs it out at once, and "Sign In…" links it again as a new registration
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

@@ -237,6 +237,7 @@ function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)
     signIn: () => chosen.push('signIn'),
     reopenSignIn: () => chosen.push('reopenSignIn'),
     unlockKeychain: () => chosen.push('unlockKeychain'),
+    revoke: () => chosen.push('revoke'),
   };
   return { intents, chosen };
 }

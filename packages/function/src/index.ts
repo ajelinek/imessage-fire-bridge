@@ -1,5 +1,5 @@
 // The `api` function: Express wiring for OAuth discovery, the authorization server, the MCP endpoint and the
-// Mac app's calls: the /firebase-token exchange and the connected-apps list.
+// Mac app's calls: the /firebase-token exchange, and the connected-apps list and revoke.
 // Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
@@ -13,7 +13,7 @@ import {
   INCOMPATIBLE_API_VERSION_ERROR,
   INCOMPATIBLE_API_VERSION_STATUS,
 } from './api-contract.js';
-import { connectedApps } from './connected-apps.js';
+import { connectedApps, revokeConnectedApp } from './connected-apps.js';
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
@@ -22,6 +22,8 @@ import { hashClientSecret } from './oauth/clients.js';
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
 const signingKey = defineSecret('OAUTH_SIGNING_KEY');
+// A connected app's id: its oauthClients record id, a SHA-256 in hex (oauth/clients.ts clientRef).
+const CONNECTED_APP_ID = /^[0-9a-f]{64}$/;
 
 // Params and secrets only resolve at request time, so the app is built on the first request.
 let server: Express | undefined;
@@ -42,8 +44,9 @@ function buildServer(): Express {
     db,
     adminApp,
   );
-  // v2 resource-server middleware: a verifier OAuthError(InvalidToken) becomes 401 + WWW-Authenticate.
-  const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });
+  // v2 resource-server middleware: a verifier OAuthError(InvalidToken) becomes 401 + WWW-Authenticate. Only tokens
+  // issued for /mcp open it, never the Mac app's base-URL tokens.
+  const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl), expectedResource: mcpUrl });
   // The Mac app's tokens are for the base URL. A connector token (audience /mcp) never opens a Firestore link.
   const appBearer = requireBearerAuth({ verifier: provider, expectedResource: baseUrl });
 
@@ -80,6 +83,7 @@ function buildServer(): Express {
   server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
   server.post('/firebase-token', express.json(), appBearer, mintFirebaseToken);
   server.get('/connected-apps', appBearer, listConnectedApps);
+  server.post('/connected-apps/revoke', express.json(), appBearer, revokeApp);
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
@@ -106,6 +110,25 @@ async function listConnectedApps(req: Request, res: Response): Promise<void> {
   const clientId = req.auth?.clientId;
   if (clientId === undefined) throw new Error('verified access token has no client id');
   res.json({ apiVersion: API_VERSION, apps: await connectedApps(db, clientId) });
+}
+
+// F004: the owner revokes a connected app from the Mac app's menu. apiVersion is a JSON body field, as at /firebase-token.
+async function revokeApp(req: Request, res: Response): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body as { apiVersion?: unknown; id?: unknown } | undefined;
+  if (!acceptsApiVersion(res, body?.apiVersion)) return;
+  const id = body?.id;
+  if (typeof id !== 'string' || !CONNECTED_APP_ID.test(id)) {
+    res.status(400).json({ error: 'invalid_request', error_description: 'id must be a connected app id' });
+    return;
+  }
+  const revoked = await revokeConnectedApp(db, id);
+  if (revoked === undefined) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  console.log(`connected app revoked: client=${revoked.clientId} record=${id} by=${req.auth?.clientId ?? '-'}`);
+  res.json({ revoked: id });
 }
 
 // The Mac app and the bridge must share one API version (D04): a non-integer gets 400, another version 409 naming

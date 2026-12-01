@@ -1,13 +1,14 @@
 // Emulator-suite harness for the Mac app's core: a dedicated test keychain (never the login keychain), the
-// app's process runner recorded, its log lines captured, and a test browser opener that only records the
-// pages it is asked to open. Bridge-side helpers (owner sign-in, consent page, Firestore writes) come from
-// packages/function/test.
+// app's process runner recorded, its log lines captured, a test browser opener that only records the
+// pages it is asked to open, and a stand-in for the native confirmation alert. Bridge-side helpers (owner sign-in,
+// consent page, Firestore writes) come from packages/function/test.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { FetchLike } from '@modelcontextprotocol/client';
@@ -15,7 +16,10 @@ import type { MenuItemConstructorOptions } from 'electron';
 import { expect, onTestFinished, vi } from 'vitest';
 import {
   approvalRedirect,
+  authorizeWith,
   deleteOutboxDocument,
+  emulatorFixture,
+  exchangeForTokens,
   ownerIdToken,
   pendingRequest,
   PUBLIC_BASE_URL,
@@ -26,7 +30,7 @@ import { bridgeTarget } from '../src/bridge.js';
 import { Keychain, KEYCHAIN_SERVICE, runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
 import type { OutboxChange } from '../src/link.js';
 import type { Logger } from '../src/logger.js';
-import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
+import { menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
 
 /** A keychain file in its own temp directory, made for one test and deleted after it. */
 export type TestKeychain = { dir: string; path: string };
@@ -52,10 +56,29 @@ export type LaunchedApp = {
 /**
  * What a test may set for the launch: the sign-in flow timeout, the outage retry delay and the connected-apps list's
  * least gap between fetches, shortened, the bridge's fetch, the check for whether the Mac has a network, the app's API
- * version, and the runner the app's `security` calls go through (recorded either way; the real one when omitted).
+ * version, the confirmation alert (an alertStandIn's; when omitted, any alert fails the step that shows it), and the
+ * runner the app's `security` calls go through (recorded either way; the real one when omitted).
  */
-type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion'> & {
+type LaunchOptions = Partial<Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm'>> & {
   run?: RunProcess;
+};
+/**
+ * The test stand-in for the native confirmation alert: it records each alert the app shows (message, detail, buttons,
+ * default and cancel button) and answers it with the button the step names. One alert is open at a time.
+ */
+export type AlertStandIn = {
+  confirm: AppOptions['confirm'];
+  /** Every alert the app has shown, in order. */
+  shown: ConfirmAlert[];
+  /** The owner chooses this button on the open alert; throws when no open alert has it. */
+  choose(button: string): void;
+};
+/** The bridge's answers to one path, held: each call reaches the bridge, and only its answer waits for release(). */
+export type HeldAnswers = {
+  /** Resolves once the bridge has answered a call to the path (that answer still held). */
+  answered: Promise<void>;
+  /** The held answers reach the app, and later calls to the path are answered at once. */
+  release(): void;
 };
 /**
  * A runner on which the owner cancels macOS's prompt to unlock the keychain: until unlock() (and again from lock()),
@@ -91,6 +114,8 @@ export type SwitchableBridge = {
    * and a body that is not an OAuth error, without reaching the bridge, as a failing bridge answers.
    */
   failWith(status: number, path?: string): void;
+  /** From now on the bridge's answers to calls to this path are held until released (HeldAnswers). */
+  holdAnswers(path: string): HeldAnswers;
   /** From now on every bridge call reaches the bridge again. */
   answerAgain(): void;
   /** From now on the Mac has no network: every bridge call is refused at the connection, and isOnline() is false. */
@@ -117,11 +142,19 @@ const APP_ITEM = ['-s', KEYCHAIN_SERVICE, '-a', APP_KEYCHAIN_ACCOUNT];
 // Unlocks only the throwaway test keychain; it is not an app secret.
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
-const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {} };
+const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {}, revoke: () => {} };
 /** The menu's dates and times are formatted for en-US in UTC (F004 specs). */
 export const MENU_DATES = { locale: 'en-US', timeZone: 'UTC' } as const;
 /** An open send request reaches the linked app within this long of being created (F003 overview). */
 const REALTIME_BUDGET_MS = 2_000;
+/** Served by the Hosting emulator from hosting/emulator-test/claude-client.json, with the client name "Claude" (F004 specs). */
+export const CLAUDE_ID = emulatorFixture('claude-client.json');
+/** The first fetch of the connected-apps list lands within this long of the link opening. */
+export const LIST_WAIT_MS = 5_000;
+// firebase-tools writes everything the emulators log, the function's console lines included, to firebase-debug.log in
+// the directory `firebase emulators:exec` runs in (the repo root, where `pnpm test` runs it), and deletes it once the
+// run succeeds.
+const BRIDGE_LOG = fileURLToPath(new URL('../../../firebase-debug.log', import.meta.url));
 /** The emulator bridge's access-token lifetime: emulator-env.mjs forces ACCESS_TOKEN_TTL_SECONDS to 5 on every run. */
 export const EMULATOR_TOKEN_LIFETIME_S = 5;
 /** A sign-in a test expects never to begin times out this soon, so one that does fails the test quickly. */
@@ -185,6 +218,21 @@ export async function storedTokens(keychain: TestKeychain): Promise<TokenPair> {
   const tokens = item?.['tokens'] as Partial<TokenPair> | undefined;
   if (!tokens?.access_token || !tokens.refresh_token) throw new Error('the Keychain item holds no bridge tokens');
   return { access_token: tokens.access_token, refresh_token: tokens.refresh_token };
+}
+
+/** A token pair the Keychain item came to hold, and when the test saw it there. */
+export type SeenPair = { tokens: TokenPair; at: number };
+
+/** The token pair the Keychain item holds once it no longer holds `previous`, and when that was seen. */
+export function waitForNewTokens(keychain: TestKeychain, previous: TokenPair): Promise<SeenPair> {
+  return vi.waitFor(
+    async () => {
+      const tokens = await storedTokens(keychain);
+      if (tokens.access_token === previous.access_token) throw new Error(`the Keychain still holds the same access token after ${REFRESH_WAIT_MS} ms`);
+      return { tokens, at: Date.now() };
+    },
+    { timeout: REFRESH_WAIT_MS, interval: 100 },
+  );
 }
 
 /** The client id of the registration the app keeps in its Keychain item. */
@@ -252,6 +300,7 @@ function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: L
     resolveFirstOpen(url);
   }
   const app = new BridgeApp({
+    confirm: unexpectedAlert,
     ...options,
     bridge: bridgeTarget('emulator'),
     keychain: { path: keychain.path, run: recordedRun },
@@ -341,12 +390,26 @@ export async function switchableBridge(): Promise<SwitchableBridge> {
   function answerAgain(): void {
     keeps = () => false;
   }
+  function holdAnswers(path: string): HeldAnswers {
+    let bridgeAnswered: () => void = () => {};
+    let release: () => void = () => {};
+    const answered = new Promise<void>((resolve) => (bridgeAnswered = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    keepFromBridge(path, async (target, init) => {
+      const answer = await fetch(target, init);
+      bridgeAnswered();
+      await released;
+      return answer;
+    });
+    return { answered, release };
+  }
   return {
     fetch: bridgeFetch,
     calledPaths,
     isOnline: () => online,
     stopAnswering,
     failWith: (status, path) => keepFromBridge(path, () => Promise.resolve(new Response(FAILING_BRIDGE_BODY, { status }))),
+    holdAnswers,
     answerAgain,
     dropNetwork() {
       online = false;
@@ -362,6 +425,28 @@ export async function switchableBridge(): Promise<SwitchableBridge> {
 /** How many bridge-session refreshes (token requests) the app has sent through this stand-in so far. */
 export function tokenRequestCount(bridge: SwitchableBridge): number {
   return bridge.calledPaths.filter((path) => path === TOKEN_ENDPOINT_PATH).length;
+}
+
+/** A confirmation alert stand-in (AlertStandIn) for the launch options. */
+export function alertStandIn(): AlertStandIn {
+  const shown: ConfirmAlert[] = [];
+  let answer: ((button: number) => void) | undefined;
+  function confirm(alert: ConfirmAlert): Promise<number> {
+    shown.push(alert);
+    return new Promise<number>((resolve) => (answer = resolve));
+  }
+  function choose(button: string): void {
+    const index = shown.at(-1)?.buttons.indexOf(button) ?? -1;
+    if (answer === undefined || index < 0) throw new Error(`no open alert has a "${button}" button`);
+    answer(index);
+    answer = undefined;
+  }
+  return { confirm, shown, choose };
+}
+
+/** The F002 sign-in for this client: the owner approves on the consent page and the client exchanges its code. */
+export async function signIn(clientId: string, idToken: string): Promise<TokenPair> {
+  return exchangeForTokens(clientId, await authorizeWith(clientId, idToken));
 }
 
 /** The owner signs in on the launched app's consent page; resolves once the app is linked. */
@@ -504,19 +589,44 @@ export function clickMenuItem(item: MenuItemConstructorOptions | undefined): voi
   (item.click as () => void)();
 }
 
-/** Clicks the enabled menu item with this label, as the owner would; resolves once the app has acted on it. */
-export async function chooseFromMenu(app: BridgeApp, label: string): Promise<void> {
+/**
+ * Clicks the enabled menu item with this label (given `submenuItem`, that item in its submenu), as the owner would;
+ * resolves once the app has acted on it.
+ */
+export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string): Promise<void> {
   const actions: Promise<void>[] = [];
   const { items } = currentMenu(app, {
     quit: () => actions.push(app.quit()),
     signIn: () => actions.push(app.signIn()),
     reopenSignIn: () => actions.push(app.reopenSignIn()),
     unlockKeychain: () => actions.push(app.unlockKeychain()),
+    revoke: (connected) => actions.push(app.revoke(connected)),
   });
-  const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
-  if (!item) throw new Error(`the menu has no enabled "${label}" item`);
-  clickMenuItem(item);
+  const item = enabledItem(items, label);
+  clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
   await Promise.all(actions);
+}
+
+/** The Connected Apps section's rows the menu shows: between its header and the next separator. */
+export function appRowsShown(app: BridgeApp): MenuLine[] {
+  const lines = menuLinesShown(app);
+  const rows = lines.slice(lines.findIndex(({ line }) => line === 'Connected Apps') + 1);
+  return rows.slice(0, rows.findIndex(({ line }) => line === '(separator)'));
+}
+
+/** Resolves once the Connected Apps section's rows read `rows`, in order, failing after `timeoutMs`. */
+export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number): Promise<void> {
+  return vi.waitFor(() => expect(appRowsShown(app).map(({ line }) => line)).toEqual(rows), { timeout: timeoutMs, interval: 50 });
+}
+
+/** How much the bridge has logged so far: where bridgeLogSince starts reading. */
+export async function bridgeLogSize(): Promise<number> {
+  return (await stat(BRIDGE_LOG)).size;
+}
+
+/** What the bridge (every emulator, the function included) has logged in this run since `offset` (the whole log when omitted). */
+export async function bridgeLogSince(offset = 0): Promise<string> {
+  return (await readFile(BRIDGE_LOG)).subarray(offset).toString('utf8');
 }
 
 /** This consent page shows the app's name as the client asking for access. */
@@ -564,9 +674,20 @@ export async function filesContaining(dir: string, values: string[]): Promise<st
   return found;
 }
 
+function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuItemConstructorOptions {
+  const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
+  if (!item) throw new Error(`the menu has no enabled "${label}" item`);
+  return item;
+}
+
+/** The launch's alert when the test names none: a step that shows one fails. */
+function unexpectedAlert(alert: ConfirmAlert): Promise<number> {
+  return Promise.reject(new Error(`no step expects the alert "${alert.message}"`));
+}
+
 function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
   if (app.status === undefined) throw new Error('the app has published no status yet');
-  return menuFor(app.status, intents, { view: app.connectedApps, nowMs: Date.now(), ...MENU_DATES });
+  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES });
 }
 
 /** A loopback port nothing listens on: the OS assigns a free one, and it is closed again at once. */

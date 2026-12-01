@@ -7,10 +7,7 @@
 // 2.5 s on the emulator's 5 s tokens) refetches the list, the least gap between fetches shortened.
 import { expect, test, vi } from 'vitest';
 import {
-  authorizeWith,
   clearClientRecords,
-  emulatorFixture,
-  exchangeForTokens,
   type HttpExchange,
   ownerIdToken,
   recordingFetch,
@@ -18,33 +15,33 @@ import {
   registerClient,
   writeClientRecord,
 } from '../../function/test/support.js';
-import type { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import {
+  appRowsShown,
+  CLAUDE_ID,
   linkOwner,
+  LIST_WAIT_MS,
   MENU_DATES,
   menuIconShown,
   menuLinesShown,
   menuShown,
   REFRESH_WAIT_MS,
+  signIn,
   storedTokens,
   switchableBridge,
   tokenRequestCount,
   type MenuLine,
+  waitForAppRows,
   withLaunchedApp,
 } from './support.js';
 
 const MINUTE_MS = 60 * 1_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
-// Served by the Hosting emulator from hosting/emulator-test/claude-client.json, with the client name "Claude".
-const CLAUDE_ID = emulatorFixture('claude-client.json');
 // The return address both test clients register (function test support).
 const RETURN_ADDRESS = '127.0.0.1:7777';
 // The fields each listed app carries, and nothing else.
 const LISTED_FIELDS = ['connectedAt', 'id', 'isThisCaller', 'lastUsedAt', 'name'];
-// The first fetch of the list lands within this long of the link opening.
-const LIST_WAIT_MS = 5_000;
 // The least gap between the starts of two list fetches in TS003: under the emulator's 2.5 s refresh period, so each
 // bridge-session refresh refetches the list.
 const SHORT_FETCH_GAP_MS = 1_000;
@@ -229,23 +226,6 @@ test('within a minute of the last list fetch, menu opens and bridge-session refr
     { fetch: bridge.fetch },
   );
 });
-
-/** The Connected Apps section's rows the menu shows: between its header and the next separator. */
-function appRowsShown(app: BridgeApp): MenuLine[] {
-  const lines = menuLinesShown(app);
-  const rows = lines.slice(lines.findIndex(({ line }) => line === 'Connected Apps') + 1);
-  return rows.slice(0, rows.findIndex(({ line }) => line === '(separator)'));
-}
-
-/** Resolves once the Connected Apps section's rows read `rows`, in order, failing after `timeoutMs`. */
-function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number): Promise<void> {
-  return vi.waitFor(() => expect(appRowsShown(app).map(({ line }) => line)).toEqual(rows), { timeout: timeoutMs, interval: 50 });
-}
-
-/** The F002 sign-in for this client: the owner approves on the consent page and the client exchanges its code. */
-async function signIn(clientId: string, idToken: string): Promise<{ access_token: string; refresh_token: string }> {
-  return exchangeForTokens(clientId, await authorizeWith(clientId, idToken));
-}
 
 /** Writes when this app connected and was last used to its bridge record, as an administrator; a registration also gets its creation time. */
 function setTimes(clientId: string, { connectedAt, lastUsedAt }: Times, { registeredAt }: { registeredAt?: number } = {}): Promise<void> {

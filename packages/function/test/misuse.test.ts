@@ -61,6 +61,12 @@ const MISUSES: Misuse[] = [
     attempt: async ({ clientId }) => postMcp(`Bearer ${await forgedAccessToken(clientId)}`),
     refusal: expectInvalidToken,
   },
+  {
+    // F004 decision Q6: the MCP endpoint takes only tokens issued for its own address, never the Mac app's audience.
+    misuse: "calls a tool with an access token issued for the bridge's base address",
+    attempt: async ({ idToken }) => postMcp(`Bearer ${(await connectWith(idToken, PUBLIC_BASE_URL)).tokens.access_token}`),
+    refusal: expectInvalidToken,
+  },
 ];
 
 // The Mac app asks for the bridge's base-URL audience; a connector's tokens are for the /mcp address.
