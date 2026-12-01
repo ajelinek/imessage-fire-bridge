@@ -92,3 +92,5 @@
 {"type":"gate","ts":"2026-12-01T02:06:49Z","step":21,"check":"green","layers":{"unit":"pass 60/60 (function cimd-allowance + cimd-fetch 51, daemon menu 9; d223)","integration":"pass 149/149 (pnpm test on emulator: function 90/90, daemon 59/59; d224)","lint":"pass (pnpm typecheck 2/2; d225)","build":"pass (pnpm build + check:package; d226)"},"repair_rounds":0,"result":"pass"}
 {"type":"step_complete","ts":"2026-12-01T02:06:49Z","step":21,"phase":"final green check","prev_commit":"6f35e45","summary":"all four layers green at 6f35e45 in round 0; no changes"}
 {"type":"step_complete","ts":"2026-12-01T02:06:49Z","step":22,"phase":"mark done","prev_commit":"6f35e45","summary":"main HEAD 2b3c367 equals synced base; Step 20 CLEAN (d222) and Step 21 green on 6f35e45; overview status done; D10 F003 marked 🟢"}
+{"type":"step_complete","ts":"2026-12-01T02:07:11Z","step":23,"phase":"merge","prev_commit":"3bef672","summary":"git merge --no-ff into main -> 5830f06; no conflict; merge tree aa08588 equals the Step 21-validated tree"}
+{"type":"run_complete","ts":"2026-12-01T02:07:11Z","step":24,"prev_commit":"5830f06"}
