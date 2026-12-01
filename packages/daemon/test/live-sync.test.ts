@@ -8,6 +8,8 @@ import {
   clearCloudCopy,
   cloudCopy,
   expectTimeBetween,
+  GROUP_MEMBER,
+  JANE,
   linkOwner,
   menuShown,
   OUTAGE_RETRY_MS,
@@ -20,7 +22,6 @@ import {
 } from './support.js';
 import { attributedBody, MEDIUM_BLOB, MEDIUM_TEXT, SHORT_BLOB, SHORT_TEXT, textOfBytes } from './attributed-body-fixtures.js';
 
-const JANE = '+15551234567';
 // The owner's reply comes this long after Jane's text (its sent time; the test does not wait).
 const REPLY_AFTER_MS = 30_000;
 const PUSH_PATH = '/trpc/sync.pushMessages';
@@ -30,6 +31,8 @@ const ATTACHMENT_PLACEHOLDER = '\uFFFC';
 const EMOJI_TEXT = 'On my way 🚗💨 see you at 7 🍝👍🏽';
 const TEXT_200_BYTES = textOfBytes(200);
 const TEXT_70000_BYTES = textOfBytes(70_000);
+// A photo with no text: the attachment flag set, and only the attachment placeholder as text.
+const PHOTO = { text: ATTACHMENT_PLACEHOLDER, attachment: true };
 
 // @TS002's Examples: how each message is stored in chat.db (text column, attributedBody) and the text it syncs as.
 const TEXT_FORMS: { form: string; text: string | null; attributedBody?: Buffer; expected: string | null }[] = [
@@ -39,12 +42,9 @@ const TEXT_FORMS: { form: string; text: string | null; attributedBody?: Buffer; 
   { form: 'with emoji', text: null, attributedBody: attributedBody(EMOJI_TEXT), expected: EMOJI_TEXT },
   { form: 'longer than 127 bytes', text: null, attributedBody: attributedBody(TEXT_200_BYTES), expected: TEXT_200_BYTES },
   { form: 'longer than 65,535 bytes', text: null, attributedBody: attributedBody(TEXT_70000_BYTES), expected: TEXT_70000_BYTES },
-  { form: 'that is only a photo', text: ATTACHMENT_PLACEHOLDER, attributedBody: attributedBody(ATTACHMENT_PLACEHOLDER), expected: null },
+  { form: 'that is only a photo', text: PHOTO.text, expected: null },
 ];
 
-const GROUP_MEMBER = '+15550001111';
-// A photo with no text: the attachment flag set, and only the attachment placeholder as text.
-const PHOTO = { text: ATTACHMENT_PLACEHOLDER, attributedBody: attributedBody(ATTACHMENT_PLACEHOLDER), attachment: true };
 // A service chat.db might name that the app does not know.
 const UNKNOWN_SERVICE = 'NotAService';
 // @TS003's Examples: the chat (its service, and whether it is a group with GROUP_MEMBER too), the message, and the service it syncs with.
@@ -53,7 +53,7 @@ const SERVICES: { chat: string; chatService: string; group: boolean; message: st
   { chat: 'a one-to-one RCS chat', chatService: 'RCS', group: false, message: 'text', photo: false, service: 'RCS' },
   { chat: 'a one-to-one SMS chat', chatService: 'SMS', group: false, message: 'text', photo: false, service: 'SMS' },
   { chat: 'a one-to-one SMS chat', chatService: 'SMS', group: false, message: 'photo with no text', photo: true, service: 'MMS' },
-  { chat: 'an unnamed SMS group chat that also has +15550001111', chatService: 'SMS', group: true, message: 'text', photo: false, service: 'MMS' },
+  { chat: `an unnamed SMS group chat that also has ${GROUP_MEMBER}`, chatService: 'SMS', group: true, message: 'text', photo: false, service: 'MMS' },
 ];
 
 test("a text from Jane and the owner's reply each reach the cloud copy within seconds, filed under their chat with Jane's name @TS001 @happyPath", async () => {

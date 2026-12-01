@@ -7,11 +7,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import type { MessageSyncPaths } from '../src/sync.js';
 import {
-  bridgeLogSince,
+  bridgeLogLinesWithin,
   bridgeLogSize,
   clearCloudCopy,
+  CLOUD_COPY_POLL_MS,
   cloudCopy,
+  GROUP_MEMBER,
+  JANE,
   linkOwner,
+  remainingBudgetMs,
+  SYNC_PUSHED_PREFIX,
   syncedWithinBudget,
   watchCloudCopy,
   withLaunchedApp,
@@ -21,12 +26,11 @@ import {
   type FixtureChat,
   type FixtureMessages,
   type LaunchedApp,
+  type SyncedDocument,
   type TestKeychain,
   type WrittenMessage,
 } from './support.js';
 
-const JANE = '+15551234567';
-const HIKER = '+15550001111';
 const TEXT_COUNT = 450;
 // One text in this many gets a tapback, written right after it.
 const TAPBACK_EVERY = 10;
@@ -38,10 +42,8 @@ const PAUSED_CHECK_MS = 2_000;
 const CATCH_UP_BUDGET_MS = 15_000;
 // The bridge takes at most this many messages per sync call.
 const MAX_MESSAGES_PER_CALL = 200;
-// How long the test waits for the bridge's log to show every sync call.
-const BRIDGE_LOG_WAIT_MS = 5_000;
-// The bridge's line for a sync call; the emulator's log repeats the line's text within one log line.
-const SYNC_PUSHED_LINE = /sync pushed: messages=(\d+) /;
+// The bridge's line for a sync call, with its message count.
+const SYNC_PUSHED_LINE = new RegExp(`${SYNC_PUSHED_PREFIX} messages=(\\d+) `);
 
 /** The app as linked for a row, its keychain, its launch options, and the stand-in for the system's power notices. */
 type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
@@ -88,7 +90,7 @@ test.each(PAUSES)(
     await withMacFixture(async (mac) => {
       // And the Mac's Messages database holds a one-to-one iMessage chat with Jane and an iMessage group "Hiking Crew".
       const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
-      const crew = mac.messages.groupChat([JANE, HIKER], 'iMessage', 'Hiking Crew');
+      const crew = mac.messages.groupChat([JANE, GROUP_MEMBER], 'iMessage', 'Hiking Crew');
       const power = new EventEmitter();
       const options = { messageSync: { ...mac.appOptions.messageSync, pollMs: POLL_BEYOND_SCENARIO_MS, power } };
       // And the app is linked as the owner.
@@ -175,14 +177,14 @@ function caughtUp(
   reader: CloudCopyReader,
   texts: WrittenMessage[],
   resumedAtMs: number,
-): Promise<Map<string, Record<string, unknown>>> {
+): Promise<Map<string, SyncedDocument>> {
   return vi.waitFor(
     async () => {
       const messages = await cloudCopy('messages');
       expect(texts.filter(({ guid }) => !messages.has(guid) || !reader.added.has(guid)).length).toBe(0);
       return messages;
     },
-    { timeout: Math.max(0, resumedAtMs + CATCH_UP_BUDGET_MS - Date.now()), interval: 250 },
+    { timeout: remainingBudgetMs(resumedAtMs, CATCH_UP_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
   );
 }
 
@@ -197,13 +199,9 @@ function snapshotsWithAGap(reader: CloudCopyReader, written: WrittenMessage[]): 
 
 // The message count of each sync call in the bridge's log since the offset, once they add up to the expected total.
 function pushedPerCall(logOffset: number, total: number): Promise<number[]> {
-  return vi.waitFor(
-    async () => {
-      const lines = (await bridgeLogSince(logOffset)).split('\n');
-      const counts = lines.flatMap((line) => SYNC_PUSHED_LINE.exec(line)?.slice(1).map(Number) ?? []);
-      expect(counts.reduce((sum, count) => sum + count, 0)).toBe(total);
-      return counts;
-    },
-    { timeout: BRIDGE_LOG_WAIT_MS, interval: 250 },
-  );
+  return bridgeLogLinesWithin(logOffset, (lines) => {
+    const counts = lines.flatMap((line) => SYNC_PUSHED_LINE.exec(line)?.slice(1).map(Number) ?? []);
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(total);
+    return counts;
+  });
 }

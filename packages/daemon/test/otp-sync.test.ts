@@ -3,9 +3,7 @@
 // (sync-support's withMacFixture): a chat.db in a temp folder, written by the test as Messages would. The cloud copy is
 // read as an administrator on the Firestore emulator.
 import { expect, test } from 'vitest';
-import { clearCloudCopy, linkOwner, syncedWithinBudget, withLaunchedApp, withMacFixture } from './support.js';
-
-const JANE = '+15551234567';
+import { clearCloudCopy, JANE, linkOwner, syncedWithinBudget, withLaunchedApp, withMacFixture } from './support.js';
 
 // @TS005's Examples: who sends the text (the other person in a one-to-one chat with them, or the owner to them), the
 // text, the service, and whether it is flagged as a one-time code.

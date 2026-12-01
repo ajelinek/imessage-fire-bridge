@@ -8,13 +8,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { deleteApp, initializeApp } from 'firebase/app';
-import { collection, connectFirestoreEmulator, getFirestore, onSnapshot } from 'firebase/firestore';
+import { deleteApp } from 'firebase/app';
+import { collection, onSnapshot } from 'firebase/firestore';
 import { expect, vi } from 'vitest';
-import { BRIDGE_DATABASE_ID, WEB_CONFIG } from '../../function/src/web-config.js';
-import { collectionDocuments, deleteDocuments, type FirestoreDocument } from '../../function/test/support.js';
+import { collectionDocuments, deleteDocuments, EMULATOR_OWNER_TOKEN, emulatorApp, type FirestoreDocument } from '../../function/test/support.js';
 import type { AppOptions } from '../src/app.js';
-import { bridgeTarget, type BridgeTarget } from '../src/bridge.js';
 
 /** A chat row in the fixture chat.db, with the handles linked to it. */
 export type FixtureChat = { rowid: number; guid: string; service: string; handles: FixtureHandle[] };
@@ -50,8 +48,10 @@ type MessageOptions = {
   from?: string;
   sentAtMs?: number;
 };
+/** A value node:sqlite binds to a statement parameter or reads from a column. */
+type SqlValue = string | number | bigint | Uint8Array | null;
 /** A message row's own columns, by chat.db's column names. */
-type RowColumns = Record<string, string | number | bigint | Uint8Array | null>;
+type RowColumns = Record<string, SqlValue>;
 
 // chat.db's times are nanoseconds from 2001-01-01 (Apple epoch).
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
@@ -82,10 +82,16 @@ const ADDRESS_BOOK_SCHEMA = `
   CREATE TABLE ZABCDPHONENUMBER (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZFULLNUMBER TEXT);
   CREATE TABLE ZABCDEMAILADDRESS (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZADDRESS TEXT);
 `;
-// The Firestore emulator's administrator token: a listener with it bypasses the security rules.
-const EMULATOR_ADMIN_TOKEN = 'owner';
 // Within this long of a row's write, its message is in the cloud copy (F005).
 const SYNC_BUDGET_MS = 5_000;
+// How often the cloud copy is read while a test waits for it.
+export const CLOUD_COPY_POLL_MS = 100;
+// The bridge's line for a sync call; the emulator's log repeats the line's text within one log line.
+export const SYNC_PUSHED_PREFIX = 'sync pushed:';
+// Fixture handles shared by the F005 tests: Jane's, the number on her Contacts card "(555) 123-4567", and a second
+// member's, which has no card.
+export const JANE = '+15551234567';
+export const GROUP_MEMBER = '+15550001111';
 
 /**
  * The fixture chat.db, kept open for writing as Messages keeps it (WAL mode, so each write also touches chat.db-wal);
@@ -210,7 +216,7 @@ export class FixtureMessages {
     return { rowid, guid, sentAtMs: sent, writtenAtMs };
   }
 
-  private insert(sql: string, ...values: (string | number | bigint | Uint8Array | null)[]): number {
+  private insert(sql: string, ...values: SqlValue[]): number {
     return Number(this.db.prepare(sql).run(...values).lastInsertRowid);
   }
 }
@@ -260,10 +266,7 @@ export async function clearCloudCopy(): Promise<void> {
 
 /** Starts a test reader on the cloud copy's messages; resolves once it has its first snapshot. */
 export async function watchCloudCopy(): Promise<CloudCopyReader> {
-  const app = initializeApp(WEB_CONFIG, `test-reader-${randomUUID()}`);
-  const db = getFirestore(app, BRIDGE_DATABASE_ID);
-  const { host, port } = (bridgeTarget('emulator').emulators as NonNullable<BridgeTarget['emulators']>).firestore;
-  connectFirestoreEmulator(db, host, port, { mockUserToken: EMULATOR_ADMIN_TOKEN });
+  const { app, db } = emulatorApp(EMULATOR_OWNER_TOKEN);
   const snapshots: Set<string>[] = [];
   const added = new Map<string, number>();
   let unsubscribe = (): void => {};
@@ -296,16 +299,20 @@ export async function cloudCopy(collection: 'messages' | 'chats'): Promise<Map<s
 
 /** Resolves with this document of the cloud copy once it is there, failing if it is not within the sync budget of `sinceMs`. */
 export async function syncedWithinBudget(collection: 'messages' | 'chats', id: string, sinceMs: number): Promise<{ document: SyncedDocument; foundAtMs: number }> {
-  const remainingMs = Math.max(0, sinceMs + SYNC_BUDGET_MS - Date.now());
   const document = await vi.waitFor(
     async () => {
       const found = (await cloudCopy(collection)).get(id);
       expect(found, `${collection}/${id} in the cloud copy`).toBeDefined();
       return found as SyncedDocument;
     },
-    { timeout: remainingMs, interval: 100 },
+    { timeout: remainingBudgetMs(sinceMs, SYNC_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
   );
   return { document, foundAtMs: Date.now() };
+}
+
+/** How much of this budget, counted from `sinceMs`, is left now (0 once it has passed). */
+export function remainingBudgetMs(sinceMs: number, budgetMs: number): number {
+  return Math.max(0, sinceMs + budgetMs - Date.now());
 }
 
 /** An epoch-ms time as chat.db stores it: Apple-epoch nanoseconds. */

@@ -3,12 +3,10 @@
 // (sync-support's withMacFixture): a chat.db and an AddressBook source database in temp folders, written by the test as
 // Messages and Contacts would. The cloud copy is read as an administrator on the Firestore emulator.
 import { expect, test } from 'vitest';
-import { clearCloudCopy, cloudCopy, linkOwner, syncedWithinBudget, withLaunchedApp, withMacFixture } from './support.js';
+import { clearCloudCopy, cloudCopy, GROUP_MEMBER, JANE, linkOwner, syncedWithinBudget, withLaunchedApp, withMacFixture } from './support.js';
 
-const JANE = '+15551234567';
 const BOB = 'bob@example.com';
 const ACME = '+15559876543';
-const NO_CARD = '+15550001111';
 const JOINER = '+15550002222';
 
 test('a group chat lists each person by their Contacts name, and its renames, photo changes and tapbacks add no messages @TS004 @happyPath', async () => {
@@ -20,7 +18,7 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
     mac.contacts.addCard({ first: 'Bob', last: 'Smith', emails: ['Bob@Example.com'] });
     mac.contacts.addCard({ organization: 'Acme Dental', phones: ['+1 555-987-6543'] });
     // And the Mac's Messages database holds an iMessage group chat named "Hiking Crew" with these 4 handles.
-    const chat = mac.messages.groupChat([JANE, BOB, ACME, NO_CARD], 'iMessage', 'Hiking Crew');
+    const chat = mac.messages.groupChat([JANE, BOB, ACME, GROUP_MEMBER], 'iMessage', 'Hiking Crew');
 
     // And the app is linked as the owner.
     await withLaunchedApp(async (launched) => {
@@ -35,7 +33,7 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
         mac.messages.leave(chat, JOINER),
         mac.messages.rename(chat, BOB, 'Trail Crew'),
       ];
-      const snacks = mac.messages.write(chat, { from: NO_CARD, text: "I'll bring snacks" });
+      const snacks = mac.messages.write(chat, { from: GROUP_MEMBER, text: "I'll bring snacks" });
       const seeYou = mac.messages.write(chat, { from: JANE, text: 'See you there' });
 
       // Then within 5 seconds of Jane's text the cloud copy holds exactly 3 messages for that chat, all with isOtp false.
@@ -44,7 +42,7 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
       const inChat = [...messages].filter(([, message]) => message['chatGuid'] === chat.guid);
       expect(inChat.map(([guid]) => guid).sort()).toEqual([trailhead.guid, snacks.guid, seeYou.guid].sort());
       expect(messages.get(trailhead.guid)).toMatchObject({ text: 'Trailhead at 8?', senderHandle: BOB, senderName: 'Bob Smith', isOtp: false });
-      expect(messages.get(snacks.guid)).toMatchObject({ text: "I'll bring snacks", senderHandle: NO_CARD, senderName: null, isOtp: false });
+      expect(messages.get(snacks.guid)).toMatchObject({ text: "I'll bring snacks", senderHandle: GROUP_MEMBER, senderName: null, isOtp: false });
       expect(messages.get(seeYou.guid)).toMatchObject({ text: 'See you there', senderHandle: JANE, senderName: 'Jane Doe', isOtp: false });
 
       // And no message in the cloud copy is the tapback, the photo change, the member joining, the member leaving or the rename.
@@ -60,12 +58,12 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
         { handle: JANE, name: 'Jane Doe' },
         { handle: BOB, name: 'Bob Smith' },
         { handle: ACME, name: 'Acme Dental' },
-        { handle: NO_CARD, name: null },
+        { handle: GROUP_MEMBER, name: null },
       ];
       expect([...(stored?.['participants'] as { handle: string }[])].sort(byHandle)).toEqual(participants.sort(byHandle));
 
       // And its participantHandles hold exactly those 4 handles.
-      expect([...(stored?.['participantHandles'] as string[])].sort()).toEqual([JANE, BOB, ACME, NO_CARD].sort());
+      expect([...(stored?.['participantHandles'] as string[])].sort()).toEqual([JANE, BOB, ACME, GROUP_MEMBER].sort());
     }, mac.appOptions);
   });
 });

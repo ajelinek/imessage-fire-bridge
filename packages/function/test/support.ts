@@ -88,8 +88,10 @@ const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
 const FIRESTORE_EMULATOR = { host: '127.0.0.1', port: 8080 };
 const FIRESTORE_EMULATOR_API = `http://${FIRESTORE_EMULATOR.host}:${FIRESTORE_EMULATOR.port}/v1`;
 const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/${BRIDGE_DATABASE_ID}/documents`;
-// The emulators' admin credential (bypasses security rules).
-const EMULATOR_OWNER_HEADERS = { authorization: 'Bearer owner' };
+// The emulators' admin credential (bypasses security rules): sent as a bearer token to the REST API, and as the mock
+// user token of a client Firestore (emulatorApp).
+export const EMULATOR_OWNER_TOKEN = 'owner';
+const EMULATOR_OWNER_HEADERS = { authorization: `Bearer ${EMULATOR_OWNER_TOKEN}` };
 // Documents asked for per page of a listing (the emulator may return fewer, with a token for the next page).
 const RECORD_PAGE_SIZE = 1_000;
 const AUTH_EMULATOR_ADMIN = `${AUTH_EMULATOR_URL}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
@@ -681,13 +683,14 @@ async function emulatorSession(signIn: (auth: Auth) => Promise<UserCredential>):
 }
 
 // A client Firebase app on the Auth emulator, with Firestore on the bridge's database, uniquely named so sign-ins never
-// share state; the caller owns its lifetime and deletes it.
-function emulatorApp(): { app: FirebaseApp; auth: Auth; db: Firestore } {
+// share state; the caller owns its lifetime and deletes it. Given a mock user token (EMULATOR_OWNER_TOKEN for an
+// administrator), Firestore sends it as that user.
+export function emulatorApp(mockUserToken?: string): { app: FirebaseApp; auth: Auth; db: Firestore } {
   const app = initializeApp(WEB_CONFIG, `test-${randomUUID()}`);
   const auth = getAuth(app);
   connectAuthEmulator(auth, AUTH_EMULATOR_URL, { disableWarnings: true });
   const db = getFirestore(app, BRIDGE_DATABASE_ID);
-  connectFirestoreEmulator(db, FIRESTORE_EMULATOR.host, FIRESTORE_EMULATOR.port);
+  connectFirestoreEmulator(db, FIRESTORE_EMULATOR.host, FIRESTORE_EMULATOR.port, mockUserToken === undefined ? {} : { mockUserToken });
   return { app, auth, db };
 }
 

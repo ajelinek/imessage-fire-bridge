@@ -635,6 +635,15 @@ export async function bridgeLogSince(offset = 0): Promise<string> {
   return (await readFile(BRIDGE_LOG)).subarray(offset).toString('utf8');
 }
 
+// How long a log may take to show a line the test expects, and how often the bridge's log is read meanwhile.
+export const LOG_WAIT_MS = 5_000;
+const BRIDGE_LOG_POLL_MS = 250;
+
+/** The result of this check on the bridge's log lines since `offset`, once it stops throwing; fails if that is not within LOG_WAIT_MS. */
+export function bridgeLogLinesWithin<T>(offset: number, check: (lines: string[]) => T): Promise<T> {
+  return vi.waitFor(async () => check((await bridgeLogSince(offset)).split('\n')), { timeout: LOG_WAIT_MS, interval: BRIDGE_LOG_POLL_MS });
+}
+
 /** This consent page shows the app's name (this Mac app's unless another is given) as the client asking for access. */
 export function expectConsentPageShowsAppName(html: string, name = APP_NAME): void {
   expect(html).toContain(`<span class="client" id="client">${name}</span>`);

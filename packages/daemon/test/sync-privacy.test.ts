@@ -7,21 +7,21 @@ import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { expect, test, vi } from 'vitest';
 import { ownerClaimSession } from '../../function/test/support.js';
 import {
-  bridgeLogSince,
+  bridgeLogLinesWithin,
   bridgeLogSize,
   clearCloudCopy,
   cloudCopy,
   linkOwner,
+  LOG_WAIT_MS,
   registeredClientId,
   storedTokens,
+  SYNC_PUSHED_PREFIX,
   syncedWithinBudget,
   withLaunchedApp,
   withMacFixture,
 } from './support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
 
-// How long the bridge's log may take to show the pass's line once its messages are in the cloud copy.
-const BRIDGE_LOG_WAIT_MS = 5_000;
 const DENIED = { code: 'permission-denied' };
 
 /** A unique string the test generates and then searches the logs for. */
@@ -34,17 +34,13 @@ function sentinel(label: string): string {
  * request line after its "sync pushed:" line, and the /firebase-token exchange's token and request lines.
  */
 async function scenarioBridgeLog(offset: number, clientId: string): Promise<string> {
-  return vi.waitFor(
-    async () => {
-      const lines = (await bridgeLogSince(offset)).split('\n');
-      const pushedAt = lines.findIndex((line) => line.includes('sync pushed:'));
-      expect(lines.slice(pushedAt + 1)).toContainEqual(expect.stringContaining('http POST /trpc'));
-      expect(lines).toContainEqual(expect.stringContaining(`firebase token issued: client=${clientId}`));
-      expect(lines).toContainEqual(expect.stringContaining('http POST /firebase-token 200'));
-      return lines.join('\n');
-    },
-    { timeout: BRIDGE_LOG_WAIT_MS, interval: 250 },
-  );
+  return bridgeLogLinesWithin(offset, (lines) => {
+    const pushedAt = lines.findIndex((line) => line.includes(SYNC_PUSHED_PREFIX));
+    expect(lines.slice(pushedAt + 1)).toContainEqual(expect.stringContaining('http POST /trpc'));
+    expect(lines).toContainEqual(expect.stringContaining(`firebase token issued: client=${clientId}`));
+    expect(lines).toContainEqual(expect.stringContaining('http POST /firebase-token 200'));
+    return lines.join('\n');
+  });
 }
 
 test("syncing leaves no text, handle, name or Messages ID in either log, and the owner's own session still can't read the cloud copy @TS007 @happyPath", async () => {
@@ -87,17 +83,14 @@ test("syncing leaves no text, handle, name or Messages ID in either log, and the
 
       // And the app's log holds a line for the sync pass with its message count, ROWID range and duration.
       const passLine = new RegExp(`^message sync pushed rows ${fromEmail.rowid}-${fromPhone.rowid}: messages=2 chats=1 in \\d+ms$`);
-      await vi.waitFor(() => expect(launched.logs).toContainEqual(expect.stringMatching(passLine)));
+      await vi.waitFor(() => expect(launched.logs).toContainEqual(expect.stringMatching(passLine)), { timeout: LOG_WAIT_MS });
 
       // And the bridge's log holds a line reading "sync pushed: messages=2 chats=1 client=<the app's client id>".
-      await vi.waitFor(
-        async () => {
-          const pushed = (await bridgeLogSince(logOffset)).split('\n').filter((line) => line.includes('sync pushed:'));
-          expect(pushed).toEqual([expect.stringContaining(`sync pushed: messages=2 chats=1 client=${clientId}`)]);
-          expect(pushed[0]).not.toMatch(new RegExp(`client=${clientId}[\\w-]`));
-        },
-        { timeout: BRIDGE_LOG_WAIT_MS, interval: 250 },
-      );
+      await bridgeLogLinesWithin(logOffset, (lines) => {
+        const pushed = lines.filter((line) => line.includes(SYNC_PUSHED_PREFIX));
+        expect(pushed).toEqual([expect.stringContaining(`${SYNC_PUSHED_PREFIX} messages=2 chats=1 client=${clientId}`)]);
+        expect(pushed[0]).not.toMatch(new RegExp(`client=${clientId}[\\w-]`));
+      });
 
       // And the owner-claim session is denied a read of either message and a read of the chat.
       const session = await ownerClaimSession((await storedTokens(keychain)).access_token);
