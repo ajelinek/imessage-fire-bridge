@@ -422,7 +422,7 @@ Feature: Live Message Sync
     And the owner-claim session is denied a read of either message and a read of the chat
     And the owner-claim session is denied a query of the messages collection and of the chats collection
 
-  @TS015 @errorPath @status_pending
+  @TS015 @errorPath @status_done
   Scenario Outline: A sync call made with <credential> is refused as <answer> and writes nothing, while the app keeps syncing
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -445,7 +445,7 @@ Feature: Live Message Sync
       | the app's test token, at an API version one below the bridge's                               | an API mismatch (409 incompatible_api_version) naming the bridge's version |
       | the app's test token, with an API version that is not a whole number                         | a bad request (400 invalid_request)                                        |
 
-  @TS016 @errorPath @status_pending
+  @TS016 @errorPath @status_done
   Scenario Outline: A sync call with <problem> is refused as <answer>, writes nothing, and neither the answer nor the bridge's log quotes any of it
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

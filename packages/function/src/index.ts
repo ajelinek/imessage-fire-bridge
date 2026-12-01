@@ -25,8 +25,8 @@ import { appRouter, type Context } from './router.js';
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
 const signingKey = defineSecret('OAUTH_SIGNING_KEY');
-// A sync call carries up to 200 messages, about 1 MiB of JSON (F005).
-const TRPC_BODY_LIMIT = '1200kb';
+// A sync call carries up to 200 messages, about 1 MiB of JSON (F005): a /trpc body over 1,200 KiB is refused.
+const TRPC_BODY_LIMIT_BYTES = 1_200 * 1_024;
 
 // Params and secrets only resolve at request time, so the app is built on the first request.
 let server: Express | undefined;
@@ -87,7 +87,7 @@ function buildServer(): Express {
   server.post('/firebase-token', noStore, express.json(), appBearer, mintFirebaseToken);
   server.get('/connected-apps', noStore, appBearer, listConnectedApps);
   server.post('/connected-apps/revoke', noStore, express.json(), appBearer, revokeApp);
-  server.use('/trpc', noStore, express.json({ limit: TRPC_BODY_LIMIT }), appBearer, trpcApiVersion, createExpressMiddleware({ router: appRouter, createContext }));
+  server.use('/trpc', noStore, trpcBodyLimit, express.json({ limit: TRPC_BODY_LIMIT_BYTES }), appBearer, trpcApiVersion, createExpressMiddleware({ router: appRouter, createContext }));
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
@@ -135,6 +135,14 @@ async function revokeApp(req: Request, res: Response): Promise<void> {
   }
   console.log(`connected app revoked: client=${revoked.clientId ?? '-'} record=${id} by=${req.auth?.clientId ?? '-'}`);
   res.json({ revoked: id });
+}
+
+// The Functions framework has already read and parsed the body, so express.json's limit may never apply: a /trpc body
+// over the limit, by the bytes read (rawBody) or else as declared, gets 413 before anything reads it, signed in or not.
+function trpcBodyLimit(req: Request, res: Response, next: NextFunction): void {
+  const bytes = (req as { rawBody?: Buffer }).rawBody?.length ?? Number(req.get('content-length') ?? 0);
+  if (bytes <= TRPC_BODY_LIMIT_BYTES) return next();
+  res.status(413).json({ error: 'invalid_request', error_description: `body must be at most ${TRPC_BODY_LIMIT_BYTES / 1_024} KiB` });
 }
 
 // A tRPC call carries the app's API version in a header, since its body is the procedure's input.
