@@ -58,7 +58,7 @@ The owner builds the menu-bar app from source; it starts at login, signs in once
 
 ---
 
-### 🔵 F004 — Connected Apps and Revocation
+### 🟢 F004 — Connected Apps and Revocation
 
 The owner sees which apps have connected and can revoke any one of them.
 

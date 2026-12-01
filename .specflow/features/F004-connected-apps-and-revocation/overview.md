@@ -1,7 +1,7 @@
 ---
 feature: connected-apps-and-revocation
 fid: F004
-status: implementing
+status: done
 ---
 
 # Connected Apps and Revocation (F004) — High-Level Design
