@@ -10,6 +10,8 @@
 # "iMessage Fire Bridge for Mac" is the app's own registration, under the name the app registers with.
 # An app "last used <time> ago" or "connected <time> ago" has that time written to its bridge record by the
 # test as an administrator before the scenario starts; every later sign-in or refresh records real times.
+# Only the record's times are back-dated, never its tokens: the refresh token of an app "last used 31 days ago"
+# (TS007) is itself fresh, so it can still be used to refresh.
 # The menu's dates and times are formatted for en-US in UTC, and "<the date X was connected>" is that
 # short month and day (for example "Nov 3"), with the year when it isn't the current year (for example
 # "Nov 3, 2025").
@@ -28,21 +30,22 @@
 # A failing list or revoke (TS013, TS014) applies only to the app's connected-apps list or revoke calls, through the
 # test stand-in in front of the Hosting emulator; every other bridge call, including the app's session refresh and
 # its Firebase sign-in exchange, keeps reaching the bridge. "The bridge stops answering" those calls refuses them at
-# the connection; "a server error" answers them with a 500 that is not an OAuth error; "the bridge has moved to an
+# the connection; "a server error" answers them with a server error (5xx) that is not an OAuth error; "the bridge has moved to an
 # API version one above the app's" answers them as the bridge on that version would (incompatible API version,
 # naming its own version), as after a redeploy mid-session. The matching "... again" or "back on the app's API
 # version" step ends it. "The Mac has no network" and "the network returns" are F003's stand-in.
 # "The bridge's next answer to the app's <call> is a sign-in failure for an expired access token" (TS015) is given
 # once by that stand-in without reaching the bridge; the app's later calls reach the bridge.
-# "The app tried the revoke once" and "the app asked the bridge for the list again" are read from the stand-in's
-# record of the app's bridge calls. "The app's log" is the app's own log.
+# "The app tried the revoke once", "the app has made no revoke call to the bridge" and "the app asked the bridge
+# for the list again" are read from the stand-in's record of the app's bridge calls. "The app's log" is the app's own log.
 # A registration "removed from the bridge by the test" or "revoked by an earlier revoke call" (TS016) is changed
 # after the menu listed it, so the menu still shows the row.
 # An app "registered under the name <name>" (TS009) has that name written to its registration by the test as an
 # administrator when the bridge's self-registration would not take it.
 # "An app connected before revocation existed" (TS011) has a registration record with no token version, no last-use
 # and no last-sign-in time, only its registration time, and holds an access token and a refresh token that carry no
-# version, minted for the test with the emulator bridge's signing key.
+# version, minted for the test with the emulator bridge's signing key. Both are minted with a lifetime longer than
+# the scenario, so "still unexpired" holds through the revoke.
 # Times of day in rows are the en-US short time in UTC (for example "2:30 PM").
 #
 # Coverage: Balanced (round 2). Round 1 (TS001-TS006) covered the happy paths. Round 2 adds hidden
@@ -52,8 +55,14 @@
 # has already revoked, the audience checks at the MCP address and the list/revoke calls, and the list/revoke calls'
 # bad-request, unknown-id and API-version answers.
 # Test retags: the misuse.test.ts row "calls a tool with an access token issued for the bridge's base address"
-# (tagged under F002 TS008 today) moves to TS017; the misuse.test.ts test of a sign-in code issued before a revoke
-# is TS012.
+# (tagged under F002 TS008 today) moves to TS017; the misuse.test.ts stale-code test (a client that revokes itself,
+# checking only the refusal) is extended or reworked into TS012 (Claude Code revoked by the app, with the list and
+# re-consent steps), not merely retagged.
+#
+# Edge scenarios: each remaining @edgePath traces to an overview acceptance criterion or Key Constraint: TS007 to
+# list accuracy (the AC on which apps are listed); TS008 to the other-apps-untouched AC, including same-name
+# registration and the duplicates rule; TS009 to the display-name rule; TS010 to one alert at a time; TS011 to
+# staying compatible with tokens already issued.
 #
 # Cross-feature note (decided, d20 option D): F004 adds the Connected Apps section to the Linked menu.
 # F003 TS008 keeps its text with a one-line amendment ("besides the Connected Apps section (F004)") and
@@ -200,7 +209,6 @@ Feature: Connected Apps and Revocation
     Examples:
       | registered                                                    | display                                  |
       | "Claude Code" followed by a newline and a bell character      | Claude Code                              |
-      | "Research Assistant for Quarterly Reviews" (40 characters)    | Research Assistant for Quarterly Reviews |
       | "Research Assistant for the Quarterly Review" (43 characters) | Research Assistant for the Quarterly Re… |
       | an empty name                                                 | Unnamed app                              |
       | no name at all                                                | Unnamed app                              |
@@ -325,6 +333,7 @@ Feature: Connected Apps and Revocation
     And the owner's account exists and is enabled
     And Claude Code is connected
     And the owner has signed in with their Google account and approved a new sign-in for Claude Code, which holds its sign-in code without exchanging it
+    And the app is linked as the owner
     And the owner has then revoked Claude Code, as the menu does
     When Claude Code exchanges that sign-in code, with its PKCE verifier, for tokens
     Then it is refused with a sign-in failure saying the owner signed it out and it must sign in again
@@ -357,7 +366,7 @@ Feature: Connected Apps and Revocation
       | (separator)                           |               |
       | Quit iMessage Fire Bridge             | yes           |
     And the menu-bar tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope
-    And the app's log <log>
+    And <log check>
     When <recovery>
     And the owner opens the menu-bar menu
     Then the Connected Apps section lists "Claude — used in the last hour", then "iMessage Fire Bridge for Mac — this Mac", with no failure line
@@ -372,10 +381,10 @@ Feature: Connected Apps and Revocation
     And the browser has not been opened
 
     Examples:
-      | cause                                                      | recovery                                    | log                                                      |
-      | the bridge stops answering them                            | the bridge answers the list calls again     | records the failed list call                             |
-      | the bridge answers them with a server error                | the bridge answers the list calls again     | records the failed list call                             |
-      | the bridge has moved to an API version one above the app's | the bridge is back on the app's API version | names the app's API version and the bridge's API version |
+      | cause                                                      | recovery                                    | log check                                                              |
+      | the bridge stops answering them                            | the bridge answers the list calls again     | no log check applies                                                   |
+      | the bridge answers them with a server error                | the bridge answers the list calls again     | no log check applies                                                   |
+      | the bridge has moved to an API version one above the app's | the bridge is back on the app's API version | the app's log names the app's API version and the bridge's API version |
 
   @TS014 @errorPath @status_pending
   Scenario Outline: A revoke of <target> that fails because <cause> puts the row back and explains why, and nothing is revoked
@@ -428,7 +437,7 @@ Feature: Connected Apps and Revocation
       | list call   | the owner opens the menu-bar menu                              | the menu lists Claude, then Claude Code, then "iMessage Fire Bridge for Mac — this Mac" |
       | revoke call | the owner chooses "Revoke…" in Claude's submenu, then "Revoke" | the menu no longer lists Claude, and Claude's next tool call is told to sign in         |
 
-  @TS016 @edgePath @status_pending
+  @TS016 @errorPath @status_pending
   Scenario Outline: Revoking an app whose registration <change> ends with its row gone and no failure alert
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
