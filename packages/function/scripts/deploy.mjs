@@ -1,7 +1,8 @@
 // One-command deploy (root `pnpm run deploy [--project <id>]`; the default project is .firebaserc's).
 // Publishes the function, Firestore rules and Hosting (firebase.json's predeploy builds and packages
-// dist/function), then applies the policies in deploy-policies.mjs: Firestore TTL, the Auth sign-up lock
-// and the container-image cleanup. Every step is idempotent, so the command is safe to re-run.
+// dist/function), grants the runtime service account the Token Creator role on itself, then applies the
+// policies in deploy-policies.mjs: Firestore TTL, the Auth sign-up lock and the container-image cleanup.
+// Every step is idempotent, so the command is safe to re-run.
 // Firestore indexes are left out: the CLI 409s recreating the text-search index (D04 section 5).
 // Importing this module has no side effects (test/deploy.test.ts reads its plan); only the CLI entry runs it.
 // Needs the firebase and gcloud CLIs signed in to the project.
@@ -14,17 +15,28 @@ import { DEPLOY_POLICIES } from './deploy-policies.mjs';
 import { DEPLOY_DIR, REPO_ROOT } from './package.mjs';
 
 const IDENTITY_TOOLKIT_ADMIN = 'https://identitytoolkit.googleapis.com/admin/v2';
+// Lets the function's runtime service account sign the custom tokens /firebase-token mints (on itself only).
+const TOKEN_CREATOR_ROLE = 'roles/iam.serviceAccountTokenCreator';
 
-/** The CLI steps, in order: publish, then the Firestore TTL and container-image cleanup policies. */
-export function deployCommands(projectId) {
+/**
+ * The CLI steps, in order: publish, the runtime service account's Token Creator grant (which /firebase-token
+ * signs custom tokens with), then the Firestore TTL and container-image cleanup policies.
+ */
+export function deployCommands(projectId, projectNumber) {
   const { ttl, artifactCleanupDays } = DEPLOY_POLICIES;
   const firestoreDatabase = readRepoJson('firebase.json').firestore[0].database;
   const ttlCommands = ttl.map(({ collectionGroup, field }) => [
     ...['gcloud', 'firestore', 'fields', 'ttls', 'update', field, `--collection-group=${collectionGroup}`, '--enable-ttl'],
     ...[`--database=${firestoreDatabase}`, `--project=${projectId}`, '--quiet'],
   ]);
+  // 2nd gen functions run as the default compute service account; add-binding leaves an existing binding as is.
+  const runtimeAccount = `${projectNumber}-compute@developer.gserviceaccount.com`;
   return [
     ['firebase', 'deploy', '--only', 'functions,firestore:rules,hosting', '--project', projectId],
+    [
+      ...['gcloud', 'iam', 'service-accounts', 'add-iam-policy-binding', runtimeAccount],
+      ...[`--member=serviceAccount:${runtimeAccount}`, `--role=${TOKEN_CREATOR_ROLE}`, `--project=${projectId}`],
+    ],
     ...ttlCommands,
     ['firebase', 'functions:artifacts:setpolicy', '--days', String(artifactCleanupDays), '--force', '--project', projectId],
   ];
@@ -42,7 +54,9 @@ if (isCliEntry(import.meta.url)) await deploy(projectFromArgs());
 
 async function deploy(projectId) {
   writeParamsIfMissing(projectId);
-  for (const [command, ...args] of deployCommands(projectId)) execFileSync(command, args, { cwd: REPO_ROOT, stdio: 'inherit' });
+  for (const [command, ...args] of deployCommands(projectId, projectNumberOf(projectId))) {
+    execFileSync(command, args, { cwd: REPO_ROOT, stdio: 'inherit' });
+  }
   await applyAuthConfig(projectId);
   console.log(`deploy: ${projectId} is live at https://${projectId}.web.app`);
 }
@@ -64,6 +78,10 @@ async function applyAuthConfig(projectId) {
   const response = await fetch(url, { method, headers, body: JSON.stringify(body) });
   if (!response.ok) throw new Error(`deploy: Auth config update failed: HTTP ${response.status} ${await response.text()}`);
   console.log('deploy: Auth sign-up disabled');
+}
+
+function projectNumberOf(projectId) {
+  return execFileSync('gcloud', ['projects', 'describe', projectId, '--format=value(projectNumber)'], { encoding: 'utf8' }).trim();
 }
 
 function projectFromArgs() {

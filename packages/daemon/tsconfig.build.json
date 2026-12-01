@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  // The bridge's two dependency-free leaf modules (web config, API contract) compile into this output,
+  // so the app and the bridge share one source with no runtime dependency on packages/function.
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "..",
+    "outDir": "lib"
+  },
+  "include": ["src"]
+}

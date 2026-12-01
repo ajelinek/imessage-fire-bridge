@@ -1,0 +1,81 @@
+// F003 TSM005: the app's build command, run for real for the emulator build into a temp output directory. A
+// recording launchctl stands in for /bin/launchctl and a temp directory for ~/Library/LaunchAgents, so the
+// test never installs a LaunchAgent or touches launchd.
+import { execFile } from 'node:child_process';
+import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { expect, test } from 'vitest';
+import { buildApp } from '../scripts/build-app.mjs';
+import { bridgeTarget, parseBridgeConfig } from '../src/bridge.js';
+
+const run = promisify(execFile);
+const CODESIGN = '/usr/bin/codesign';
+const PLUTIL = '/usr/bin/plutil';
+// Two full builds (compile, stage production dependencies, package and sign Electron from its download cache):
+// about 30 s here, with headroom for a cold Electron download.
+const BUILD_TIMEOUT_MS = 600_000;
+
+test(
+  'one build command makes a signed menu-bar-only app and installs its KeepAlive LaunchAgent, reloading it on a rebuild @TS009 @happyPath',
+  async () => {
+    // Given the shared workspace is installed.
+    const dirs = { outDir: await mkdtemp(join(tmpdir(), 'daemon-app-')), launchAgentsDir: await mkdtemp(join(tmpdir(), 'daemon-agents-')) };
+    try {
+      const launchctl = recordingLaunchctl();
+      const uid = process.getuid?.();
+
+      // When the owner runs the app's build command for the emulator build.
+      const built = await buildApp({ target: 'emulator', ...dirs, launchctl: launchctl.run });
+
+      // Then a signed menu-bar app is produced whose signature verifies on this Mac.
+      await expect(run(CODESIGN, ['--verify', '--deep', '--strict', built.appPath])).resolves.toBeDefined();
+      // And the app is marked to show no Dock icon.
+      const info = await plistJson(join(built.appPath, 'Contents', 'Info.plist'));
+      expect(info).toMatchObject({ LSUIElement: true });
+      // And the app's bridge address is the emulator's Hosting address, with no address for the owner to type.
+      // Read back through the app's own read path, so a drift between the build's write and the app's read fails here.
+      const bridge = parseBridgeConfig(await readFile(built.configPath, 'utf8'));
+      const emulator = bridgeTarget('emulator');
+      expect(bridge.baseUrl.href).toBe(emulator.baseUrl.href);
+      expect(bridge.emulators).toEqual(emulator.emulators);
+      // And a per-user LaunchAgent definition starts it at login and restarts it only when it did not exit successfully.
+      expect(built.plistPath).toBe(join(dirs.launchAgentsDir, `${built.label}.plist`));
+      expect(await plistJson(built.plistPath)).toEqual({
+        Label: built.label,
+        ProgramArguments: [built.executablePath],
+        RunAtLoad: true,
+        KeepAlive: { SuccessfulExit: false },
+      });
+      expect(built.executablePath).toBe(join(built.appPath, 'Contents', 'MacOS', String(info['CFBundleExecutable'])));
+      await expect(access(built.executablePath)).resolves.toBeUndefined();
+      // And the build install step plan loads the LaunchAgent for the owner's session.
+      expect(launchctl.calls).toEqual([['bootstrap', `gui/${uid}`, built.plistPath]]);
+
+      // When the owner runs the app's build command again.
+      launchctl.calls.length = 0;
+      const rebuilt = await buildApp({ target: 'emulator', ...dirs, launchctl: launchctl.run });
+
+      // Then the build install step plan unloads the previous job before it loads the new one.
+      expect(launchctl.calls).toEqual([
+        ['bootout', `gui/${uid}/${rebuilt.label}`],
+        ['bootstrap', `gui/${uid}`, rebuilt.plistPath],
+      ]);
+    } finally {
+      await Promise.all(Object.values(dirs).map((dir) => rm(dir, { recursive: true, force: true })));
+    }
+  },
+  BUILD_TIMEOUT_MS,
+);
+
+/** A launchctl that only records the arguments of each call, in order. */
+function recordingLaunchctl(): { run: (args: string[]) => Promise<void>; calls: string[][] } {
+  const calls: string[][] = [];
+  return { run: async (args) => void calls.push(args), calls };
+}
+
+async function plistJson(path: string): Promise<Record<string, unknown>> {
+  const { stdout } = await run(PLUTIL, ['-convert', 'json', '-o', '-', path]);
+  return JSON.parse(stdout) as Record<string, unknown>;
+}

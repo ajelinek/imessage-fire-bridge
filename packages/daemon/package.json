@@ -1,0 +1,32 @@
+{
+  "name": "@imessage-fire-bridge/daemon",
+  "productName": "iMessage Fire Bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "main": "lib/daemon/src/main.js",
+  "files": [
+    "lib",
+    "assets"
+  ],
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "build:app": "node scripts/build-app.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "firebase": "13.4.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@types/node": "22.20.7",
+    "electron": "45.5.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

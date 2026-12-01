@@ -12,7 +12,7 @@
     "package": "pnpm build && node packages/function/scripts/package.mjs",
     "check:package": "pnpm run package && node packages/function/scripts/check-package.mjs",
     "emulators:prepare": "pnpm run package && node packages/function/scripts/emulator-env.mjs",
-    "test": "pnpm run emulators:prepare && firebase emulators:exec --only auth,firestore,functions,hosting --project imessage-fire-bridge \"pnpm --dir packages/function exec vitest run --no-file-parallelism --testTimeout=20000\"",
+    "test": "pnpm run emulators:prepare && firebase emulators:exec --only auth,firestore,functions,hosting --project imessage-fire-bridge \"pnpm --dir packages/function exec vitest run --no-file-parallelism --testTimeout=20000 && pnpm --dir packages/daemon exec vitest run --no-file-parallelism --testTimeout=20000\"",
     "emulators": "pnpm run emulators:prepare && firebase emulators:start --only auth,firestore,functions,hosting,ui --project imessage-fire-bridge",
     "deploy": "node packages/function/scripts/deploy.mjs"
   }

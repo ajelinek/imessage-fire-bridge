@@ -1,4 +1,5 @@
-// OAuth facade regressions (ported from the F001 spike suite), end to end through the Hosting emulator.
+// OAuth facade regressions (ported from the F001 spike suite, plus the F003 base-URL audience regression), end to end
+// through the Hosting emulator.
 // Discovery and the happy-path code exchange are covered by connect.test.ts (@TS001); misused codes and
 // tokens by misuse.test.ts (@TS008).
 import { expect, test } from 'vitest';
@@ -8,8 +9,13 @@ import {
   connectAsOwner,
   consentPageData,
   EMULATOR_OWNER_UID,
+  expectInvalidGrant,
+  expectNotSignedIn,
+  PUBLIC_BASE_URL,
+  refresh,
   refreshTokens,
   registerClient,
+  requestFirebaseToken,
   startAuthorization,
 } from './support.js';
 
@@ -34,4 +40,18 @@ test('refreshes into a new working access token (2025-11-25 client)', async () =
   const refreshed = await refreshTokens(clientId, tokens.refresh_token);
 
   expect(await callTool(refreshed.access_token, 'whoami', 'legacy')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
+});
+
+test("a connector's refresh token cannot be raised to the bridge base URL, so it never opens a Firestore link", async () => {
+  // Given a connector signed in for /mcp.
+  const { clientId, tokens } = await connectAsOwner();
+
+  // When it refreshes asking for the base-URL audience the Mac app uses, the bridge refuses the grant.
+  await expectInvalidGrant(await refresh(clientId, tokens.refresh_token, PUBLIC_BASE_URL));
+
+  // Then every access token it can hold, issued or refreshed, is refused at /firebase-token.
+  const refreshed = await refreshTokens(clientId, tokens.refresh_token);
+  for (const accessToken of [tokens.access_token, refreshed.access_token]) {
+    expectNotSignedIn(await requestFirebaseToken(accessToken));
+  }
 });
