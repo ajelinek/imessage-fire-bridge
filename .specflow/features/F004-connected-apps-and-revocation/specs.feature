@@ -11,7 +11,8 @@
 # An app "last used <time> ago" or "connected <time> ago" has that time written to its bridge record by the
 # test as an administrator before the scenario starts; every later sign-in or refresh records real times.
 # The menu's dates and times are formatted for en-US in UTC, and "<the date X was connected>" is that
-# short month and day (for example "Nov 3").
+# short month and day (for example "Nov 3"), with the year when it isn't the current year (for example
+# "Nov 3, 2025").
 # "The owner opens the menu" builds the menu the tray would show and reads it; "chooses" picks that item.
 # The confirmation alert is a test stand-in for the native alert: it records the message, detail, buttons,
 # default button and cancel button, and answers with the button the step names.
@@ -19,6 +20,10 @@
 # front of the Hosting emulator until the step releases it.
 # The app's 60-second minimum gap between list fetches is shortened for the test.
 # "Within one access-token lifetime" means within the emulator bridge's 5-second access-token lifetime.
+# "An access token that has not expired" (TS004, TS005) needs no longer-lived stand-in token: the Given that
+# captures it sits immediately before the When that starts the revoke, and the step that checks it runs
+# straight after the bridge confirms the revoke, before any other wait, so the token is still inside the
+# 5-second lifetime. The test does not pause between those steps.
 #
 # Coverage: Happy Path Only (round 1). Errors and edges (failed fetch and revoke alerts, 401/404/409
 # answers, the /mcp audience check, pending and 30-day-old registrations, duplicate names, tokens issued
@@ -113,8 +118,9 @@ Feature: Connected Apps and Revocation
   @TS004 @happyPath @status_pending
   Scenario: Revoking another app signs it out everywhere at once while every other app keeps working
     Given the bridge is running on the emulator suite behind its public address
-    And Claude and Claude Code are connected, and each has just refreshed and holds an access token that has not expired
+    And Claude and Claude Code are connected
     And the app is linked as the owner
+    And Claude and Claude Code have just refreshed and each holds an access token that has not expired
     When the owner chooses "Revoke…" in Claude's submenu
     Then a confirmation alert shows the message "Revoke “Claude”?"
     And its detail reads "Claude is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again."
@@ -123,8 +129,8 @@ Feature: Connected Apps and Revocation
     Then Claude's row reads "Claude — revoking…", cannot be chosen and opens no submenu
     When the bridge confirms the revoke
     Then the menu no longer lists Claude
-    And the menu still lists "Claude Code" and "iMessage Fire Bridge for Mac — this Mac" with the same last-used text as before
     And Claude's next tool call, made with its unexpired access token, is told to sign in and is pointed to the bridge's resource metadata
+    And the menu still lists "Claude Code" and "iMessage Fire Bridge for Mac — this Mac" with the same last-used text as before
     And Claude's next refresh is refused with a sign-in failure saying the owner signed it out and it must sign in again
     And Claude Code's next tool call confirms the caller is the owner, and its next refresh gives it working tokens
     And the menu still shows "Linked", and an open send request created now reaches the app within 2 seconds
@@ -141,12 +147,12 @@ Feature: Connected Apps and Revocation
     And its detail reads "This Mac signs out of the bridge right away and stops receiving send requests. To link it again, choose Sign In… from this menu."
     And its buttons are "Revoke", the default, and "Cancel", the cancel button
     When the owner chooses "Revoke"
-    Then, as soon as the bridge confirms the revoke and within one access-token lifetime, the menu shows "Signed out" with the detail "The bridge ended this sign-in." and the action "Sign In…"
+    Then as soon as the bridge confirms the revoke, and within one access-token lifetime, the menu shows "Signed out" with the detail "The bridge ended this sign-in." and the action "Sign In…"
+    And the access token the app held, still unexpired, gets no sign-in token at the bridge's Firebase sign-in exchange and no connected-apps list
     And the menu has no Connected Apps section
     And the app is no longer signed in to Firebase
     And the app holds no open send requests, and an open send request created now does not reach it within 2 seconds
     And the Keychain holds nothing for the app
-    And the access token the app held, still unexpired, gets no sign-in token at the bridge's Firebase sign-in exchange and no connected-apps list
     And the refresh token the app held is refused with a sign-in failure saying the owner signed it out
     And Claude Code's next tool call confirms the caller is the owner
     And the browser has not been opened
