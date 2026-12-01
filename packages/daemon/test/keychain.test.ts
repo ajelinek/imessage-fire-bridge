@@ -1,16 +1,16 @@
-// The Keychain's line bound: `security -i` reads one command of at most MAX_COMMAND_LINE_BYTES, so a value
+// F003 TSM003: the Keychain's line bound: `security -i` reads one command of at most MAX_COMMAND_LINE_BYTES, so a value
 // that fits is stored and read back whole, and a larger one is refused before `security` ever starts (a
 // split command would run without the test keychain's path, on the login keychain). Test keychain only.
 import { expect, test } from 'vitest';
 import { Keychain, KeychainLockedError, MAX_COMMAND_LINE_BYTES, type ProcessResult, type RunProcess } from '../src/keychain.js';
 import {
   APP_KEYCHAIN_ACCOUNT,
-  createTestKeychain,
-  deleteTestKeychain,
+  appItem,
   readAppItem,
   type RecordingRunner,
   recordingRunner,
   type TestKeychain,
+  withTestKeychain,
 } from './support.js';
 
 /** A JSON value for the app's item, as written and as parsed. */
@@ -40,39 +40,31 @@ const ITEM_CALLS: { call: string; attempt: (item: Keychain) => Promise<unknown> 
   { call: 'delete', attempt: (item) => item.delete() },
 ];
 
-test('stores and reads back the largest value whose command fits the security line bound', async () => {
-  const keychain = await createTestKeychain();
-  try {
+test('stores and reads back the largest value whose command fits the security line bound', () =>
+  withTestKeychain(async (keychain) => {
     const { value, runner } = await largestFittingValue(keychain);
 
-    await new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path, run: runner.run }).write(value.text);
+    await appItem(keychain, runner.run).write(value.text);
 
     // The command (its stdin line, less the newline) is the bound, or one byte short when hex cannot hit it.
     const commandBytes = Buffer.byteLength(runner.inputs.at(-1) ?? '') - 1;
     expect(commandBytes).toBeGreaterThanOrEqual(MAX_COMMAND_LINE_BYTES - 1);
     expect(commandBytes).toBeLessThanOrEqual(MAX_COMMAND_LINE_BYTES);
-    expect(await new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path }).read()).toBe(value.text);
+    expect(await appItem(keychain).read()).toBe(value.text);
     expect(await readAppItem(keychain)).toEqual(value.json);
-  } finally {
-    await deleteTestKeychain(keychain);
-  }
-});
+  }));
 
-test('refuses a value one byte too long without starting security, and keeps the stored value', async () => {
-  const keychain = await createTestKeychain();
-  try {
+test('refuses a value one byte too long without starting security, and keeps the stored value', () =>
+  withTestKeychain(async (keychain) => {
     const { value, runner } = await largestFittingValue(keychain);
     const tooLong = { padding: `${value.json.padding}x` };
 
-    const write = new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path, run: runner.run }).write(JSON.stringify(tooLong));
+    const write = appItem(keychain, runner.run).write(JSON.stringify(tooLong));
 
     await expect(write).rejects.toThrow(`security reads at most ${MAX_COMMAND_LINE_BYTES}`);
     expect(runner.commands).toHaveLength(1);
     expect(await readAppItem(keychain)).toEqual({ padding: '' });
-  } finally {
-    await deleteTestKeychain(keychain);
-  }
-});
+  }));
 
 // A locked (or access-denied) keychain must not read as an empty one, or a restart would look like a first
 // launch and open the browser to sign in again. The read is answered with `security`'s refusal for a locked
@@ -89,20 +81,16 @@ test('refuses to read a locked keychain instead of reporting that it holds no it
 });
 
 // A sign-in the bridge ended deletes the item, and a delete that finds none (already gone) is no failure.
-test('deletes the item, and a delete with no item left to delete succeeds', async () => {
-  const keychain = await createTestKeychain();
-  try {
-    const item = new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path });
+test('deletes the item, and a delete with no item left to delete succeeds', () =>
+  withTestKeychain(async (keychain) => {
+    const item = appItem(keychain);
     await item.write('{}');
 
     await item.delete();
 
     expect(await item.read()).toBeUndefined();
     await expect(item.delete()).resolves.toBeUndefined();
-  } finally {
-    await deleteTestKeychain(keychain);
-  }
-});
+  }));
 
 test.each(ITEM_CALLS)('a $call that security fails names its exit status and quotes nothing security printed', async ({ attempt }) => {
   const item = new Keychain({ account: APP_KEYCHAIN_ACCOUNT, run: replay(UNCLAIMED_FAILURE) });
@@ -121,7 +109,7 @@ test.each(ITEM_CALLS)('a $call that security fails names its exit status and quo
 async function largestFittingValue(keychain: TestKeychain): Promise<{ value: Value; runner: RecordingRunner }> {
   const runner = recordingRunner();
   const minimal = JSON.stringify({ padding: '' });
-  await new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path, run: runner.run }).write(minimal);
+  await appItem(keychain, runner.run).write(minimal);
   const fixedBytes = Buffer.byteLength(runner.inputs[0] ?? '') - 1 - minimal.length * 2;
   const padding = 'p'.repeat(Math.floor((MAX_COMMAND_LINE_BYTES - fixedBytes) / 2) - minimal.length);
   return { value: { text: JSON.stringify({ padding }), json: { padding } }, runner };

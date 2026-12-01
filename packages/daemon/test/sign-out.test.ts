@@ -8,7 +8,7 @@
 // of a sign-in the bridge ended, "Sign In…" still starts a new browser sign-in, over that item. A start from a stored
 // sign-in the bridge no longer accepts (@TS017: the owner's account disabled while the app was not running, or the
 // stored sign-in expired) signs out the same way, with no browser.
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import {
   deleteClientRecord,
   deleteEmulatorUser,
@@ -18,26 +18,30 @@ import {
   PUBLIC_BASE_URL,
   restoreEmulatorOwner,
 } from '../../function/test/support.js';
-import type { BridgeApp } from '../src/app.js';
 import { runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
 import {
   appItem,
   cancelledUnlockReplay,
   chooseFromMenu,
+  DELETE_COMMAND,
   deleteAppItem,
   EMULATOR_TOKEN_LIFETIME_S,
-  expectConsentPageShowsAppName,
   expectLinkClosed,
   expectSendRequestWithinBudget,
-  launchApp,
+  expectSignInStartsAgain,
   linkOwner,
   menuActionsShown,
   menuShown,
+  OUTAGE_RETRY_MS,
   readAppItem,
+  registeredClientId,
+  storedTokens,
   switchableBridge,
   TOKEN_ENDPOINT_PATH,
+  UNFINISHED_SIGN_IN_TIMEOUT_MS,
+  waitForMenuLines,
   withLaunchedApp,
-  type LaunchedApp,
+  withRestartedApp,
   type TestKeychain,
 } from './support.js';
 
@@ -57,12 +61,8 @@ type StaleSignIn = { reason: string; arrange: (keychain: TestKeychain) => Promis
 
 // "Within one access-token lifetime": the emulator bridge's access-token lifetime.
 const ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000;
-// A "Sign In…" the owner never finishes times out this soon: long enough to link first, and to register and open the
-// consent page after the sign-out.
-const SIGN_IN_TIMEOUT_MS = 3_000;
 // Linking, one access-token lifetime, the 2 s wait for a send request, and a timed-out "Sign In…" (the suite default is 20 s).
 const SIGN_OUT_TEST_TIMEOUT_MS = 30_000;
-const OUTAGE_RETRY_MS = 500;
 // What a failing bridge answers instead of an OAuth error: a server error.
 const SERVER_ERROR_STATUS = 503;
 const SIGNED_OUT_DETAIL = 'Sign in to link this Mac to the bridge.';
@@ -70,8 +70,6 @@ const BRIDGE_ENDED_DETAIL = 'The bridge ended this sign-in.';
 const KEYCHAIN_LOCKED_LINES = ['Needs attention: keychain locked', 'Enter the keychain password when macOS asks.'];
 // Not JSON, so the item holds no readable bridge credential.
 const UNREADABLE_ITEM_VALUE = 'not a bridge credential';
-// The `security` command that deletes a Keychain item (the app's command line starts with it).
-const DELETE_COMMAND = 'delete-generic-password';
 // What `security` answers when it fails to delete the item for a cause the app does not tell apart (exit 1 stands for
 // any such; only errSecItemNotFound, exit 44, is no failure). The app logs the exit status alone, never this output.
 const FAILED_DELETE: ProcessResult = { status: 1, stdout: '', stderr: 'security: SecKeychainItemDelete: FAILED-DELETE-OUTPUT' };
@@ -100,49 +98,47 @@ const STALE_SIGN_INS: StaleSignIn[] = [
   { reason: "the app's stored sign-in has expired", arrange: expireStoredSignIn },
 ];
 
+// The owner account is the suite's: every later test needs it back, enabled.
+afterEach(restoreEmulatorOwner);
+
 test.each(BRIDGE_ENDINGS)(
   'when $cause, the linked app signs out cleanly within one access-token lifetime and can start a new sign-in @TS016 @errorPath',
   async ({ endAtBridge }) => {
-    try {
-      await withLaunchedApp(
-        async (launched, keychain) => {
-          const { app, browser } = launched;
-          // Given: the bridge on the emulator suite behind its public address, and the app linked as the owner,
-          // holding an open send request.
-          await linkOwner(launched);
-          const opensAfterSignIn = browser.opened.length;
-          await expectSendRequestWithinBudget(app);
-          const clientId = await registeredClientId(keychain);
+    await withLaunchedApp(
+      async (launched, keychain) => {
+        const { app, browser } = launched;
+        // Given: the bridge on the emulator suite behind its public address, and the app linked as the owner,
+        // holding an open send request.
+        await linkOwner(launched);
+        const opensAfterSignIn = browser.opened.length;
+        await expectSendRequestWithinBudget(app);
+        const clientId = await registeredClientId(keychain);
 
-          // When <cause>.
-          const causedAt = Date.now();
-          await endAtBridge(clientId);
+        // When <cause>.
+        const causedAt = Date.now();
+        await endAtBridge(clientId);
 
-          // Then within one access-token lifetime the menu shows "Signed out" with the detail "The bridge ended this sign-in." and the action "Sign In…".
-          await waitForMenuLines(app, ['Signed out', BRIDGE_ENDED_DETAIL], ONE_LIFETIME_MS);
-          expect(Date.now() - causedAt).toBeLessThan(ONE_LIFETIME_MS);
-          expect(menuActionsShown(app)).toEqual(['Sign In…']);
-          // And the app is no longer signed in to Firebase.
-          // And the app holds no open send requests, and an open send request created after that does not reach it within 2 seconds.
-          await expectLinkClosed(app);
-          // And the Keychain no longer holds the app's tokens, the sign-out having failed at nothing: the refused refresh
-          // is the one failure the app logged.
-          expect(await readAppItem(keychain)).toBeUndefined();
-          expect(launched.logs.filter((line) => line.includes(' failed'))).toEqual([expect.stringMatching(/^refreshing the bridge session failed: /) as unknown]);
-          // And the browser has not been opened.
-          expect(browser.opened).toHaveLength(opensAfterSignIn);
+        // Then within one access-token lifetime the menu shows "Signed out" with the detail "The bridge ended this sign-in." and the action "Sign In…".
+        await waitForMenuLines(app, ['Signed out', BRIDGE_ENDED_DETAIL], ONE_LIFETIME_MS);
+        expect(Date.now() - causedAt).toBeLessThan(ONE_LIFETIME_MS);
+        expect(menuActionsShown(app)).toEqual(['Sign In…']);
+        // And the app is no longer signed in to Firebase.
+        // And the app holds no open send requests, and an open send request created after that does not reach it within 2 seconds.
+        await expectLinkClosed(app);
+        // And the Keychain no longer holds the app's tokens, the sign-out having failed at nothing: the refused refresh
+        // is the one failure the app logged.
+        expect(await readAppItem(keychain)).toBeUndefined();
+        expect(launched.logs.filter((line) => line.includes(' failed'))).toEqual([expect.stringMatching(/^refreshing the bridge session failed: /) as unknown]);
+        // And the browser has not been opened.
+        expect(browser.opened).toHaveLength(opensAfterSignIn);
 
-          // When the owner chooses "Sign In…" from the menu.
-          // Then the menu shows "Signing in…".
-          // And the browser is opened once, on the bridge's consent page showing the app's name.
-          await expectSignInStartsAgain(launched, opensAfterSignIn);
-        },
-        { signInTimeoutMs: SIGN_IN_TIMEOUT_MS },
-      );
-    } finally {
-      // The owner account is the suite's: every later test needs it back, enabled.
-      await restoreEmulatorOwner();
-    }
+        // When the owner chooses "Sign In…" from the menu.
+        // Then the menu shows "Signing in…".
+        // And the browser is opened once, on the bridge's consent page showing the app's name.
+        await expectSignInStartsAgain(launched, opensAfterSignIn);
+      },
+      { signInTimeoutMs: UNFINISHED_SIGN_IN_TIMEOUT_MS },
+    );
   },
   SIGN_OUT_TEST_TIMEOUT_MS,
 );
@@ -164,9 +160,9 @@ test('a bridge-session refresh the bridge answers with a server error keeps the 
       // And the app is still signed in to Firebase, and the Keychain still holds the app's registration and tokens.
       expect(app.firebaseUser).not.toBeNull();
       expect(Object.keys((await readAppItem(keychain)) ?? {}).sort()).toEqual(['clientInformation', 'tokens']);
-      // And the log names the status the bridge answered, not a browser sign-in that never happens.
+      // And the log names the status the bridge answered, and no browser sign-in began beyond the owner's first.
       expect(launched.logs.some((line) => line.startsWith('refreshing the bridge session failed: ') && line.includes(`HTTP ${SERVER_ERROR_STATUS}`))).toBe(true);
-      expect(launched.logs.filter((line) => line.includes('needs the browser'))).toEqual([]);
+      expect(launched.logs.filter((line) => line.startsWith('opening the browser for sign-in'))).toHaveLength(1);
       // And the browser has not been opened.
       expect(browser.opened).toHaveLength(opensAfterSignIn);
 
@@ -185,43 +181,38 @@ test.each(HELD_REFRESH_ENDINGS)(
     // Given: the keychain unlocked while the owner signs in.
     const replay = cancelledUnlockReplay();
     replay.unlock();
-    try {
-      await withLaunchedApp(
-        async (launched, keychain) => {
-          const { app, browser } = launched;
-          // And the app linked as the owner, holding an open send request.
-          await linkOwner(launched);
-          const opensAfterSignIn = browser.opened.length;
-          await expectSendRequestWithinBudget(app);
-          // And the login keychain locked, with the owner cancelling macOS's prompt, when the next refresh comes due.
-          replay.lock();
-          await waitForMenuLines(app, KEYCHAIN_LOCKED_LINES, ONE_LIFETIME_MS);
-          // And <ending>.
-          await arrange(keychain);
+    await withLaunchedApp(
+      async (launched, keychain) => {
+        const { app, browser } = launched;
+        // And the app linked as the owner, holding an open send request.
+        await linkOwner(launched);
+        const opensAfterSignIn = browser.opened.length;
+        await expectSendRequestWithinBudget(app);
+        // And the login keychain locked, with the owner cancelling macOS's prompt, when the next refresh comes due.
+        replay.lock();
+        await waitForMenuLines(app, KEYCHAIN_LOCKED_LINES, ONE_LIFETIME_MS);
+        // And <ending>.
+        await arrange(keychain);
 
-          // When the owner chooses "Unlock Keychain…" from the menu and unlocks the keychain at macOS's prompt.
-          replay.unlock();
-          await chooseFromMenu(app, 'Unlock Keychain…');
+        // When the owner chooses "Unlock Keychain…" from the menu and unlocks the keychain at macOS's prompt.
+        replay.unlock();
+        await chooseFromMenu(app, 'Unlock Keychain…');
 
-          // Then the menu shows "Signed out" with <detail> and the action "Sign In…".
-          expect(menuShown(app).lines).toEqual(['Signed out', detailLine]);
-          expect(menuActionsShown(app)).toEqual(['Sign In…']);
-          // And the live link is closed and the app is no longer signed in to Firebase.
-          await expectLinkClosed(app);
-          // And the Keychain holds what the sign-out leaves: the unreadable item as it was, otherwise nothing.
-          expect(await appItem(keychain).read()).toBe(itemLeft);
-          // And the browser has not been opened.
-          expect(browser.opened).toHaveLength(opensAfterSignIn);
+        // Then the menu shows "Signed out" with <detail> and the action "Sign In…".
+        expect(menuShown(app).lines).toEqual(['Signed out', detailLine]);
+        expect(menuActionsShown(app)).toEqual(['Sign In…']);
+        // And the live link is closed and the app is no longer signed in to Firebase.
+        await expectLinkClosed(app);
+        // And the Keychain holds what the sign-out leaves: the unreadable item as it was, otherwise nothing.
+        expect(await appItem(keychain).read()).toBe(itemLeft);
+        // And the browser has not been opened.
+        expect(browser.opened).toHaveLength(opensAfterSignIn);
 
-          // When the owner chooses "Sign In…"; then a new browser sign-in starts.
-          await expectSignInStartsAgain(launched, opensAfterSignIn);
-        },
-        { run: replay.run, signInTimeoutMs: SIGN_IN_TIMEOUT_MS },
-      );
-    } finally {
-      // The owner account is the suite's: every later test needs it back, enabled.
-      await restoreEmulatorOwner();
-    }
+        // When the owner chooses "Sign In…"; then a new browser sign-in starts.
+        await expectSignInStartsAgain(launched, opensAfterSignIn);
+      },
+      { run: replay.run, signInTimeoutMs: UNFINISHED_SIGN_IN_TIMEOUT_MS },
+    );
   },
   SIGN_OUT_TEST_TIMEOUT_MS,
 );
@@ -257,7 +248,7 @@ test(
         expect(Object.keys((await readAppItem(keychain)) ?? {})).toEqual(['clientInformation']);
         expect(await registeredClientId(keychain)).not.toBe(clientId);
       },
-      { run: failEveryDelete, signInTimeoutMs: SIGN_IN_TIMEOUT_MS },
+      { run: failEveryDelete, signInTimeoutMs: UNFINISHED_SIGN_IN_TIMEOUT_MS },
     );
   },
   SIGN_OUT_TEST_TIMEOUT_MS,
@@ -266,65 +257,35 @@ test(
 test.each(STALE_SIGN_INS)(
   'a start from a stored sign-in the bridge no longer accepts, because $reason, shows "Signed out" and opens no browser @TS017 @errorPath',
   async ({ arrange }) => {
-    try {
-      await withLaunchedApp(async (first, keychain) => {
-        // Given: the bridge on the emulator suite behind its public address, and the owner signed in once and the app not running.
-        await linkOwner(first);
-        await first.app.stop();
-        // And <reason>.
-        await arrange(keychain);
+    await withLaunchedApp(async (first, keychain) => {
+      // Given: the bridge on the emulator suite behind its public address, and the owner signed in once and the app not running.
+      await linkOwner(first);
+      await first.app.stop();
+      // And <reason>.
+      await arrange(keychain);
 
-        // When the app is started.
-        const restarted = launchApp(keychain);
-        try {
-          await restarted.app.start();
+      // When the app is started.
+      await withRestartedApp(keychain, async (restarted) => {
+        await restarted.app.start();
 
-          // Then the menu-bar item appears and its menu shows "Signed out" with the detail "The bridge ended this sign-in." and the action "Sign In…".
-          expect(menuShown(restarted.app).lines).toEqual(['Signed out', BRIDGE_ENDED_DETAIL]);
-          expect(menuActionsShown(restarted.app)).toEqual(['Sign In…']);
-          // And the browser has not been opened.
-          expect(restarted.browser.opened).toEqual([]);
-          // And the app is not signed in to Firebase.
-          expect(restarted.app.firebaseUser).toBeNull();
-          // And the Keychain no longer holds the app's tokens.
-          expect(await readAppItem(keychain)).toBeUndefined();
-        } finally {
-          await restarted.app.stop();
-        }
+        // Then the menu-bar item appears and its menu shows "Signed out" with the detail "The bridge ended this sign-in." and the action "Sign In…".
+        expect(menuShown(restarted.app).lines).toEqual(['Signed out', BRIDGE_ENDED_DETAIL]);
+        expect(menuActionsShown(restarted.app)).toEqual(['Sign In…']);
+        // And the browser has not been opened.
+        expect(restarted.browser.opened).toEqual([]);
+        // And the app is not signed in to Firebase.
+        expect(restarted.app.firebaseUser).toBeNull();
+        // And the Keychain no longer holds the app's tokens.
+        expect(await readAppItem(keychain)).toBeUndefined();
       });
-    } finally {
-      // The owner account is the suite's: every later test needs it back, enabled.
-      await restoreEmulatorOwner();
-    }
+    });
   },
 );
-
-/**
- * The owner chooses "Sign In…": the menu shows "Signing in…", and the browser opens once since its first `opensBefore`
- * pages, on the bridge's consent page showing the app's name. The owner never finishes there, so that sign-in times
- * out and leaves nothing running.
- */
-async function expectSignInStartsAgain({ app, browser }: LaunchedApp, opensBefore: number): Promise<void> {
-  const signingIn = chooseFromMenu(app, 'Sign In…');
-  await waitForMenuLines(app, ['Signing in…', 'Finish in your browser.'], SIGN_IN_TIMEOUT_MS);
-  const consentUrl = onlyPageOpenedAfter(browser, opensBefore);
-  expect(`${consentUrl.origin}${consentUrl.pathname}`).toBe(new URL('/authorize', PUBLIC_BASE_URL).href);
-  expectConsentPageShowsAppName(await (await fetch(consentUrl)).text());
-  await expect(signingIn).rejects.toThrow('the browser sign-in timed out');
-}
-
-/** The client id of the registration the app keeps in its Keychain item. */
-async function registeredClientId(keychain: TestKeychain): Promise<string> {
-  const registration = (await readAppItem(keychain))?.['clientInformation'] as { client_id?: string } | undefined;
-  if (!registration?.client_id) throw new Error('the Keychain item holds no registration');
-  return registration.client_id;
-}
 
 /** The app's stored sign-in expires: its item keeps the registration, with a refresh token whose lifetime has passed. */
 async function expireStoredSignIn(keychain: TestKeychain): Promise<void> {
   const item = await readAppItem(keychain);
-  const tokens = item?.['tokens'] as { refresh_token?: string } | undefined;
-  if (!item || !tokens?.refresh_token) throw new Error('the Keychain item holds no refresh token');
+  const tokens = await storedTokens(keychain);
   const expired = { ...tokens, refresh_token: await expiredRefreshToken(tokens.refresh_token) };
   await appItem(keychain).write(JSON.stringify({ ...item, tokens: expired }));
 }
@@ -332,16 +293,4 @@ async function expireStoredSignIn(keychain: TestKeychain): Promise<void> {
 /** A runner on which every delete of a Keychain item fails (FAILED_DELETE) without starting a process; every other command runs for real. */
 function failEveryDelete(command: string, args: readonly string[], input: string): ReturnType<RunProcess> {
   return input.startsWith(DELETE_COMMAND) ? Promise.resolve(FAILED_DELETE) : runProcess(command, args, input);
-}
-
-/** The one page the browser was asked to open after its first `count`; throws unless there is exactly one. */
-function onlyPageOpenedAfter({ opened }: LaunchedApp['browser'], count: number): URL {
-  const [page, ...more] = opened.slice(count);
-  if (!page || more.length > 0) throw new Error(`the browser was opened ${opened.length - count} times since, not once`);
-  return page;
-}
-
-/** Resolves once the menu's status and detail lines read `lines`, failing after `timeoutMs`. */
-function waitForMenuLines(app: BridgeApp, lines: string[], timeoutMs: number): Promise<void> {
-  return vi.waitFor(() => expect(menuShown(app).lines).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }

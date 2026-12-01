@@ -12,13 +12,15 @@ import {
   expectConsentPageShowsAppName,
   filesContaining,
   menuShown,
+  onlyPageOpenedAfter,
   readAppItem,
+  registeredClientId,
+  storedTokens,
+  UNFINISHED_SIGN_IN_TIMEOUT_MS,
   withLaunchedApp,
   type LaunchedApp,
 } from './support.js';
 
-// The sign-in flow timeout, shortened for the test, yet long enough to sign in on the flow "Sign In…" starts.
-const TEST_SIGN_IN_TIMEOUT_MS = 3_000;
 // Long enough for "Sign In…" to read the Keychain, rediscover the bridge and open the browser.
 const REOPEN_WAIT_MS = 5_000;
 
@@ -53,8 +55,8 @@ test('on first launch the owner signs in once in the browser and the app becomes
     expect(browser.opened).toEqual([consentUrl]);
 
     // Then both tokens are in the Keychain and the return address is closed.
-    const stored = (await readAppItem(keychain)) as { clientInformation: { client_id: string }; tokens: { access_token: string; refresh_token: string } };
-    expect(stored.tokens).toMatchObject({ access_token: expect.any(String) as unknown, refresh_token: expect.any(String) as unknown });
+    const tokens = await storedTokens(keychain);
+    expect(tokens).toMatchObject({ access_token: expect.any(String) as unknown, refresh_token: expect.any(String) as unknown });
     await expect(fetch(returnAddress)).rejects.toThrow();
 
     // And the app is signed in to Firebase as the owner, carrying the owner claim.
@@ -66,7 +68,7 @@ test('on first launch the owner signs in once in the browser and the app becomes
     expect(menuShown(app)).toEqual({ lines: ['Linked', `Bridge: ${PUBLIC_BASE_URL.host}`], tooltip: 'iMessage Fire Bridge: Linked' });
 
     // And the registration and tokens are in no file, no log line and no process argv.
-    const secrets = [stored.clientInformation.client_id, stored.tokens.access_token, stored.tokens.refresh_token];
+    const secrets = [await registeredClientId(keychain), tokens.access_token, tokens.refresh_token];
     const encodedSecrets = [...secrets, ...secrets.map((secret) => Buffer.from(secret).toString('hex'))];
     expect(await filesContaining(keychain.dir, secrets)).toEqual([]);
     expect(logs.filter((line) => secrets.some((secret) => line.includes(secret)))).toEqual([]);
@@ -145,18 +147,11 @@ test('a browser sign-in the owner never finishes returns the app to "Signed out"
       // Then the menu shows "Linked".
       expect(menuShown(app).lines[0]).toBe('Linked');
     },
-    { signInTimeoutMs: TEST_SIGN_IN_TIMEOUT_MS },
+    { signInTimeoutMs: UNFINISHED_SIGN_IN_TIMEOUT_MS },
   );
 });
 
 /** The second page the app asked the browser to open, once it has. */
-function secondOpen({ opened }: LaunchedApp['browser']): Promise<URL> {
-  return vi.waitFor(
-    () => {
-      const page = opened[1];
-      if (!page) throw new Error('the browser was not opened a second time');
-      return page;
-    },
-    { timeout: REOPEN_WAIT_MS },
-  );
+function secondOpen(browser: LaunchedApp['browser']): Promise<URL> {
+  return vi.waitFor(() => onlyPageOpenedAfter(browser, 1), { timeout: REOPEN_WAIT_MS });
 }

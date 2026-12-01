@@ -12,8 +12,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import type { MenuItemConstructorOptions } from 'electron';
-import { expect, vi } from 'vitest';
-import { approvalRedirect, ownerIdToken, pendingRequest, writeFirestoreDocument } from '../../function/test/support.js';
+import { expect, onTestFinished, vi } from 'vitest';
+import {
+  approvalRedirect,
+  deleteOutboxDocument,
+  ownerIdToken,
+  pendingRequest,
+  PUBLIC_BASE_URL,
+  writeFirestoreDocument,
+} from '../../function/test/support.js';
 import { BridgeApp, type AppOptions } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { Keychain, KEYCHAIN_SERVICE, runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
@@ -93,6 +100,8 @@ export type SwitchableBridge = {
 type KeptCallAnswer = (target: URL, init?: RequestInit) => Promise<Response>;
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
+/** The bridge token pair the app's Keychain item holds. */
+export type TokenPair = { access_token: string; refresh_token: string };
 /** An outbox change the app delivered, stamped with when it arrived. */
 export type SeenChange = OutboxChange & { at: number };
 
@@ -106,9 +115,20 @@ const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
 const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {} };
 /** An open send request reaches the linked app within this long of being created (F003 overview). */
-export const REALTIME_BUDGET_MS = 2_000;
+const REALTIME_BUDGET_MS = 2_000;
 /** The emulator bridge's access-token lifetime: emulator-env.mjs forces ACCESS_TOKEN_TTL_SECONDS to 5 on every run. */
 export const EMULATOR_TOKEN_LIFETIME_S = 5;
+/** A sign-in a test expects never to begin times out this soon, so one that does fails the test quickly. */
+export const UNEXPECTED_SIGN_IN_TIMEOUT_MS = 1_000;
+/**
+ * A sign-in the owner never finishes times out this soon, yet one the owner does finish (linkOwner, TS011's relink)
+ * completes within it, as does registering and opening the consent page.
+ */
+export const UNFINISHED_SIGN_IN_TIMEOUT_MS = 3_000;
+/** The outage retry delay, shortened from production's so the app retries within the test. */
+export const OUTAGE_RETRY_MS = 500;
+/** One emulator access-token lifetime and the refresh after it: how long a menu line may take to change by default. */
+export const REFRESH_WAIT_MS = 2 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
 /** The bridge's OAuth token endpoint (its authorization-server metadata's token_endpoint), where a refresh ends. */
 export const TOKEN_ENDPOINT_PATH = '/token';
 // The name the app registers with the bridge, which its consent page shows.
@@ -123,19 +143,20 @@ const CANCELLED_UNLOCK_PROMPT: ProcessResult = {
   stdout: '',
   stderr: 'security: SecKeychainSearchCopyNext: User canceled the operation.',
 };
-// The `security` command that reads a Keychain item (the app's command line starts with it).
+// The `security` commands that read and delete a Keychain item (the app's command line starts with them).
 const READ_COMMAND = 'find-generic-password';
+export const DELETE_COMMAND = 'delete-generic-password';
 // The body a failing bridge (or a proxy in front of it) answers with: plain text, not an OAuth error.
 const FAILING_BRIDGE_BODY = 'Service Unavailable';
 
-export async function createTestKeychain(): Promise<TestKeychain> {
+async function createTestKeychain(): Promise<TestKeychain> {
   const dir = await mkdtemp(join(tmpdir(), 'daemon-keychain-'));
   const path = join(dir, 'test.keychain-db');
   await run(SECURITY, ['create-keychain', '-p', TEST_KEYCHAIN_PASSWORD, path]);
   return { dir, path };
 }
 
-export async function deleteTestKeychain({ dir, path }: TestKeychain): Promise<void> {
+async function deleteTestKeychain({ dir, path }: TestKeychain): Promise<void> {
   await run(SECURITY, ['delete-keychain', path]);
   await rm(dir, { recursive: true, force: true });
 }
@@ -143,21 +164,36 @@ export async function deleteTestKeychain({ dir, path }: TestKeychain): Promise<v
 /** The app's Keychain item for the emulator bridge, parsed, or undefined when the item does not exist. */
 export async function readAppItem(keychain: TestKeychain): Promise<Record<string, unknown> | undefined> {
   try {
-    const { stdout } = await run(SECURITY, ['find-generic-password', ...APP_ITEM, '-w', keychain.path]);
+    const { stdout } = await run(SECURITY, [READ_COMMAND, ...APP_ITEM, '-w', keychain.path]);
     return JSON.parse(stdout) as Record<string, unknown>;
   } catch {
     return undefined;
   }
 }
 
-/** Deletes the app's Keychain item for the emulator bridge from this test keychain only; rejects when there is none. */
-export async function deleteAppItem(keychain: TestKeychain): Promise<void> {
-  await run(SECURITY, ['delete-generic-password', ...APP_ITEM, keychain.path]);
+/** The bridge token pair in the app's Keychain item; throws when the item holds none. */
+export async function storedTokens(keychain: TestKeychain): Promise<TokenPair> {
+  const item = await readAppItem(keychain);
+  const tokens = item?.['tokens'] as Partial<TokenPair> | undefined;
+  if (!tokens?.access_token || !tokens.refresh_token) throw new Error('the Keychain item holds no bridge tokens');
+  return { access_token: tokens.access_token, refresh_token: tokens.refresh_token };
 }
 
-/** The app's Keychain item on this test keychain, read and written as the app does (its raw value), through the real `security`. */
-export function appItem(keychain: TestKeychain): Keychain {
-  return new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path });
+/** The client id of the registration the app keeps in its Keychain item. */
+export async function registeredClientId(keychain: TestKeychain): Promise<string> {
+  const registration = (await readAppItem(keychain))?.['clientInformation'] as { client_id?: string } | undefined;
+  if (!registration?.client_id) throw new Error('the Keychain item holds no registration');
+  return registration.client_id;
+}
+
+/** Deletes the app's Keychain item for the emulator bridge from this test keychain only; rejects when there is none. */
+export async function deleteAppItem(keychain: TestKeychain): Promise<void> {
+  await run(SECURITY, [DELETE_COMMAND, ...APP_ITEM, keychain.path]);
+}
+
+/** The app's Keychain item on this test keychain, read and written as the app does (its raw value), through the real `security` or this runner. */
+export function appItem(keychain: TestKeychain, run?: RunProcess): Keychain {
+  return new Keychain({ account: APP_KEYCHAIN_ACCOUNT, path: keychain.path, run });
 }
 
 /** Records each process `underlying` is asked to start (the real runner when omitted), then starts it there. */
@@ -195,7 +231,7 @@ export function cancelledUnlockReplay(): CancelledUnlockReplay {
 }
 
 /** Builds the emulator app on this test keychain, as a launch would, without starting it; launch again for a restart. */
-export function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: LaunchOptions = {}): LaunchedApp {
+function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: LaunchOptions = {}): LaunchedApp {
   const { run: recordedRun, commands } = recordingRunner(underlyingRun);
   const logs: string[] = [];
   const exits: number[] = [];
@@ -218,21 +254,49 @@ export function launchApp(keychain: TestKeychain, { run: underlyingRun, ...optio
   return { app, browser: { opened, firstOpen }, logs, commands, exits };
 }
 
+/** Runs the test body on a fresh test keychain and deletes the keychain however the body ends. */
+export async function withTestKeychain(body: (keychain: TestKeychain) => Promise<void>): Promise<void> {
+  const keychain = await createTestKeychain();
+  try {
+    await body(keychain);
+  } finally {
+    await deleteTestKeychain(keychain);
+  }
+}
+
 /**
  * Runs the test body on an app launched on a fresh test keychain; stops the app, then deletes the keychain,
  * however the body ends, so no step of the body can leave the throwaway keychain behind.
  */
-export async function withLaunchedApp(
+export function withLaunchedApp(
   body: (launched: LaunchedApp, keychain: TestKeychain) => Promise<void>,
   options: LaunchOptions = {},
 ): Promise<void> {
-  const keychain = await createTestKeychain();
-  const launched = launchApp(keychain, options);
+  return withTestKeychain(async (keychain) => {
+    const launched = launchApp(keychain, options);
+    try {
+      await body(launched, keychain);
+    } finally {
+      await launched.app.stop();
+    }
+  });
+}
+
+/**
+ * Runs the test body on the app started again on this keychain, after a first launch signed in and stopped; stops
+ * the restarted app however the body ends. A sign-in the restart should not begin times out at once, unless the
+ * test sets its own timeout.
+ */
+export async function withRestartedApp(
+  keychain: TestKeychain,
+  body: (restarted: LaunchedApp) => Promise<void>,
+  options: LaunchOptions = {},
+): Promise<void> {
+  const restarted = launchApp(keychain, { signInTimeoutMs: UNEXPECTED_SIGN_IN_TIMEOUT_MS, ...options });
   try {
-    await body(launched, keychain);
+    await body(restarted);
   } finally {
-    await launched.app.stop();
-    await deleteTestKeychain(keychain);
+    await restarted.app.stop();
   }
 }
 
@@ -308,6 +372,8 @@ export async function createSendRequest(): Promise<TestSendRequest> {
     createdAt: now,
     updatedAt: now,
   });
+  // A request left queued would reach every later linked app's first snapshot.
+  onTestFinished(() => deleteOutboxDocument(id));
   return request;
 }
 
@@ -386,6 +452,11 @@ export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } 
   return { lines: items.slice(0, 2).map((item) => item.label ?? ''), tooltip };
 }
 
+/** Resolves once the menu's status and detail lines start with `lines`, failing after `timeoutMs`. */
+export function waitForMenuLines(app: BridgeApp, lines: string[], timeoutMs = REFRESH_WAIT_MS): Promise<void> {
+  return vi.waitFor(() => expect(menuShown(app).lines.slice(0, lines.length)).toEqual(lines), { timeout: timeoutMs, interval: 50 });
+}
+
 /** The menu-bar icon variant for the app's current status. */
 export function menuIconShown(app: BridgeApp): MenuIcon {
   return currentMenu(app, NO_INTENTS).icon;
@@ -429,6 +500,27 @@ export async function approveOnConsentPage(html: string, idToken: string): Promi
   const redirect = await approvalRedirect(pendingRequest(html), idToken);
   const returned = await fetch(redirect);
   if (!returned.ok) throw new Error(`the app's return address answered HTTP ${returned.status}`);
+}
+
+/**
+ * The owner chooses "Sign In…": the menu shows "Signing in…", and the browser opens once since its first `opensBefore`
+ * pages, on the bridge's consent page showing the app's name. The owner never finishes there, so that sign-in times
+ * out and leaves nothing running.
+ */
+export async function expectSignInStartsAgain({ app, browser }: LaunchedApp, opensBefore: number): Promise<void> {
+  const signingIn = chooseFromMenu(app, 'Sign In…');
+  await waitForMenuLines(app, ['Signing in…', 'Finish in your browser.'], UNFINISHED_SIGN_IN_TIMEOUT_MS);
+  const consentUrl = onlyPageOpenedAfter(browser, opensBefore);
+  expect(`${consentUrl.origin}${consentUrl.pathname}`).toBe(new URL('/authorize', PUBLIC_BASE_URL).href);
+  expectConsentPageShowsAppName(await (await fetch(consentUrl)).text());
+  await expect(signingIn).rejects.toThrow('the browser sign-in timed out');
+}
+
+/** The one page the browser was asked to open after its first `count`; throws unless there is exactly one. */
+export function onlyPageOpenedAfter({ opened }: LaunchedApp['browser'], count: number): URL {
+  const [page, ...more] = opened.slice(count);
+  if (!page || more.length > 0) throw new Error(`the browser was opened ${opened.length - count} times since, not once`);
+  return page;
 }
 
 /** The files under this directory whose bytes contain any of these values in plain text. */

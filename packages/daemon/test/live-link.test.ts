@@ -13,6 +13,11 @@ import {
   withLaunchedApp,
 } from './support.js';
 
+// ID-token times are whole seconds: wait this long past the current token's second so a refresh is visible.
+const ID_TOKEN_TIME_RESOLUTION_MS = 1_000;
+// The clock passes that second within this long (twice the resolution, for the wait's own polling).
+const ID_TOKEN_SECOND_WAIT_MS = 2_000;
+
 test('open send requests reach the linked app within 2 seconds and their status changes arrive in order @TS003 @happyPath', async () => {
   // Given: the bridge on the emulator suite and the app linked as the owner.
   await withLaunchedApp(async (launched) => {
@@ -57,9 +62,12 @@ test('the link keeps delivering send requests after the app\'s Firebase sign-in 
     const user = app.firebaseUser;
     if (!user) throw new Error('the linked app has no Firebase user');
     const before = await user.getIdTokenResult();
-    // ID-token times are whole seconds: let the clock pass the current token's second so a refresh is visible.
+    // Let the clock pass the current token's second so a refresh is visible.
     const issuedAtMs = Date.parse(before.issuedAtTime);
-    await vi.waitFor(() => expect(Date.now()).toBeGreaterThanOrEqual(issuedAtMs + 1_000), { timeout: 2_000, interval: 50 });
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThanOrEqual(issuedAtMs + ID_TOKEN_TIME_RESOLUTION_MS), {
+      timeout: ID_TOKEN_SECOND_WAIT_MS,
+      interval: 50,
+    });
 
     // When the app's Firebase sign-in is refreshed.
     const refreshed = await user.getIdTokenResult(true);

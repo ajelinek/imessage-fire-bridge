@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { doc, getDoc } from 'firebase/firestore';
-import { assert, expect, test } from 'vitest';
+import { assert, expect, onTestFinished, test } from 'vitest';
 import { DEPLOY_POLICIES } from '../scripts/deploy-policies.mjs';
 import { authConfigRequest, deployCommands } from '../scripts/deploy.mjs';
 import { DEPLOY_DIR, REPO_ROOT } from '../scripts/package.mjs';
@@ -18,6 +18,7 @@ import {
   clientRecord,
   codeMarker,
   connectWith,
+  deleteOutboxDocument,
   exchangeCode,
   jwtPayload,
   ownerClaimSession,
@@ -102,6 +103,7 @@ test(
     } = await connectWith(idToken, PUBLIC_BASE_URL);
     const openRequestId = randomUUID();
     await writeFirestoreDocument(`outbox/${openRequestId}`, { status: { stringValue: 'queued' } });
+    onTestFinished(() => deleteOutboxDocument(openRequestId));
 
     // When the emulator suite is started from the deploy configuration.
     expectEmulatorsRunDeployConfiguration();

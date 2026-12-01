@@ -25,7 +25,7 @@ import { connectFirestoreEmulator, getFirestore, type Firestore } from 'firebase
 import { Client, StreamableHTTPClientTransport, type FetchLike } from '@modelcontextprotocol/client';
 import { DEPLOY_DIR } from '../scripts/package.mjs';
 import { API_VERSION } from '../src/api-contract.js';
-import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
+import { BRIDGE_DATABASE_ID, PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
 
 export type Tokens = { access_token: string; refresh_token: string; expires_in: number; token_type: string };
 export type GoogleAccount = { sub: string; email: string };
@@ -82,9 +82,7 @@ export function emulatorFixture(name: string): string {
 const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
 const FIRESTORE_EMULATOR = { host: '127.0.0.1', port: 8080 };
 const FIRESTORE_EMULATOR_API = `http://${FIRESTORE_EMULATOR.host}:${FIRESTORE_EMULATOR.port}/v1`;
-// The database the bridge's rules and function use (firebase.json firestore[0].database).
-const BRIDGE_DATABASE = 'bridge';
-const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/${BRIDGE_DATABASE}/documents`;
+const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/${BRIDGE_DATABASE_ID}/documents`;
 // The emulators' admin credential (bypasses security rules).
 const EMULATOR_OWNER_HEADERS = { authorization: 'Bearer owner' };
 // The suite stores well under this many documents in one collection (client records, outbox); listing them is one page.
@@ -401,6 +399,11 @@ export function deleteClientRecord(clientId: string): Promise<void> {
   return deleteFirestoreDocument(`${FIRESTORE_EMULATOR_DOCUMENTS}/${clientRecordPath(clientId)}`);
 }
 
+/** Removes an outbox send request a test seeded, so later tests do not see it. */
+export function deleteOutboxDocument(id: string): Promise<void> {
+  return deleteFirestoreDocument(`${FIRESTORE_EMULATOR_DOCUMENTS}/outbox/${id}`);
+}
+
 /** Every `oauthClients` record, as the Firestore emulator lists it (name, fields and update time). */
 export function clientRecords(): Promise<FirestoreDocument[]> {
   return collectionDocuments('oauthClients');
@@ -588,7 +591,7 @@ function emulatorApp(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   const app = initializeApp(WEB_CONFIG, `test-${randomUUID()}`);
   const auth = getAuth(app);
   connectAuthEmulator(auth, AUTH_EMULATOR_URL, { disableWarnings: true });
-  const db = getFirestore(app, BRIDGE_DATABASE);
+  const db = getFirestore(app, BRIDGE_DATABASE_ID);
   connectFirestoreEmulator(db, FIRESTORE_EMULATOR.host, FIRESTORE_EMULATOR.port);
   return { app, auth, db };
 }
