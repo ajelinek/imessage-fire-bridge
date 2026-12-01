@@ -85,3 +85,4 @@
 {"type":"gate","ts":"2026-12-01T17:17:30Z","step":21,"check":"green","layers":{"unit":"pass 74/74 (function cimd 51, daemon menu + attributed-body 23; d160)","integration":"pass 270/270 (pnpm test on emulator: function 100/100, daemon 170/170; d161)","lint":"pass (pnpm typecheck 2/2; d162)","build":"pass (pnpm build + check:package, after d161; d163)"},"repair_rounds":0,"result":"pass"}
 {"type":"step_complete","ts":"2026-12-01T17:17:30Z","step":21,"phase":"final green check","prev_commit":"f5bbd0f","summary":"Final Green Check pass at f5bbd0f (d160-d163), no repairs; same code as the clean Feature Review d159"}
 {"type":"step_complete","ts":"2026-12-01T17:17:35Z","step":22,"phase":"mark done","prev_commit":"f5bbd0f","summary":"main still 15c007e (= synced base); Step 20 clean (d159) and Step 21 green (d160-d163) on f5bbd0f; overview status done; D10 F005 marked 🟢"}
+{"type":"run_complete","ts":"2026-12-01T17:17:44Z","step":24,"prev_commit":"c8aa38e"}
