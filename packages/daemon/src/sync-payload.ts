@@ -1,8 +1,9 @@
-// What live message sync (F005, sync.ts) sends for chat.db's rows: each row's stored services and text, and one sync
-// call's input (sync.pushMessages) of messages and their chats, or (F006, sync-changes.ts) of updates to stored
-// messages (edits and unsends), within the call body's byte limit. Nothing here logs.
-import { MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
-import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedUpdate } from '../../function/src/router.js';
+// What live message sync (F005, sync.ts) sends for chat.db's rows: each row's stored services and text, each tapback's
+// reaction on its message (F006), and one sync call's input (sync.pushMessages) of messages, their chats and those
+// reactions, or (F006, sync-changes.ts) of updates to stored messages (edits and unsends), within the call body's byte
+// limit. Nothing here logs.
+import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
+import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
 import type { ChatDb, ChatDbRow } from './chat-db.js';
 import type { ContactNames } from './contacts.js';
@@ -15,6 +16,8 @@ export type LinkedRow = ChatDbRow & { chatId: number; chatGuid: string };
  * whether that text was withheld (resolved once, as it is read).
  */
 export type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] } & MessageText;
+/** A tapback row with the reaction it puts on its message (F006). */
+export type ReactionRow = ChatDbRow & { reaction: SyncedReaction };
 /**
  * A message's stored text, whether the row held a text that is withheld (stored as null): unreadable or too long, and
  * when it was unsent (null when it wasn't).
@@ -36,16 +39,26 @@ const GROUP_STYLE = 43;
 const SERVICES: ReadonlySet<string> = new Set<SyncedMessage['service']>(['iMessage', 'RCS', 'SMS']);
 // The object-replacement character Messages puts in a message's text where an attachment goes.
 const ATTACHMENT_PLACEHOLDER = '\uFFFC';
+// The tapback kinds the cloud copy stores, in Messages' order: associated_message_type 2000 (love) to 2006 (emoji);
+// taking one back is its type plus REMOVED_TAPBACK (3000 to 3006).
+const FIRST_TAPBACK = 2000;
+const REMOVED_TAPBACK = 1000;
+const TAPBACK_TYPES: readonly SyncedReaction['type'][] = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'];
+// What a tapback puts before its message's Messages ID: a part of it ("p:<n>/"; the message is stored as a whole) or
+// "bp:".
+const TARGET_PREFIX = /^(?:p:\d+\/|bp:)/;
 
 /**
- * One call: the first of these messages, in order, whose call body stays within the limit (always at least one), and
- * each of their chats, with the chat's newest sentAt in the call; namesUnknown when the Contacts couldn't be read, so
- * the bridge keeps the names it has. The body is counted as it grows (callBytesAdded).
+ * One call: the first of these messages and reactions, in order, whose call body stays within the limit (always at
+ * least one), and each of their messages' chats, with the chat's newest sentAt in the call (reactions only when there
+ * are tapback rows); namesUnknown when the Contacts couldn't be read, so the bridge keeps the names it has. The body is
+ * counted as it grows (callBytesAdded).
  */
-export function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
-  const input: PushMessagesInput = { messages: [], chats: [], ...(names.readable ? {} : { namesUnknown: true }) };
+export function pushInput(rows: (SentRow | ReactionRow)[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
+  const reactions: SyncedReaction[] = [];
+  const input: PushMessagesInput = { messages: [], chats: [], ...(rows.some(isReactionRow) ? { reactions } : {}), ...(names.readable ? {} : { namesUnknown: true }) };
   const chats = new Map<string, SyncedChat>();
-  fillCall(input, rows, (row) => {
+  const messageItem = (row: SentRow): CallItem => {
     const message = syncedMessage(row, names);
     const known = chats.get(row.chatGuid);
     const chat = known ?? syncedChat(row, chatDb.participants(row.chatId).map(storedHandle), names);
@@ -55,9 +68,54 @@ export function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames):
       input.messages.push(message);
     };
     return { bytes: callBytesAdded(message, chat, known === undefined), add };
-  });
+  };
+  fillCall(input, rows, (row) => (isReactionRow(row) ? listItem(reactions, row.reaction) : messageItem(row)));
   input.chats = [...chats.values()];
   return input;
+}
+
+/**
+ * Whether this row is a tapback or takes one back (one the cloud copy stores as a reaction; any other attached row is
+ * skipped).
+ */
+export function isTapback({ associatedMessageType }: ChatDbRow): boolean {
+  return tapbackKind(associatedMessageType) !== undefined;
+}
+
+// A tapback row's kind, with removed when it takes a tapback of that kind back; undefined for any other row.
+function tapbackKind(associatedMessageType: number): Pick<SyncedReaction, 'type' | 'removed'> | undefined {
+  const removed = associatedMessageType >= FIRST_TAPBACK + REMOVED_TAPBACK;
+  const type = TAPBACK_TYPES[associatedMessageType - FIRST_TAPBACK - (removed ? REMOVED_TAPBACK : 0)];
+  if (type === undefined) return undefined;
+  return removed ? { type, removed: true } : { type };
+}
+
+/**
+ * The tapback's row with the reaction it puts on its message, which needs no chat link or stored service: from "me"
+ * for the owner's, else its sender's stored handle; its type; the emoji for the emoji type only; its sent time; and
+ * removed when it takes back its sender's tapback of that type. Undefined for a row that is no tapback, or one beyond
+ * the bridge's limits (dropped, so the call is never refused).
+ */
+export function reactionRow(row: ChatDbRow): ReactionRow | undefined {
+  const kind = tapbackKind(row.associatedMessageType);
+  if (kind === undefined || row.sentAt === null) return undefined;
+  const messageGuid = row.associatedMessageGuid?.replace(TARGET_PREFIX, '') ?? '';
+  const from = row.isFromMe !== 0 ? 'me' : (senderOf(row) ?? '');
+  const emoji = kind.type === 'emoji' ? { emoji: row.associatedMessageEmoji ?? '' } : {};
+  const reaction = { messageGuid, from, ...kind, ...emoji, at: row.sentAt };
+  return withinLimits(reaction) ? { ...row, reaction } : undefined;
+}
+
+function isReactionRow(row: SentRow | ReactionRow): row is ReactionRow {
+  return 'reaction' in row;
+}
+
+// Whether the bridge takes a reaction's Messages ID (a document id: no "/"), sender and emoji (when it has one): each
+// non-empty and within its limit.
+function withinLimits({ messageGuid, from, emoji }: SyncedReaction): boolean {
+  const limits: [string, number][] = [[messageGuid, MAX_DOCUMENT_ID_LENGTH], [from, MAX_HANDLE_LENGTH]];
+  if (emoji !== undefined) limits.push([emoji, MAX_EMOJI_LENGTH]);
+  return !messageGuid.includes('/') && limits.every(([value, max]) => value.length > 0 && value.length <= max);
 }
 
 /**
@@ -66,7 +124,7 @@ export function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames):
  */
 export function updatesInput(updates: SyncedUpdate[]): PushMessagesInput & { updates: SyncedUpdate[] } {
   const input = { messages: [], chats: [], updates: [] as SyncedUpdate[] };
-  fillCall(input, updates, (update) => ({ bytes: jsonBytes(update) + 1, add: () => input.updates.push(update) }));
+  fillCall(input, updates, (update) => listItem(input.updates, update));
   return input;
 }
 
@@ -96,6 +154,11 @@ function fillCall<T>(input: PushMessagesInput, items: T[], item: (value: T) => C
     bytes += added;
     add();
   }
+}
+
+// An item a call's list carries as it is (an update or a reaction): its bytes, with a comma.
+function listItem<T>(list: T[], value: T): CallItem {
+  return { bytes: jsonBytes(value) + 1, add: () => list.push(value) };
 }
 
 // The bytes a message adds to a call's body, and its chat's when new to the call (at its longest lastMessageAt), with

@@ -4,10 +4,10 @@
 // pass queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a
 // confirmed call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is
 // abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
-// the watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still
-// passes them), stops before a message with no chat link yet (retried on later passes; once it has waited 2 minutes it
-// is skipped and counted instead), and sends the rest with their chats in chunks, one call at a time, each of at most
-// 200 messages and a body of at most 1 MiB; the watermark advances, and is saved, only once the bridge has confirmed a
+// the watermark in ROWID order, skips system rows, attached rows other than tapbacks and rows on no service it knows
+// (the watermark still passes them), stops before a message with no chat link yet (retried on later passes; once it
+// has waited 2 minutes it is skipped and counted instead), and sends the rest with their chats, and each tapback as a
+// reaction on its message (F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB; the watermark advances, and is saved, only once the bridge has confirmed a
 // call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. After
 // the new rows, each pass sends the changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their
 // own; the change cursor is saved with the watermark. Log lines carry counts, ROWIDs, durations and error classes only:
@@ -21,7 +21,7 @@ import { ContactsBook } from './contacts.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
-import { isLinked, pushInput, sentRow, type SentRow } from './sync-payload.js';
+import { isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
 /** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
 export type PowerEvents = {
@@ -203,7 +203,8 @@ export class MessageSync {
   }
 
   private sendChunk({ firstRowid, lastRowid }: Chunk, input: PushMessagesInput): Promise<Outcome> {
-    return this.sendCall(input, `rows ${firstRowid}-${lastRowid}`, `messages=${input.messages.length} chats=${input.chats.length}`);
+    const reactions = input.reactions === undefined ? '' : ` reactions=${input.reactions.length}`;
+    return this.sendCall(input, `rows ${firstRowid}-${lastRowid}`, `messages=${input.messages.length} chats=${input.chats.length}${reactions}`);
   }
 
   // How the call ended; a confirmed one resets the retry delay, and is logged with its counts; a failed call is logged
@@ -273,29 +274,35 @@ export class MessageSync {
     return Date.now() - since < (this.options.chatLinkWaitMs ?? CHAT_LINK_WAIT_MS);
   }
 
-  // The chunk of these rows (more when rows may follow them) and the call for their messages. A call cut short at the
-  // body limit covers the rows up to its last message; the rest are read next.
+  // The chunk of these rows (more when rows may follow them) and the call for their messages and their tapbacks'
+  // reactions, in ROWID order. A call cut short at the body limit covers the rows up to its last item; the rest are
+  // read next.
   private chunk(rows: ChatDbRow[], more: boolean, chatDb: ChatDb): Chunk | undefined {
     const first = rows[0];
     const last = rows.at(-1);
     if (first === undefined || last === undefined) return undefined;
     const linked = rows.filter(isLinked).filter(isMessageRow);
     const messages = linked.flatMap((row) => sentRow(row) ?? []);
-    const input = messages.length > 0 ? pushInput(messages, chatDb, this.contacts.current()) : undefined;
-    const sent = messages.slice(0, input?.messages.length);
-    const cut = sent.length < messages.length;
-    const lastRowid = cut ? (sent.at(-1) as SentRow).rowid : last.rowid;
-    const covered = linked.filter((row) => row.rowid <= lastRowid).length;
-    if (sent.length < covered) this.logSkipped(covered - sent.length, first.rowid, lastRowid);
-    this.logUnlinked(rows.filter((row) => isUnlinked(row) && row.rowid <= lastRowid));
-    this.logWithheld(sent);
+    const items = [...messages, ...rows.flatMap((row) => reactionRow(row) ?? [])].sort((a, b) => a.rowid - b.rowid);
+    const input = items.length > 0 ? pushInput(items, chatDb, this.contacts.current()) : undefined;
+    const sent = items.slice(0, (input?.messages.length ?? 0) + (input?.reactions?.length ?? 0));
+    const cut = sent.length < items.length;
+    const lastRowid = cut ? (sent.at(-1) as SentRow | ReactionRow).rowid : last.rowid;
+    const covered = (row: ChatDbRow): boolean => row.rowid <= lastRowid;
+    const sentMessages = messages.slice(0, input?.messages.length ?? 0);
+    const range = { firstRowid: first.rowid, lastRowid };
+    this.logSkipped(linked.filter(covered).length - sentMessages.length, 'with an unknown service', range);
+    this.logSkipped(rows.filter((row) => isTapback(row) && covered(row)).length - (sent.length - sentMessages.length), "beyond the bridge's limits", range, 'tapback');
+    this.logUnlinked(rows.filter((row) => isUnlinked(row) && covered(row)));
+    this.logWithheld(sentMessages);
     return { firstRowid: first.rowid, lastRowid, more: cut || more, input };
   }
 
-  // A message on no service the cloud copy stores is skipped (the watermark still passes it), so it never holds up
-  // later ones.
-  private logSkipped(count: number, firstRowid: number, lastRowid: number): void {
-    this.options.logger.info(`message sync skipped ${counted(count, 'message', 'messages')} with an unknown service in rows ${firstRowid}-${lastRowid}`);
+  // A message on no service the cloud copy stores, or a tapback the bridge would refuse, is skipped (the watermark still
+  // passes it), so it never holds up later ones; they are counted.
+  private logSkipped(count: number, why: string, { firstRowid, lastRowid }: Pick<Chunk, 'firstRowid' | 'lastRowid'>, kind = 'message'): void {
+    if (count === 0) return;
+    this.options.logger.info(`message sync skipped ${counted(count, kind, `${kind}s`)} ${why} in rows ${firstRowid}-${lastRowid}`);
   }
 
   // A message still with no chat link past its wait is skipped (the watermark passes it), so it never stalls sync; it
@@ -395,7 +402,7 @@ export class MessageSync {
   }
 }
 
-// Only real messages are sent: system rows (item_type) and tapbacks or other associated rows are skipped.
+// Only real messages are sent as messages: system rows (item_type) and tapbacks or other associated rows are not.
 function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
   return itemType === 0 && associatedMessageType === 0;
 }

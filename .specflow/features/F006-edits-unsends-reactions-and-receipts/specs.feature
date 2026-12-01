@@ -124,7 +124,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM002: Tapbacks Show on the Message They React To
   #---------------------------------------------------------------------------
 
-  @TS004 @happyPath @status_pending
+  @TS004 @happyPath @status_done
   Scenario Outline: <who> <kind>s a text with a tapback addressed as <reference>, and it shows on that text as a "<type>" from <from>
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -147,7 +147,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | "+15551234567"                      | emoji     | "Sounds good"     | "p:0/" and its Messages ID      | emoji     | "+15551234567"  | the emoji "🎉"  |
       | the owner, from the owner's iPhone  | love      | "Trailhead at 8?" | "p:0/" and its Messages ID      | love      | "me"            | no emoji        |
 
-  @TS005 @happyPath @status_pending
+  @TS005 @happyPath @status_done
   Scenario: In a group, a tapback synced with its text, a changed tapback, a second person's tapback and a taken-back tapback leave one entry per person on the text, and the chat is not rewritten
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds an iMessage group chat named "Hiking Crew" with "+15551234567" and "bob@example.com"

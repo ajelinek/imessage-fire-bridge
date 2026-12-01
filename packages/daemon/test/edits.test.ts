@@ -170,7 +170,7 @@ test.each(UNSENDS)(
       const wrong = mac.messages.write(jane, { text: 'Wrong chat, sorry', fromMe: true });
       const { document: sent } = await syncedWithinBudget('messages', wrong.guid, wrong.writtenAtMs);
       // And "+15551234567" loves "Wrong chat, sorry" with a tapback, which is in its reactions in the cloud copy.
-      const love = mac.messages.tapback(jane, JANE, wrong, 'Wrong chat, sorry');
+      const love = mac.messages.tapback(jane, JANE, wrong, { quoting: 'Wrong chat, sorry' });
       // And the stored message has an attachments entry.
       await writeFirestoreDocument(`messages/${encodeURIComponent(wrong.guid)}`, { reactions: loveField(love.sentAtMs), attachments: ATTACHMENT_FIELD });
 

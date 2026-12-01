@@ -317,7 +317,7 @@ function writeTexts(messages: FixtureMessages, chats: FixtureChat[]): PauseWrite
     const written = messages.write(chat, { text });
     texts.push(written);
     newest.set(chat.guid, written);
-    if (index % TAPBACK_EVERY === TAPBACK_EVERY - 1) tapbacks.push(messages.tapback(chat, from, written, text));
+    if (index % TAPBACK_EVERY === TAPBACK_EVERY - 1) tapbacks.push(messages.tapback(chat, from, written, { quoting: text }));
   }
   return { texts, tapbacks, newest };
 }

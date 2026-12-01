@@ -19,6 +19,7 @@ import {
   withLaunchedApp,
   withMacFixture,
   type FixtureChat,
+  type FixtureMessagesOptions,
   type LaunchedApp,
   type MacFixture,
   type SwitchableBridge,
@@ -86,11 +87,13 @@ export type RecordedLinkedApp = {
  * Runs the body with an empty cloud copy, the bridge behind its public address through the test's stand-in (which
  * records the app's sync calls), the Mac's Messages database holding a one-to-one iMessage chat with "+15551234567",
  * and the app linked as the owner, with the safety poll lengthened beyond the scenario and the scenario's own sync
- * settings (`messageSync`, e.g. a shortened sync call timeout).
+ * settings (`messageSync`, e.g. a shortened sync call timeout) and Messages database (`chatDb`, e.g. an older macOS's
+ * missing columns).
  */
 export async function withRecordedLinkedApp(
   body: (setup: RecordedLinkedApp) => Promise<void>,
   messageSync: Partial<MessageSyncPaths> = {},
+  chatDb: FixtureMessagesOptions = {},
 ): Promise<void> {
   await clearCloudCopy();
   const bridge = await switchableBridge();
@@ -102,7 +105,7 @@ export async function withRecordedLinkedApp(
       await linkOwner(launched);
       await body({ mac, jane, syncCalls, bridge, launched, keychain, options });
     }, options);
-  });
+  }, chatDb);
 }
 
 /** Records each sync call the app makes through this stand-in, in order. */

@@ -54,6 +54,17 @@ type MessageOptions = {
   timeUnit?: AppleTimeUnit;
   chatLink?: boolean;
 };
+/** A tapback's kind, as the cloud copy names it. */
+export type TapbackKind = 'love' | 'like' | 'dislike' | 'laugh' | 'emphasize' | 'question' | 'emoji';
+/** How a tapback addresses its message in associated_message_guid: before its Messages ID ("" for the bare ID). */
+export type TapbackReference = 'p:0/' | 'p:1/' | 'bp:' | '';
+/**
+ * The text of the message a tapback reacts to (its own text quotes it), the tapback's kind (love unless given), how it
+ * addresses its message (p:0/ unless given), its emoji, fromMe, and removed for taking back a tapback of that kind.
+ */
+type TapbackOptions = { quoting: string; kind?: TapbackKind; reference?: TapbackReference; emoji?: string; fromMe?: boolean; removed?: boolean };
+/** The message columns an older macOS's chat.db does not have yet (e.g. date_edited, associated_message_emoji). */
+export type FixtureMessagesOptions = { missingColumns?: string[] };
 /** An edit's new body (its text column and attributedBody blob) and its edit time (epoch ms). */
 type EditOptions = { text?: string | null; attributedBody?: Uint8Array | null; editedAtMs?: number };
 /** The unit of chat.db's times: Apple-epoch nanoseconds, or seconds in older rows. */
@@ -75,13 +86,23 @@ const MS_PER_SECOND = 1000;
 // chat.style for a one-to-one chat and for a group.
 const ONE_TO_ONE_STYLE = 45;
 const GROUP_STYLE = 43;
-// How Messages writes a group's events (message.item_type, with group_action_type) and a "love" tapback
-// (associated_message_type, pointing at its message through associated_message_guid).
+// How Messages writes a group's events (message.item_type, with group_action_type).
 const MEMBER_ADDED = { item_type: 1, group_action_type: 0 };
 const RENAMED = { item_type: 2 };
 const MEMBER_LEFT = { item_type: 3, group_action_type: 0 };
 const PHOTO_CHANGED = { item_type: 3, group_action_type: 1 };
-const LOVE_TAPBACK = 2000;
+// How Messages writes each tapback kind: its associated_message_type, and the verb its text starts with (the emoji
+// kind's names its emoji). Taking one back is a row of its type plus REMOVED_TAPBACK (3000 to 3006).
+const REMOVED_TAPBACK = 1000;
+const TAPBACKS: Record<TapbackKind, { type: number; verb: (emoji: string) => string }> = {
+  love: { type: 2000, verb: () => 'Loved' },
+  like: { type: 2001, verb: () => 'Liked' },
+  dislike: { type: 2002, verb: () => 'Disliked' },
+  laugh: { type: 2003, verb: () => 'Laughed at' },
+  emphasize: { type: 2004, verb: () => 'Emphasized' },
+  question: { type: 2005, verb: () => 'Questioned' },
+  emoji: { type: 2006, verb: (emoji) => `Reacted ${emoji} to` },
+};
 const CHAT_DB_SCHEMA = `
   CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, service TEXT NOT NULL);
   CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, style INTEGER, service_name TEXT,
@@ -107,15 +128,17 @@ export const GROUP_MEMBER = '+15550001111';
 
 /**
  * The fixture chat.db, kept open for writing as Messages keeps it (WAL mode, so each write also touches chat.db-wal);
- * it writes rows as Messages does: the next ROWID, a new Messages ID and a sent time in Apple-epoch nanoseconds.
+ * it writes rows as Messages does: the next ROWID, a new Messages ID and a sent time in Apple-epoch nanoseconds. Its
+ * message table lacks any missing columns given, as an older macOS's does.
  */
 export class FixtureMessages {
   private readonly db: DatabaseSync;
 
-  constructor(dir: string) {
+  constructor(dir: string, { missingColumns = [] }: FixtureMessagesOptions = {}) {
     this.db = new DatabaseSync(join(dir, 'chat.db'));
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec(CHAT_DB_SCHEMA);
+    for (const column of missingColumns) this.db.exec(`ALTER TABLE message DROP COLUMN ${column}`);
   }
 
   /** A one-to-one chat with this handle on this service, as Messages files it. */
@@ -178,11 +201,19 @@ export class FixtureMessages {
   }
 
   /**
-   * This member "loves" that message with a tapback: a row attached to the message by its Messages ID, whose text
-   * quotes the message's (targetText) as Messages writes it.
+   * This member (or with fromMe the owner, on whose row Messages still sets the member's handle) reacts to that message
+   * with a tapback of this kind (love unless given): a row attached to the message by its Messages ID after the
+   * reference (p:0/ unless given), with its emoji for the emoji kind, whose text quotes the message's (quoting) as
+   * Messages writes it; with removed, the row that takes back this member's tapback of that kind.
    */
-  tapback(chat: FixtureChat, from: string, target: WrittenMessage, targetText: string): WrittenMessage {
-    const columns = { text: `Loved \u201c${targetText}\u201d`, associated_message_type: LOVE_TAPBACK, associated_message_guid: `p:0/${target.guid}` };
+  tapback(chat: FixtureChat, from: string, target: WrittenMessage, options: TapbackOptions): WrittenMessage {
+    const { quoting, kind = 'love', reference = 'p:0/', emoji, fromMe = false, removed = false } = options;
+    const columns = {
+      ...tapbackColumns(kind, quoting, emoji, removed),
+      is_from_me: fromMe ? 1 : 0,
+      associated_message_guid: `${reference}${target.guid}`,
+      ...(emoji === undefined ? {} : { associated_message_emoji: emoji }),
+    };
     return this.row(chat, from, columns);
   }
 
@@ -280,15 +311,23 @@ export class FixtureMessages {
   }
 }
 
+// How Messages writes a tapback of this kind, or with removed the row taking one back: its associated_message_type,
+// and its text, which quotes its message's.
+function tapbackColumns(kind: TapbackKind, quoting: string, emoji: string | undefined, removed: boolean): RowColumns {
+  const { type, verb } = TAPBACKS[kind];
+  if (removed) return { associated_message_type: type + REMOVED_TAPBACK, text: `Removed a tapback from \u201c${quoting}\u201d` };
+  return { associated_message_type: type, text: `${verb(emoji ?? '')} \u201c${quoting}\u201d` };
+}
+
 /**
- * Runs the body on a fresh fixture Mac (Messages, Contacts and app data in temp folders) and deletes it however the
- * body ends.
+ * Runs the body on a fresh fixture Mac (Messages, Contacts and app data in temp folders), its chat.db without any
+ * missing columns given, and deletes it however the body ends.
  */
-export async function withMacFixture(body: (mac: MacFixture) => Promise<void>): Promise<void> {
+export async function withMacFixture(body: (mac: MacFixture) => Promise<void>, options: FixtureMessagesOptions = {}): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'daemon-mac-'));
   const [messagesDir, contactsDir, userDataDir] = ['Messages', 'AddressBook', 'userData'].map((name) => join(root, name)) as [string, string, string];
   for (const dir of [messagesDir, contactsDir, userDataDir]) mkdirSync(dir);
-  const messages = new FixtureMessages(messagesDir);
+  const messages = new FixtureMessages(messagesDir, options);
   const contacts = new FixtureContacts(contactsDir);
   try {
     await body({ messages, contacts, appOptions: { messageSync: { messagesDir, contactsDir, userDataDir } } });

@@ -1,0 +1,212 @@
+// How the bridge stores one sync.pushMessages call (router.ts) in the cloud copy: one read of the messages it touches
+// (and, when the names are unknown, of its chats), then one batched write (all or nothing), at most one write per
+// document. F005 creates messages and merges chats; F006 merges updates (edits and unsends) and tapbacks' reactions
+// into messages already stored, or into the create of a message the same call stores. Nothing here logs.
+import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { db } from './firebase.js';
+import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from './router.js';
+
+/**
+ * What a call stored: messages created, stored messages changed by an update, stored messages whose reactions
+ * changed, and updates and reactions whose message isn't stored.
+ */
+export type Stored = { stored: number; updated: number; reacted: number; dropped: number };
+/** A document's fields, by name. */
+type Fields = Record<string, unknown>;
+/** A reactions entry as the messages document stores it. */
+type StoredReaction = { from: string; type: string; emoji?: string; at: Timestamp };
+/** The call's messages as read (by Messages ID), those it creates, and the fields it changes on stored ones. */
+type Messages = { existing: Map<string, DocumentSnapshot>; created: Map<string, MessageDocument>; changes: Map<string, Fields> };
+
+// The schema version of the messages and chats documents (D03).
+const SCHEMA_VERSION = 1;
+
+/**
+ * Stores the call: each message not yet stored is created, so a replay writes nothing and keeps its updatedAt; each
+ * update of a stored message writes only the fields whose value differs (merged, so fields it doesn't own stay), and an
+ * update of a message created in the same call is folded into its create; each message's reactions take the call's
+ * reactions on it (folded into its create when the call stores it; a taken-back tapback removes only its sender's
+ * entry of its type and emoji); a stored message any of these change gets a new updatedAt in its one write, and one nothing
+ * changes isn't written; an update or reaction of a message not stored is dropped (never created); each chat is merged
+ * with only the fields F005 owns, and is not rewritten for an update or a reaction.
+ */
+export async function storeMessages({ messages, updates = [], reactions = [], chats, namesUnknown = false }: PushMessagesInput): Promise<Stored> {
+  const latest = new Map(updates.map((pushed) => [pushed.messageGuid, pushed]));
+  const ids = [...new Set([...messages, ...latest.values(), ...reactions].map(({ messageGuid }) => messageGuid))];
+  const chatRefs = namesUnknown ? chats.map(({ chatGuid }) => db.collection('chats').doc(chatGuid)) : [];
+  const read = await db.getAll(...ids.map((id) => db.collection('messages').doc(id)), ...chatRefs);
+  const existing = new Map(read.slice(0, ids.length).map((snapshot) => [snapshot.id, snapshot]));
+  const storedChats = read.slice(ids.length);
+  const created = newDocuments(messages, existing);
+  const changes = new Map<string, Fields>();
+  const counts = { ...applyUpdates([...latest.values()], existing, created, changes), reacted: 0 };
+  applyReactions(reactions, { existing, created, changes }, counts);
+  const batch = db.batch();
+  for (const [id, document] of created) batch.create(db.collection('messages').doc(id), document);
+  for (const [id, fields] of changes) batch.update(db.collection('messages').doc(id), { ...fields, updatedAt: FieldValue.serverTimestamp() });
+  chats.forEach((pushed, index) => {
+    batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withStoredNames(pushed, storedChats[index])), { merge: true });
+  });
+  await batch.commit();
+  return { stored: created.size, ...counts };
+}
+
+// The document of each message not stored yet, by Messages ID (the first, for one pushed twice).
+function newDocuments(messages: SyncedMessage[], existing: Map<string, DocumentSnapshot>): Map<string, MessageDocument> {
+  const created = new Map<string, MessageDocument>();
+  for (const pushed of messages) {
+    if (existing.get(pushed.messageGuid)?.exists || created.has(pushed.messageGuid)) continue;
+    created.set(pushed.messageGuid, messageDocument(pushed));
+  }
+  return created;
+}
+
+// Each update folded into its message's new document, or its changed fields set for its stored message, or dropped
+// when neither is there.
+function applyUpdates(
+  updates: SyncedUpdate[],
+  existing: Map<string, DocumentSnapshot>,
+  created: Map<string, MessageDocument>,
+  changes: Map<string, Fields>,
+): Pick<Stored, 'updated' | 'dropped'> {
+  const counts = { updated: 0, dropped: 0 };
+  for (const pushed of updates) {
+    const outcome = applyUpdate(pushed, existing.get(pushed.messageGuid), created.get(pushed.messageGuid), changes);
+    if (outcome !== undefined) counts[outcome] += 1;
+  }
+  return counts;
+}
+
+// Whether this update changed its stored message or was dropped; neither when it was folded into a create or changed
+// nothing.
+function applyUpdate(
+  pushed: SyncedUpdate,
+  stored: DocumentSnapshot | undefined,
+  creating: MessageDocument | undefined,
+  changes: Map<string, Fields>,
+): 'updated' | 'dropped' | undefined {
+  const fields = updateFields(pushed);
+  if (creating !== undefined) {
+    Object.assign(creating, fields);
+    return undefined;
+  }
+  if (stored === undefined || !stored.exists) return 'dropped';
+  return changeFields(changes, stored.id, changedFields(fields, stored.data() ?? {})) ? 'updated' : undefined;
+}
+
+// Each message's reactions with the call's reactions on it folded in: into its create when the call stores it (none
+// set when none are left), else set for the stored message when they differ from its stored ones; a reaction on a
+// message neither stored nor created is dropped.
+function applyReactions(reactions: SyncedReaction[], { existing, created, changes }: Messages, counts: Omit<Stored, 'stored'>): void {
+  for (const [id, added] of byMessage(reactions)) {
+    const creating = created.get(id);
+    if (creating !== undefined) {
+      const folded = added.reduce(withReaction, []);
+      if (folded.length > 0) creating.reactions = folded;
+      continue;
+    }
+    const stored = existing.get(id);
+    if (stored === undefined || !stored.exists) {
+      counts.dropped += added.length;
+      continue;
+    }
+    const current = (stored.get('reactions') as StoredReaction[] | undefined) ?? [];
+    const folded = added.reduce(withReaction, current);
+    if (changeFields(changes, id, sameReactions(folded, current) ? {} : { reactions: folded })) counts.reacted += 1;
+  }
+}
+
+// The reactions, in order, grouped by the message they are on.
+function byMessage(reactions: SyncedReaction[]): Map<string, SyncedReaction[]> {
+  const grouped = new Map<string, SyncedReaction[]>();
+  for (const reaction of reactions) grouped.set(reaction.messageGuid, [...(grouped.get(reaction.messageGuid) ?? []), reaction]);
+  return grouped;
+}
+
+// One reaction per sender: an added one takes the place of its sender's entry, or else follows the others; a taken-back
+// one removes its sender's entry only when that is of its type and emoji, and else changes nothing.
+function withReaction(reactions: StoredReaction[], { from, type, emoji, at, removed }: SyncedReaction): StoredReaction[] {
+  const index = reactions.findIndex((stored) => stored.from === from);
+  if (removed) {
+    const stored = reactions[index];
+    return stored?.type === type && stored.emoji === emoji ? reactions.toSpliced(index, 1) : reactions;
+  }
+  const entry = { from, type, ...(emoji === undefined ? {} : { emoji }), at: Timestamp.fromMillis(at) };
+  return index === -1 ? [...reactions, entry] : reactions.with(index, entry);
+}
+
+// Whether two reactions arrays hold the same entries in the same order (times to the millisecond).
+function sameReactions(folded: StoredReaction[], stored: StoredReaction[]): boolean {
+  return folded.length === stored.length && folded.every((entry, index) => sameFields(entry, stored[index] ?? {}));
+}
+
+// Whether two maps hold the same fields with the same values.
+function sameFields(pushed: Fields, stored: Fields): boolean {
+  return [...new Set([...Object.keys(pushed), ...Object.keys(stored)])].every((field) => sameValue(pushed[field], stored[field]));
+}
+
+// Adds these fields to the message's one write; whether there were any.
+function changeFields(changes: Map<string, Fields>, id: string, fields: Fields): boolean {
+  if (Object.keys(fields).length === 0) return false;
+  changes.set(id, { ...changes.get(id), ...fields });
+  return true;
+}
+
+// The fields whose value differs from the stored message's. A field the update doesn't carry is left as stored.
+function changedFields(fields: Fields, current: Fields): Fields {
+  return Object.fromEntries(Object.entries(fields).filter(([field, value]) => !sameValue(value, current[field])));
+}
+
+// The fields an update sets (only those it carries), as the messages document stores them.
+function updateFields({ text, isOtp, editedAt, retractedAt }: SyncedUpdate): Fields {
+  const fields = {
+    text,
+    isOtp,
+    editedAt: editedAt === undefined ? undefined : timestamp(editedAt),
+    retractedAt: retractedAt === undefined ? undefined : timestamp(retractedAt),
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+// Times compare to the millisecond; a field not stored yet compares as null.
+function sameValue(pushed: unknown, stored: unknown): boolean {
+  if (pushed instanceof Timestamp && stored instanceof Timestamp) return pushed.toMillis() === stored.toMillis();
+  return pushed === (stored ?? null);
+}
+
+// A new message's document, with the reactions the same call puts on it (none unless it does).
+type MessageDocument = ReturnType<typeof messageDocument> & { reactions?: StoredReaction[] };
+
+function messageDocument({ messageGuid: _id, sentAt, deliveredAt, readAt, editedAt = null, retractedAt, ...fields }: SyncedMessage) {
+  return {
+    ...fields,
+    sentAt: timestamp(sentAt),
+    deliveredAt: timestamp(deliveredAt),
+    readAt: timestamp(readAt),
+    editedAt: timestamp(editedAt),
+    retractedAt: timestamp(retractedAt ?? null),
+    updatedAt: FieldValue.serverTimestamp(),
+    schemaVersion: SCHEMA_VERSION,
+  };
+}
+
+// While the Mac can't read its Contacts, a chat already stored keeps the names stored for it: each participant's stored
+// name (null for a handle not stored yet) and a one-to-one chat's displayName (a group's comes from chat.db).
+function withStoredNames(pushed: SyncedChat, stored: DocumentSnapshot | undefined): SyncedChat {
+  if (stored === undefined || !stored.exists) return pushed;
+  const { participants = [], displayName = null } = stored.data() as Partial<Pick<SyncedChat, 'participants' | 'displayName'>>;
+  const names = new Map(participants.map(({ handle, name }) => [handle, name]));
+  return {
+    ...pushed,
+    displayName: pushed.isGroup ? pushed.displayName : displayName,
+    participants: pushed.participants.map(({ handle }) => ({ handle, name: names.get(handle) ?? null })),
+  };
+}
+
+function chatDocument({ chatGuid: _id, lastMessageAt, ...fields }: SyncedChat) {
+  return { ...fields, lastMessageAt: timestamp(lastMessageAt), syncedAt: FieldValue.serverTimestamp(), schemaVersion: SCHEMA_VERSION };
+}
+
+function timestamp(epochMs: number | null): Timestamp | null {
+  return epochMs === null ? null : Timestamp.fromMillis(epochMs);
+}

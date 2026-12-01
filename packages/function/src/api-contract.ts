@@ -10,6 +10,11 @@ export const INCOMPATIBLE_API_VERSION_ERROR = 'incompatible_api_version';
 // The longest message text the bridge stores, in UTF-16 code units (String.length); the app stores a longer one with
 // text null.
 export const MAX_TEXT_LENGTH = 100_000;
+// The longest Messages ID (a document id) and handle the bridge accepts, and the longest tapback emoji (F006), in UTF-16
+// code units; the app drops a tapback beyond them rather than send it.
+export const MAX_DOCUMENT_ID_LENGTH = 1_500;
+export const MAX_HANDLE_LENGTH = 320;
+export const MAX_EMOJI_LENGTH = 32;
 // One call carries at most this many messages and chats (D02: chunks of up to 200), so its batch stays under 400
 // writes.
 export const MAX_MESSAGES_PER_CALL = 200;
