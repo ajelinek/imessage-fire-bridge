@@ -1,10 +1,11 @@
-// Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's
-// cloud copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming
-// Linked) and waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a pass queues one more. Each pass reads the rows after the
-// watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still passes
-// them), and sends the rest with their chats in chunks, one call at a time; the watermark advances, and is saved, only
-// once the bridge has confirmed a call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing
-// older is sent. Log lines carry counts, ROWIDs, durations and error classes only: never text, handles, names or GUIDs.
+// Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's cloud
+// copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming Linked) and
+// waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a pass
+// queues one more. Each pass reads the rows after the watermark in ROWID order, skips system and tapback rows and rows
+// on no service it knows (the watermark still passes them), and sends the rest with their chats in chunks, one call at
+// a time; the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for
+// this bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. Log lines carry counts, ROWIDs,
+// durations and error classes only: never text, handles, names or GUIDs.
 import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import type { PushMessagesInput, SyncedChat, SyncedMessage } from '../../function/src/router.js';
@@ -34,8 +35,13 @@ export type MessageSyncOptions = MessageSyncPaths & {
 };
 /** A message row with its chat link (the only kind sent). */
 type LinkedRow = ChatDbRow & { chatId: number; chatGuid: string };
-/** What one chunk of rows read: the last ROWID it covers, whether more rows may follow, and the call for its messages. */
-type Chunk = { lastRowid: number; firstRowid: number; more: boolean; input: PushMessagesInput | undefined };
+/** A linked row with the service it is stored on, for the message and for its chat (resolved once, as it is read). */
+type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] };
+/**
+ * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, and the call for its
+ * messages.
+ */
+type Chunk = { firstRowid: number; lastRowid: number; more: boolean; input: PushMessagesInput | undefined };
 
 const CHAT_DB = 'chat.db';
 const WATCHED_FILES: ReadonlySet<string> = new Set([CHAT_DB, `${CHAT_DB}-wal`]);
@@ -153,7 +159,7 @@ export class MessageSync {
       const last = rows.at(-1);
       if (first === undefined || last === undefined) return undefined;
       const linked = rows.filter((row): row is LinkedRow => isMessageRow(row) && row.chatId !== null && row.chatGuid !== null);
-      const messages = linked.filter((row) => storedService(row) !== undefined);
+      const messages = linked.flatMap((row) => sentRow(row) ?? []);
       if (messages.length < linked.length) this.logSkipped(linked.length - messages.length, first.rowid, last.rowid);
       const input = messages.length > 0 ? pushInput(messages, chatDb, this.contacts.current()) : undefined;
       return { firstRowid: first.rowid, lastRowid: last.rowid, more: read.length === CHUNK_ROWS && unlinked === -1, input };
@@ -247,7 +253,7 @@ function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
 }
 
 // One call: these messages and each of their chats, with the chat's newest sentAt in the call.
-function pushInput(rows: LinkedRow[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
+function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
   const chats = new Map<string, SyncedChat>();
   for (const row of rows) {
     const chat = chats.get(row.chatGuid) ?? syncedChat(row, chatDb.participants(row.chatId).map(storedHandle), names);
@@ -258,7 +264,7 @@ function pushInput(rows: LinkedRow[], chatDb: ChatDb, names: ContactNames): Push
 }
 
 // The owner's own messages carry no sender: Messages still sets the other person's handle on them.
-function syncedMessage(row: LinkedRow, names: ContactNames): SyncedMessage {
+function syncedMessage(row: SentRow, names: ContactNames): SyncedMessage {
   const isFromMe = row.isFromMe !== 0;
   const senderHandle = isFromMe || row.handle === null ? null : storedHandle(row.handle);
   const text = messageText(row);
@@ -269,7 +275,7 @@ function syncedMessage(row: LinkedRow, names: ContactNames): SyncedMessage {
     isFromMe,
     senderHandle,
     senderName: senderHandle === null ? null : names.nameFor(senderHandle),
-    service: messageService(row),
+    service: row.messageService,
     text,
     isOtp: isOneTimeCode({ senderHandle, text }),
     sentAt: row.sentAt,
@@ -291,10 +297,14 @@ function storedService({ service, chatService }: ChatDbRow, chatFirst = false): 
   return candidates.find((candidate): candidate is SyncedMessage['service'] => candidate !== null && SERVICES.has(candidate));
 }
 
-// A message's service: an SMS in a group chat or with an attachment is an MMS. Only rows with a stored service are sent.
-function messageService(row: LinkedRow): SyncedMessage['service'] {
-  const service = storedService(row) as SyncedMessage['service'];
-  return service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0) ? 'MMS' : service;
+// The row with its stored services, or undefined for a row on no service the cloud copy stores (skipped). A message's
+// service: an SMS in a group chat or with an attachment is an MMS.
+function sentRow(row: LinkedRow): SentRow | undefined {
+  const service = storedService(row);
+  const chatStoredService = storedService(row, true);
+  if (service === undefined || chatStoredService === undefined) return undefined;
+  const isMms = service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0);
+  return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService };
 }
 
 // The one place a message's text is derived from its row: the text column, or when that is empty the decoded
@@ -304,13 +314,13 @@ function messageText({ text, attributedBody }: ChatDbRow): string | null {
 }
 
 // A group is named by its own name; a one-to-one chat by the other person's Contacts name.
-function syncedChat(row: LinkedRow, handles: string[], names: ContactNames): SyncedChat {
+function syncedChat(row: SentRow, handles: string[], names: ContactNames): SyncedChat {
   const isGroup = row.chatStyle === GROUP_STYLE;
   const [onlyHandle] = handles;
   const displayName = isGroup ? row.chatName || null : onlyHandle === undefined ? null : names.nameFor(onlyHandle);
   return {
     chatGuid: row.chatGuid,
-    service: storedService(row, true) as SyncedChat['service'],
+    service: row.chatStoredService,
     isGroup,
     displayName,
     participants: handles.map((handle) => ({ handle, name: names.nameFor(handle) })),
