@@ -36,6 +36,7 @@ import { chooseFromMenu, menuShown } from './menu-support.js';
 
 export * from './menu-support.js';
 export * from './revoke-support.js';
+export * from './sync-support.js';
 
 /** A keychain file in its own temp directory, made for one test and deleted after it. */
 export type TestKeychain = { dir: string; path: string };
@@ -61,10 +62,13 @@ export type LaunchedApp = {
 /**
  * What a test may set for the launch: the sign-in flow timeout, the outage retry delay and the connected-apps list's
  * least gap between fetches, shortened, the bridge's fetch, the check for whether the Mac has a network, the app's API
- * version, the confirmation alert (an alertStandIn's; when omitted, any alert fails the step that shows it), and the
- * runner the app's `security` calls go through (recorded either way; the real one when omitted).
+ * version, the confirmation alert (an alertStandIn's; when omitted, any alert fails the step that shows it), the
+ * runner the app's `security` calls go through (recorded either way; the real one when omitted), and the fixture Mac
+ * the app syncs messages from (sync-support's withMacFixture; no sync when omitted).
  */
-type LaunchOptions = Partial<Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm'>> & {
+type LaunchOptions = Partial<
+  Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync'>
+> & {
   run?: RunProcess;
 };
 /**

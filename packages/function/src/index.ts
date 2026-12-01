@@ -1,14 +1,16 @@
 // The `api` function: Express wiring for OAuth discovery, the authorization server, the MCP endpoint and the
-// Mac app's calls: the /firebase-token exchange, and the connected-apps list and revoke.
+// Mac app's calls: the /firebase-token exchange, the connected-apps list and revoke, and the tRPC router (/trpc).
 // Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
 import { createOAuthMetadata, InvalidClientError, mcpAuthRouter, metadataHandler } from '@modelcontextprotocol/server-legacy/auth';
+import { createExpressMiddleware } from '@trpc/server/adapters/express';
 import { getAuth } from 'firebase-admin/auth';
 import { onRequest } from 'firebase-functions/https';
 import { defineInt, defineSecret, defineString } from 'firebase-functions/params';
 import {
   API_VERSION,
+  API_VERSION_HEADER,
   compareApiVersions,
   INCOMPATIBLE_API_VERSION_ERROR,
   INCOMPATIBLE_API_VERSION_STATUS,
@@ -18,10 +20,13 @@ import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
 import { hashClientSecret, isClientRecordId } from './oauth/clients.js';
+import { appRouter, type Context } from './router.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
 const signingKey = defineSecret('OAUTH_SIGNING_KEY');
+// A sync call carries up to 200 messages, about 1 MiB of JSON (F005).
+const TRPC_BODY_LIMIT = '1200kb';
 
 // Params and secrets only resolve at request time, so the app is built on the first request.
 let server: Express | undefined;
@@ -82,6 +87,7 @@ function buildServer(): Express {
   server.post('/firebase-token', noStore, express.json(), appBearer, mintFirebaseToken);
   server.get('/connected-apps', noStore, appBearer, listConnectedApps);
   server.post('/connected-apps/revoke', noStore, express.json(), appBearer, revokeApp);
+  server.use('/trpc', noStore, express.json({ limit: TRPC_BODY_LIMIT }), appBearer, trpcApiVersion, createExpressMiddleware({ router: appRouter, createContext }));
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
@@ -107,8 +113,7 @@ async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
 
 // F004: the owner's connected apps for the Mac app's menu, the caller marked. apiVersion is a query parameter here.
 async function listConnectedApps(req: Request, res: Response): Promise<void> {
-  const apiVersion = req.query['apiVersion'];
-  if (!acceptsApiVersion(res, typeof apiVersion === 'string' && /^-?\d+$/.test(apiVersion) ? Number(apiVersion) : apiVersion)) return;
+  if (!acceptsApiVersion(res, integerText(req.query['apiVersion']))) return;
   const clientId = req.auth?.clientId;
   if (clientId === undefined) throw new Error('verified access token has no client id');
   res.json({ apiVersion: API_VERSION, apps: await connectedApps(db, clientId) });
@@ -130,6 +135,24 @@ async function revokeApp(req: Request, res: Response): Promise<void> {
   }
   console.log(`connected app revoked: client=${revoked.clientId ?? '-'} record=${id} by=${req.auth?.clientId ?? '-'}`);
   res.json({ revoked: id });
+}
+
+// A tRPC call carries the app's API version in a header, since its body is the procedure's input.
+function trpcApiVersion(req: Request, res: Response, next: NextFunction): void {
+  if (acceptsApiVersion(res, integerText(req.get(API_VERSION_HEADER)))) next();
+}
+
+// The procedures' context: the verified access token's owner UID and client (appBearer ran first).
+function createContext({ req }: { req: Request }): Context {
+  const uid = req.auth?.extra?.['uid'];
+  const clientId = req.auth?.clientId;
+  if (typeof uid !== 'string' || clientId === undefined) throw new Error('verified access token has no uid or client id');
+  return { uid, clientId };
+}
+
+// A query parameter or header holding an integer, as that number; any other value is left as it is, for acceptsApiVersion to refuse.
+function integerText(value: unknown): unknown {
+  return typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value;
 }
 
 // The Mac app and the bridge must share one API version (D04): a non-integer gets 400, another version 409 naming

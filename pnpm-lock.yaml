@@ -18,6 +18,9 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
+      '@trpc/client':
+        specifier: 11.32.2
+        version: 11.32.2(@trpc/server@11.32.2(@types/express@5.0.6)(typescript@7.0.2))(typescript@7.0.2)
       firebase:
         specifier: 13.4.0
         version: 13.4.0
@@ -55,6 +58,9 @@ importers:
       '@modelcontextprotocol/server-legacy':
         specifier: 2.4.0
         version: 2.4.0(express@5.3.0)
+      '@trpc/server':
+        specifier: 11.32.2
+        version: 11.32.2(@types/express@5.0.6)(typescript@7.0.2)
       express:
         specifier: 5.3.0
         version: 5.3.0
@@ -743,6 +749,33 @@ packages:
 
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
+
+  '@trpc/client@11.32.2':
+    resolution: {integrity: sha512-YPpPQ7QBZzAHKIZZzy6XggezCTyo3PQ0CuY3JvV1gk9XFywHIHkypBdIgSfrruDU0wczoK+Tky+0S/1a7EyU0w==}
+    peerDependencies:
+      '@trpc/server': 11.32.2
+      typescript: '>=5.7.2'
+
+  '@trpc/server@11.32.2':
+    resolution: {integrity: sha512-4DEsVi9Y0IY9kYaofrUCXOL/B4MYutTTnfSknxi00VEXyANxZZFZYIF+XKpI1Z5zQQoSGAnB9NolF7ghiYM6uQ==}
+    peerDependencies:
+      '@types/aws-lambda': '*'
+      '@types/express': '*'
+      '@types/ws': '*'
+      fastify: '*'
+      next: '*'
+      typescript: '>=5.7.2'
+    peerDependenciesMeta:
+      '@types/aws-lambda':
+        optional: true
+      '@types/express':
+        optional: true
+      '@types/ws':
+        optional: true
+      fastify:
+        optional: true
+      next:
+        optional: true
 
   '@types/body-parser@2.2.0':
     resolution: {integrity: sha512-2xqOfKcCjEVvPzOqRa3Db4+CzY45+urO0ib+EvtV5G8z2SRhjVsEI8C6fXZjd0gLEszk27Z3UTpSgTI5Nh5QTg==}
@@ -2962,6 +2995,17 @@ snapshots:
     optional: true
 
   '@rolldown/pluginutils@1.1.1': {}
+
+  '@trpc/client@11.32.2(@trpc/server@11.32.2(@types/express@5.0.6)(typescript@7.0.2))(typescript@7.0.2)':
+    dependencies:
+      '@trpc/server': 11.32.2(@types/express@5.0.6)(typescript@7.0.2)
+      typescript: 7.0.2
+
+  '@trpc/server@11.32.2(@types/express@5.0.6)(typescript@7.0.2)':
+    dependencies:
+      typescript: 7.0.2
+    optionalDependencies:
+      '@types/express': 5.0.6
 
   '@types/body-parser@2.2.0':
     dependencies:

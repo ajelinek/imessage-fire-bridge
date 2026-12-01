@@ -2,6 +2,7 @@
 // follows the core's status and, while linked, its connected-apps view. No window, preload or renderer in F003;
 // the Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { app, dialog, Menu, nativeImage, net, shell, Tray, type NativeImage } from 'electron';
 import { BridgeApp } from './app.js';
@@ -22,6 +23,11 @@ async function start(): Promise<void> {
     exit: (code) => app.exit(code),
     isOnline: () => net.isOnline(),
     confirm,
+    messageSync: {
+      messagesDir: join(homedir(), 'Library', 'Messages'),
+      contactsDir: join(homedir(), 'Library', 'Application Support', 'AddressBook'),
+      userDataDir: app.getPath('userData'),
+    },
   });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),

@@ -1,7 +1,7 @@
 ---
 feature: live-message-sync
 fid: F005
-status: todo
+status: implementing
 ---
 
 # Live Message Sync (F005) — High-Level Design
@@ -45,7 +45,7 @@ While the Mac app is linked, every new text the owner sends or receives on the M
 - **Reuse first; one sanctioned new dependency pair**:
   - The bridge gains `@trpc/server` 11.32.2, the version pinned and proven in the F000 spike (`spike/src/functions/router.ts`), and the app gains `@trpc/client` at the same version. tRPC is the confirmed API (D02 §3). No other new runtime dependency.
   - `chat.db` and the Contacts database are read with the built-in `node:sqlite` (`DatabaseSync`, `readOnly: true`), as the spike's `chatdb-probe.ts` does. Electron 45's main process runs Node 24.22.3 with `node:sqlite` (SQLite 3.54.1) available, so `better-sqlite3` and native rebuilds are not needed.
-  - The `attributedBody` decoder is a port of the iphone plugin's algorithm: a marker scan for `0x01 0x2B`, an `NSString` fallback, the three-tier length (`<0x80`, `0x81`+uint16, `0x82`+uint32), UTF-8, and no trim (`skills/imessage/references/attributed-body.md`). Its five reference blobs (`tests/test_server.py`) become fixtures. This settles D02's open "decoder port" question.
+  - The `attributedBody` decoder is a port of the iphone plugin's algorithm: a marker scan for `0x01 0x2B`, an `NSString` fallback, the three-tier length (`<0x80`, `0x81`+uint16, `0x82`+uint32), UTF-8, and no trim (`skills/imessage/references/attributed-body.md`). Its reference blobs (`tests/test_server.py`: two text blobs, plus malformed and tiny non-text ones) become fixtures; the emoji and long forms are built in the same form. This settles D02's open "decoder port" question.
   - Contacts names come from the AddressBook databases (`~/Library/Application Support/AddressBook/Sources/*/AddressBook-v22.abcddb`), read the way the plugin's `contacts.py` does.
 - **The router**: `packages/function/src/router.ts` holds one tRPC router, mounted at `/trpc` behind the existing `appBearer` (base-URL audience, F004 revocation check). The API-version check reuses `compareApiVersions`. A mismatch is refused with HTTP 409 and the bridge's version, and the app maps it to its existing `ApiVersionMismatchError`. F005 adds one mutation, `sync.pushMessages`. It also sets the pattern later procedures follow: the context is `{ uid, clientId }` from the verified token, and inputs are zod schemas.
   - `API_VERSION` goes from 1 to 2. A new app against an old bridge then gets F003's "redeploy the bridge" status at link time, instead of silent 404s on every sync call.
@@ -58,7 +58,7 @@ While the Mac app is linked, every new text the owner sends or receives on the M
   - Chat fields written: `service`, `isGroup` (`chat.style` 43), `displayName` (the group's name, or the other person's Contacts name in a one-to-one chat, else null), `participants` (`[{ handle, name }]`), `participantHandles`, `lastMessageAt` (the `sentAt` of that chat's newest message in the call), `syncedAt` (server time, refreshed on every call), `schemaVersion` (1).
   - The bridge validates shapes and limits but recomputes nothing. Decoding, names and `isOtp` are the Mac's job (D02).
 - **The sync loop (daemon)**:
-  - **Triggers**: A watch on `~/Library/Messages` for `chat.db` and `chat.db-wal` changes (FSEvents through `fs.watch`, debounced 500 ms). Also: a 60 s safety poll, waking from sleep (`powerMonitor` `resume`), becoming Linked, and retry backoff. This settles D02's open "change detection" question.
+  - **Triggers**: A watch on `~/Library/Messages` (to re-arm when the files are created or replaced) plus per-file `fs.watch` watches on `chat.db` and `chat.db-wal`, debounced 500 ms. A folder watch alone (FSEvents) does not fire for in-place writes to a `chat.db-wal` that Messages holds open; the per-file watch (kqueue) does (found while building TS001). Also: a 60 s safety poll, waking from sleep (`powerMonitor` `resume`), becoming Linked, and retry backoff. This settles D02's open "change detection" question.
   - **Single flight**: One pass runs at a time. A trigger during a pass queues one more pass.
   - **Each pass**: Opens `chat.db` read-only, reads rows with `ROWID` greater than the watermark in `ROWID` order, and closes it again. The Contacts lookup is reloaded only when the AddressBook files change.
   - **Which rows count**: Rows with `item_type != 0` (system events) or `associated_message_type != 0` (tapbacks and other associated rows) are skipped. Skipping still moves the watermark past them.

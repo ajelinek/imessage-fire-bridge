@@ -3,11 +3,12 @@
 // refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
 // the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
 // quit, and publish the status the menu shows, and while linked, the owner's connected apps (F004), revoking one
-// once the owner confirms it.
+// once the owner confirms it, and while linked, sync the Mac's new messages to the bridge (F005).
 // The status and the connected-apps view are latest-value snapshots with listeners (the spike echo app's
 // updateStatus/send); the link's open send requests and their changes are passed through as they arrive.
 import { OAuthError, OAuthErrorCode, type FetchLike, type StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
+import type { PushMessagesInput } from '../../function/src/router.js';
 import { NoStoredSessionError, refreshStoredSession, startSession, UnreadableCredentialError, type SignInOptions } from './bridge-auth.js';
 import type { BridgeTarget } from './bridge.js';
 import { failedView, fetchConnectedApps, revokeConnectedApp, type ConnectedApp, type ConnectedAppsView } from './connected-apps.js';
@@ -15,6 +16,8 @@ import { Keychain, KeychainLockedError, type KeychainOptions } from './keychain.
 import { ApiVersionMismatchError, BridgeRefusalError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { revokeAlert, revokeFailedAlert, type ConfirmAlert } from './menu.js';
+import { MessageSync, type MessageSyncPaths } from './sync.js';
+import { pushMessages } from './trpc.js';
 
 // 'signedOut' follows a browser sign-in that failed or timed out after opening the sign-in page, a start whose
 // Keychain item is not a readable bridge credential, or an "Unlock Keychain…" or a linked app's bridge-session refresh
@@ -72,6 +75,8 @@ export type AppOptions = {
   apiVersion?: number;
   /** Shows a confirmation alert and resolves with the index of the button the owner chose; production shows the native one. */
   confirm: (alert: ConfirmAlert) => Promise<number>;
+  /** Where live message sync reads the Mac's Messages and Contacts and keeps its watermark (F005); no sync when omitted. */
+  messageSync?: MessageSyncPaths;
 };
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;
@@ -133,6 +138,10 @@ export class BridgeApp {
   private readonly revokingIds = new Set<string>();
   private openAlert: Promise<number> | undefined;
   private link: Link | undefined;
+  // While linked only (and only with options.messageSync): the live message sync; and the stop of every earlier one,
+  // which the next waits for, so one pass runs at a time and the watermark it reads is the last one saved.
+  private messageSync: MessageSync | undefined;
+  private messageSyncStopped: Promise<unknown> = Promise.resolve();
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -305,6 +314,7 @@ export class BridgeApp {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     await this.refreshing;
+    await this.stopMessageSync();
     // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
     this.accessToken = undefined;
     const link = this.link;
@@ -487,6 +497,32 @@ export class BridgeApp {
     this.updateStatus({ state: 'linked', host: this.options.bridge.baseUrl.host });
     this.options.logger.info('linked');
     this.loadConnectedApps();
+    this.startMessageSync();
+  }
+
+  // Sync runs while linked; each call renews an expired bridge session as the app's other bridge calls do.
+  private startMessageSync(): void {
+    const { messageSync, bridge, logger } = this.options;
+    if (messageSync === undefined || this.messageSync !== undefined) return;
+    const sync = new MessageSync({ ...messageSync, bridgeUrl: bridge.baseUrl, logger, push: (input) => this.pushMessages(input) });
+    this.messageSync = sync;
+    void this.messageSyncStopped.then(() => {
+      // Unless it was stopped meanwhile.
+      if (this.messageSync === sync) sync.start();
+    });
+  }
+
+  private async stopMessageSync(): Promise<void> {
+    const sync = this.messageSync;
+    this.messageSync = undefined;
+    if (sync !== undefined) this.messageSyncStopped = Promise.all([this.messageSyncStopped, sync.stop()]);
+    await this.messageSyncStopped;
+  }
+
+  private async pushMessages(input: PushMessagesInput): Promise<void> {
+    const accessToken = this.accessToken;
+    if (accessToken === undefined) throw new Error('not linked');
+    await this.withRenewedSession(accessToken, (token) => pushMessages(this.bridgeCall(token), input));
   }
 
   // Shows this alert and resolves with the index of the button the owner chose; while another alert is open, shows
@@ -617,11 +653,12 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
-  // Leaving Linked drops the connected-apps view and the access token kept for it.
+  // Leaving Linked drops the connected-apps view and the access token kept for it, and stops the message sync.
   private updateStatus(status: AppStatus): void {
     if (status.state !== 'linked') {
       this.connectedAppsView = undefined;
       this.accessToken = undefined;
+      void this.stopMessageSync();
     }
     this.latest = status;
     for (const listener of this.listeners) listener(status);

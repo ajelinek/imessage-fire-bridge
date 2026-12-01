@@ -1,0 +1,308 @@
+// Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's
+// cloud copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, and starting (becoming
+// Linked). One pass runs at a time; a trigger during a pass queues one more. Each pass reads the rows after the
+// watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still passes
+// them), and sends the rest with their chats in chunks, one call at a time; the watermark advances, and is saved, only
+// once the bridge has confirmed a call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing
+// older is sent. Log lines carry counts, ROWIDs, durations and error classes only: never text, handles, names or GUIDs.
+import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { join } from 'node:path';
+import type { PushMessagesInput, SyncedChat, SyncedMessage } from '../../function/src/router.js';
+import { decodeAttributedBody } from './attributed-body.js';
+import { ChatDb, type ChatDbRow } from './chat-db.js';
+import { ContactsBook, type ContactNames } from './contacts.js';
+import { ApiVersionMismatchError, BridgeRefusalError } from './link.js';
+import { failureLine, type Logger } from './logger.js';
+
+/** Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, which tests set. */
+export type MessageSyncPaths = { messagesDir: string; contactsDir: string; userDataDir: string; pollMs?: number };
+export type MessageSyncOptions = MessageSyncPaths & {
+  /** The bridge the watermark belongs to. */
+  bridgeUrl: URL;
+  logger: Logger;
+  /** sync.pushMessages on the bridge; resolves once the bridge has stored the call. */
+  push: (input: PushMessagesInput) => Promise<unknown>;
+};
+/** A message row with its chat link (the only kind sent). */
+type LinkedRow = ChatDbRow & { chatId: number; chatGuid: string };
+/** What one chunk of rows read: the last ROWID it covers, whether more rows may follow, and the call for its messages. */
+type Chunk = { lastRowid: number; firstRowid: number; more: boolean; input: PushMessagesInput | undefined };
+
+const CHAT_DB = 'chat.db';
+const WATCHED_FILES: ReadonlySet<string> = new Set([CHAT_DB, `${CHAT_DB}-wal`]);
+const DEBOUNCE_MS = 500;
+const SAFETY_POLL_MS = 60 * 1_000;
+// Rows per call: the bridge takes up to 200 messages per call.
+const CHUNK_ROWS = 200;
+const WATERMARK_FILE = 'message-sync.json';
+// chat.style for a group chat.
+const GROUP_STYLE = 43;
+// The services the cloud copy stores, as chat.db names them; MMS is derived (an SMS in a group or with an attachment).
+const SERVICES: ReadonlySet<string> = new Set<SyncedMessage['service']>(['iMessage', 'RCS', 'SMS']);
+// The object-replacement character Messages puts in a message's text where an attachment goes.
+const ATTACHMENT_PLACEHOLDER = '\uFFFC';
+
+export class MessageSync {
+  private readonly contacts: ContactsBook;
+  // The last ROWID the bridge confirmed; undefined until chat.db could first be read.
+  private watermark: number | undefined;
+  // The Messages folder's watch (under the folder's own name) and each watched file's.
+  private readonly watchers = new Map<string, FSWatcher>();
+  private pollTimer: ReturnType<typeof setInterval> | undefined;
+  private debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  private passing: Promise<void> | undefined;
+  private queued = false;
+  private stopped = false;
+
+  constructor(private readonly options: MessageSyncOptions) {
+    this.contacts = new ContactsBook(options.contactsDir);
+  }
+
+  /** Fixes where sync starts (at once, so a row written after this is sent), starts the watch and poll, and runs a pass. */
+  start(): void {
+    this.watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
+    this.options.logger.info(`message sync started after ROWID ${this.watermark ?? '-'}`);
+    this.attempt('watching the Messages folder', () => this.watchMessages());
+    this.pollTimer = setInterval(() => this.trigger(), this.options.pollMs ?? SAFETY_POLL_MS);
+    // The file watches only take effect once the event loop next polls, so the first pass waits for that: a row
+    // written meanwhile is then read by the pass, and any later one fires a watch.
+    setImmediate(() => this.trigger());
+  }
+
+  /** Stops the watch, the poll and any queued pass, and waits for the pass in progress. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const watcher of this.watchers.values()) watcher.close();
+    clearInterval(this.pollTimer);
+    clearTimeout(this.debounceTimer);
+    await this.passing;
+  }
+
+  /** Runs a pass now, or once the pass in progress ends. */
+  trigger(): void {
+    if (this.stopped) return;
+    if (this.passing) {
+      this.queued = true;
+      return;
+    }
+    this.passing = this.runPasses().finally(() => (this.passing = undefined));
+  }
+
+  // A failed pass is logged and tried again on the next trigger, from the watermark.
+  private async runPasses(): Promise<void> {
+    do {
+      this.queued = false;
+      try {
+        await this.pass();
+      } catch (error) {
+        this.options.logger.error(syncFailureLine(error));
+      }
+    } while (this.queued && !this.stopped);
+  }
+
+  private async pass(): Promise<void> {
+    this.watermark ??= this.startingWatermark();
+    for (;;) {
+      const chunk = this.readChunk(this.watermark);
+      if (chunk === undefined) return;
+      if (chunk.input) await this.sendChunk(chunk, chunk.input);
+      this.watermark = chunk.lastRowid;
+      this.saveWatermark(chunk.lastRowid);
+      if (!chunk.more || this.stopped) return;
+    }
+  }
+
+  private async sendChunk({ firstRowid, lastRowid }: Chunk, input: PushMessagesInput): Promise<void> {
+    const startedAt = Date.now();
+    await this.options.push(input);
+    const counts = `messages=${input.messages.length} chats=${input.chats.length}`;
+    this.options.logger.info(`message sync pushed rows ${firstRowid}-${lastRowid}: ${counts} in ${Date.now() - startedAt}ms`);
+  }
+
+  // The rows after the watermark up to the first message with no chat link yet (retried on a later pass).
+  private readChunk(watermark: number): Chunk | undefined {
+    const chatDb = this.openChatDb();
+    try {
+      const read = chatDb.rowsAfter(watermark, CHUNK_ROWS);
+      const unlinked = read.findIndex((row) => isMessageRow(row) && row.chatGuid === null);
+      const rows = unlinked === -1 ? read : read.slice(0, unlinked);
+      const first = rows[0];
+      const last = rows.at(-1);
+      if (first === undefined || last === undefined) return undefined;
+      const linked = rows.filter((row): row is LinkedRow => isMessageRow(row) && row.chatId !== null && row.chatGuid !== null);
+      const messages = linked.filter((row) => storedService(row) !== undefined);
+      if (messages.length < linked.length) this.logSkipped(linked.length - messages.length, first.rowid, last.rowid);
+      const input = messages.length > 0 ? pushInput(messages, chatDb, this.contacts.current()) : undefined;
+      return { firstRowid: first.rowid, lastRowid: last.rowid, more: read.length === CHUNK_ROWS && unlinked === -1, input };
+    } finally {
+      chatDb.close();
+    }
+  }
+
+  // A message on no service the cloud copy stores is skipped (the watermark still passes it), so it never holds up later ones.
+  private logSkipped(count: number, firstRowid: number, lastRowid: number): void {
+    const noun = count === 1 ? 'message' : 'messages';
+    this.options.logger.info(`message sync skipped ${count} ${noun} with an unknown service in rows ${firstRowid}-${lastRowid}`);
+  }
+
+  // The saved watermark for this bridge, or else chat.db's highest ROWID, saved at once.
+  private startingWatermark(): number {
+    const saved = savedWatermark(this.watermarkPath(), this.options.bridgeUrl);
+    if (saved !== undefined) return saved;
+    const chatDb = this.openChatDb();
+    try {
+      const rowid = chatDb.maxRowid();
+      this.saveWatermark(rowid);
+      return rowid;
+    } finally {
+      chatDb.close();
+    }
+  }
+
+  private saveWatermark(rowid: number): void {
+    const path = this.watermarkPath();
+    writeFileSync(`${path}.tmp`, JSON.stringify({ baseUrl: this.options.bridgeUrl.href, rowid }));
+    renameSync(`${path}.tmp`, path);
+  }
+
+  // The folder's watch (FSEvents) sees chat.db and its WAL created or replaced, but not written in place while held
+  // open, as Messages holds them; a watch on each file (kqueue) sees every write, and is set again when the file is
+  // created or replaced.
+  private watchMessages(): void {
+    const { messagesDir } = this.options;
+    const folder = watch(messagesDir, (_event, file) => {
+      if (file === null || !WATCHED_FILES.has(file)) return;
+      this.watchFile(file);
+      this.debounce();
+    });
+    folder.on('error', (error) => this.options.logger.error(syncFailureLine(error, 'watching the Messages folder')));
+    this.watchers.set(messagesDir, folder);
+    for (const file of WATCHED_FILES) this.watchFile(file);
+  }
+
+  // A file not there yet is watched once the folder's watch sees it appear.
+  private watchFile(file: string): void {
+    this.watchers.get(file)?.close();
+    this.watchers.delete(file);
+    if (this.stopped) return;
+    try {
+      const watcher = watch(join(this.options.messagesDir, file), () => this.debounce());
+      watcher.on('error', () => watcher.close());
+      this.watchers.set(file, watcher);
+    } catch {
+      // Missing for now.
+    }
+  }
+
+  private debounce(): void {
+    clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => this.trigger(), DEBOUNCE_MS);
+  }
+
+  // A start step that fails is logged; the safety poll and later passes carry on without it.
+  private attempt<T>(action: string, step: () => T): T | undefined {
+    try {
+      return step();
+    } catch (error) {
+      this.options.logger.error(syncFailureLine(error, action));
+      return undefined;
+    }
+  }
+
+  private openChatDb(): ChatDb {
+    return new ChatDb(join(this.options.messagesDir, CHAT_DB));
+  }
+
+  private watermarkPath(): string {
+    return join(this.options.userDataDir, WATERMARK_FILE);
+  }
+}
+
+// Only real messages are sent: system rows (item_type) and tapbacks or other associated rows are skipped.
+function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
+  return itemType === 0 && associatedMessageType === 0;
+}
+
+// One call: these messages and each of their chats, with the chat's newest sentAt in the call.
+function pushInput(rows: LinkedRow[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
+  const chats = new Map<string, SyncedChat>();
+  for (const row of rows) {
+    const chat = chats.get(row.chatGuid) ?? syncedChat(row, chatDb.participants(row.chatId), names);
+    chat.lastMessageAt = Math.max(chat.lastMessageAt ?? 0, row.sentAt ?? 0) || null;
+    chats.set(row.chatGuid, chat);
+  }
+  return { messages: rows.map((row) => syncedMessage(row, names)), chats: [...chats.values()] };
+}
+
+// The owner's own messages carry no sender: Messages still sets the other person's handle on them.
+function syncedMessage(row: LinkedRow, names: ContactNames): SyncedMessage {
+  const isFromMe = row.isFromMe !== 0;
+  const senderHandle = isFromMe ? null : row.handle;
+  return {
+    messageGuid: row.guid,
+    chatGuid: row.chatGuid,
+    rowid: row.rowid,
+    isFromMe,
+    senderHandle,
+    senderName: senderHandle === null ? null : names.nameFor(senderHandle),
+    service: messageService(row),
+    text: messageText(row),
+    isOtp: false,
+    sentAt: row.sentAt,
+    deliveredAt: row.deliveredAt,
+    readAt: row.readAt,
+    error: row.error,
+  };
+}
+
+// The service a row is stored on: the message's own when it is one the cloud copy stores, else its chat's (or the
+// other way round for the chat); undefined when neither is, and the row is skipped.
+function storedService({ service, chatService }: ChatDbRow, chatFirst = false): SyncedMessage['service'] | undefined {
+  const candidates = chatFirst ? [chatService, service] : [service, chatService];
+  return candidates.find((candidate): candidate is SyncedMessage['service'] => candidate !== null && SERVICES.has(candidate));
+}
+
+// A message's service: an SMS in a group chat or with an attachment is an MMS. Only rows with a stored service are sent.
+function messageService(row: LinkedRow): SyncedMessage['service'] {
+  const service = storedService(row) as SyncedMessage['service'];
+  return service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0) ? 'MMS' : service;
+}
+
+// The one place a message's text is derived from its row: the text column, or when that is empty the decoded
+// attributedBody, with attachment placeholders removed and spaces kept; no text left is null.
+function messageText({ text, attributedBody }: ChatDbRow): string | null {
+  return (text || decodeAttributedBody(attributedBody))?.replaceAll(ATTACHMENT_PLACEHOLDER, '') || null;
+}
+
+// A group is named by its own name; a one-to-one chat by the other person's Contacts name.
+function syncedChat(row: LinkedRow, handles: string[], names: ContactNames): SyncedChat {
+  const isGroup = row.chatStyle === GROUP_STYLE;
+  const [onlyHandle] = handles;
+  const displayName = isGroup ? row.chatName || null : onlyHandle === undefined ? null : names.nameFor(onlyHandle);
+  return {
+    chatGuid: row.chatGuid,
+    service: storedService(row, true) as SyncedChat['service'],
+    isGroup,
+    displayName,
+    participants: handles.map((handle) => ({ handle, name: names.nameFor(handle) })),
+    participantHandles: handles,
+    lastMessageAt: null,
+  };
+}
+
+// The saved watermark when it is this bridge's; a missing or unreadable file, or another bridge's, gives none.
+function savedWatermark(path: string, bridgeUrl: URL): number | undefined {
+  try {
+    const saved = JSON.parse(readFileSync(path, 'utf8')) as { baseUrl?: unknown; rowid?: unknown };
+    return saved.baseUrl === bridgeUrl.href && Number.isSafeInteger(saved.rowid) ? (saved.rowid as number) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Bridge refusals name only a path, a status or API versions; any other error (node:sqlite's can quote row data) only its class.
+function syncFailureLine(error: unknown, action = 'message sync'): string {
+  if (error instanceof BridgeRefusalError || error instanceof ApiVersionMismatchError) return failureLine(action, error);
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return `${action} failed: ${error instanceof Error ? error.name : typeof error}${typeof code === 'string' ? ` (${code})` : ''}`;
+}

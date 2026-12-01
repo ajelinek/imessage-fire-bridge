@@ -581,7 +581,8 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1_000);
 }
 
-async function collectionDocuments(collection: string): Promise<FirestoreDocument[]> {
+/** Every document in this bridge collection, as the Firestore emulator lists it (name, fields and update time). */
+export async function collectionDocuments(collection: string): Promise<FirestoreDocument[]> {
   const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${collection}?pageSize=${RECORD_PAGE_SIZE}`, { headers: EMULATOR_OWNER_HEADERS });
   if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
   const { documents = [], nextPageToken } = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
@@ -589,7 +590,8 @@ async function collectionDocuments(collection: string): Promise<FirestoreDocumen
   return documents;
 }
 
-async function deleteDocuments(documents: FirestoreDocument[]): Promise<void> {
+/** Deletes these documents as the Admin SDK would. */
+export async function deleteDocuments(documents: FirestoreDocument[]): Promise<void> {
   for (const { name } of documents) await deleteFirestoreDocument(`${FIRESTORE_EMULATOR_API}/${name}`);
 }
 

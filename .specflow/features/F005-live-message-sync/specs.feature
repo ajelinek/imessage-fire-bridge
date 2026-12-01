@@ -15,8 +15,8 @@
 # (associated_message_type or item_type set); a rename also changes the chat's display name, and a join or leave
 # also adds or removes that handle's chat link.
 # Text "stored only in the attributed body" has a NULL text column and the attributedBody blob Messages writes:
-# the short, medium and emoji rows are the iphone plugin's reference blobs; the 200-byte and 70,000-byte rows are
-# built by the test in the same form, so they need the two-byte (0x81) and four-byte (0x82) length prefixes.
+# the short and medium rows are the iphone plugin's two reference text blobs; the emoji, 200-byte and 70,000-byte
+# rows are built by the test in the same form, so they need the two-byte (0x81) and four-byte (0x82) length prefixes.
 # "<n> bytes of text" is UTF-8 text of exactly that length that ends in two spaces and starts with one, built by
 # the test; "exactly as written" means byte for byte, spaces included.
 # "The cloud copy" is the bridge's messages and chats collections on the Firestore emulator, read by the test as an
@@ -61,7 +61,7 @@ Feature: Live Message Sync
   # TSM001: New Texts Reach the Cloud Copy as Written
   #---------------------------------------------------------------------------
 
-  @TS001 @happyPath @status_pending
+  @TS001 @happyPath @status_done
   Scenario: A text from Jane and the owner's reply each reach the cloud copy within seconds, filed under their chat with Jane's name
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -103,7 +103,7 @@ Feature: Live Message Sync
     And the cloud copy holds exactly 2 messages and 1 chat
     And the menu still shows "Linked"
 
-  @TS002 @happyPath @status_pending
+  @TS002 @happyPath @status_done
   Scenario Outline: A text <form> reaches the cloud copy exactly as written
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -122,7 +122,7 @@ Feature: Live Message Sync
       | longer than 65,535 bytes                     | of 70,000 bytes of text, stored only in the attributed body                 | all 70,000 bytes             |
       | that is only a photo                         | whose only content is a photo, with only the attachment placeholder as text | null                         |
 
-  @TS003 @happyPath @status_pending
+  @TS003 @happyPath @status_done
   Scenario Outline: A <message> in <chat> is stored with the service "<service>"
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds <chat> with "+15551234567"
