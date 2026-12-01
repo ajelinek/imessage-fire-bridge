@@ -99,8 +99,8 @@ const OUTAGE_RETRY_DELAY_MS = 30 * 1_000;
 // (F004): so the emulator's 5 s tokens do not fetch every 2.5 s.
 const CONNECTED_APPS_GAP_MS = 60 * 1_000;
 // The OAuth errors with which the bridge refuses a refresh for good: it no longer accepts the refresh token
-// (invalid_grant: the owner's account is disabled or deleted, or the token expired) or the registration
-// (invalid_client, unauthorized_client: it was revoked). The client has retried once by then.
+// (invalid_grant: the owner revoked the app, the owner's account is disabled or deleted, or the token expired) or the
+// registration (invalid_client, unauthorized_client: its record is gone). The client has retried once by then.
 const BRIDGE_REFUSALS: readonly string[] = [OAuthErrorCode.InvalidGrant, OAuthErrorCode.InvalidClient, OAuthErrorCode.UnauthorizedClient];
 
 /** When the next refresh is due, in ms from now: partway through the lifetime of tokens received at `receivedAtMs`, never negative. */

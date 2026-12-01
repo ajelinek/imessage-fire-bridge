@@ -96,8 +96,8 @@ export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?:
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
   return {
     items: [
-      { label: statusLine, enabled: false },
-      { label: detailLine, enabled: false },
+      disabledLine(statusLine),
+      disabledLine(detailLine),
       ...actions,
       ...(status.state === 'linked' ? sectionItems(connectedApps, intents) : []),
       { type: 'separator' },
