@@ -11,8 +11,9 @@ const TRPC_PATH = '/trpc';
 
 /**
  * sync.pushMessages: stores these messages and their chats, and these updates and reactions (F006), in the bridge's
- * cloud copy; resolves with its counts: messages new, messages updated, messages reacted to, and items dropped. The signal cancels the call (its fetch included), and once aborted no call is made, so a call abandoned
- * during a session renewal is not made again.
+ * cloud copy; resolves with its counts: messages new, messages updated, messages reacted to, and items dropped. The
+ * signal cancels the call (its fetch included), and once aborted no call is made, so a call abandoned during a session
+ * renewal is not made again.
  */
 export async function pushMessages(options: BridgeCallOptions, input: PushMessagesInput, signal?: AbortSignal): Promise<PushMessagesResult> {
   try {

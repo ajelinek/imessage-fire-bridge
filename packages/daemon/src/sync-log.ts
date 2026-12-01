@@ -1,6 +1,6 @@
-// Message sync's log lines (F005, F006), built for sync.ts to log once the bridge has confirmed the call they belong to,
-// never while a chunk that may be retried is read. They carry counts, ROWIDs and durations only: never text, handles,
-// names, GUIDs or emoji.
+// Message sync's log lines (F005, F006), built for sync.ts to log once the bridge has confirmed the call they belong
+// to, never while a chunk that may be retried is read. They carry counts, ROWIDs and durations only: never text,
+// handles, names, GUIDs or emoji.
 import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
 import type { ChatDbRow } from './chat-db.js';
 import type { SentRow } from './sync-payload.js';

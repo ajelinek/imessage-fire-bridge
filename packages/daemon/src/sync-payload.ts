@@ -1,7 +1,7 @@
 // What live message sync (F005, sync.ts) sends for chat.db's rows: each row's stored services and text, each tapback's
 // reaction on its message (F006), and one sync call's input (sync.pushMessages) of messages, their chats and those
-// reactions, or (F006, sync-changes.ts) of updates to stored messages (edits, unsends and receipts), within the call body's byte
-// limit. Nothing here logs.
+// reactions, or (F006, sync-changes.ts) of updates to stored messages (edits, unsends and receipts), within the call
+// body's byte limit. Nothing here logs.
 import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
@@ -239,8 +239,8 @@ export function sentRow(row: LinkedRow): SentRow | undefined {
   return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService, ...messageText(row), ...replyLink(row) };
 }
 
-// The message an inline reply answers, as stored (an empty one is none); one the bridge would refuse is withheld (null),
-// so it never stalls sync.
+// The message an inline reply answers, as stored (an empty one is none); one the bridge would refuse is withheld
+// (null), so it never stalls sync.
 function replyLink({ replyToGuid }: ChatDbRow): ReplyLink {
   if (!replyToGuid) return { storedReplyToGuid: null, replyWithheld: false };
   const replyWithheld = !isDocumentId(replyToGuid);
@@ -262,8 +262,8 @@ function messageText(row: ChatDbRow): MessageText {
 }
 
 // The one unsend rule (F006): a row is unsent when it has a retract time, or when it was edited and has no body left
-// (its text and attributedBody NULL or empty), as this macOS writes an unsend. Its unsend time is the retract time, else
-// the edit time; null when it is not unsent.
+// (its text and attributedBody NULL or empty), as this macOS writes an unsend. Its unsend time is the retract time,
+// else the edit time; null when it is not unsent.
 function unsentAtOf({ text, attributedBody, editedAt, retractedAt }: ChatDbRow): number | null {
   const emptied = !text && !attributedBody?.length;
   return retractedAt ?? (emptied ? editedAt : null);

@@ -1,8 +1,8 @@
 // The Mac's Messages database (chat.db), read-only with the built-in node:sqlite, as the spike's chatdb-probe reads it:
 // the highest ROWID, the message rows after a ROWID in ROWID order with their chat and sender handle, each chat's
 // participants, and (F006) the message rows changed (edited, unsent, delivered or read) since a time, in change-time
-// order, and the newest change time. Times become epoch milliseconds here. Nothing here logs: a node:sqlite error message can quote
-// row data, so callers log only its class.
+// order, and the newest change time. Times become epoch milliseconds here. Nothing here logs: a node:sqlite error
+// message can quote row data, so callers log only its class.
 import { DatabaseSync } from 'node:sqlite';
 
 /** One message row, joined to its chat (null fields when it has no chat link yet) and its handle. */

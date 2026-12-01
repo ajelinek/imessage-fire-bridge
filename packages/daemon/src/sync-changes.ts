@@ -1,36 +1,39 @@
-// Changes to messages already sent (F006: edits, unsends, and delivered and read receipts), found and sent after each sync pass's new rows (sync.ts).
-// Each scan reads the real message rows at or below the watermark whose change time is after the change cursor less a
-// 24-hour overlap, in change-time order (ties by ROWID), and sends each one linked to a chat on a stored service as an
-// update of its current state, in calls of at most 200 rows and a body of at most 1 MiB; a row whose state the bridge
-// already confirmed in this process (sent as an update, or inserted with it) is not sent again. The change cursor is
-// the newest change time the bridge has confirmed, never above the Mac's clock: it moves only once a call is confirmed,
-// and its calls run in order, so it never passes a change still pending. It lives in sync.ts's watermark file. Nothing
-// here logs.
+// Changes to messages already sent (F006: edits, unsends, and delivered and read receipts), found and sent after each
+// sync pass's new rows (sync.ts). Each scan reads the real message rows at or below the watermark whose change time is
+// after the change cursor less a 24-hour overlap, in change-time order (ties by ROWID), and sends each one linked to a
+// chat on a stored service as an update of its current state, in calls of at most 200 rows and a body of at most 1 MiB;
+// a row whose state the bridge already confirmed in this process (sent as an update, or inserted with it) is not sent
+// again. The change cursor is the newest change time the bridge has confirmed, never above the Mac's clock: it moves
+// only once a call is confirmed, and its calls run in order, so it never passes a change still pending. It lives in
+// sync.ts's watermark file. Nothing here logs.
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
-import type { PushMessagesInput, SyncedMessage, SyncedUpdate } from '../../function/src/router.js';
-import type { ChangePosition, ChangedRow, ChatDb } from './chat-db.js';
+import type { PushMessagesInput, SyncedUpdate } from '../../function/src/router.js';
+import type { ChangePosition, ChangedRow, ChatDb, ChatDbRow } from './chat-db.js';
 import type { RowRange } from './sync-log.js';
-import { isLinked, sentRow, syncedUpdate, updatesInput } from './sync-payload.js';
+import { isLinked, type SentRow, sentRow, syncedUpdate, updatesInput } from './sync-payload.js';
 
 /**
- * One call of a change scan: what it pushes (its updates, and the lowest and highest ROWIDs of their rows; none when
- * every row it read is confirmed already, or skipped), where it read up to (its newest change), and whether more
- * changed rows may follow.
+ * One call of a change scan: what it pushes (its updates, each one's row change time in order, and the lowest and
+ * highest ROWIDs of their rows; none when every row it read is confirmed already, or skipped), where it read up to (its
+ * newest change), and whether more changed rows may follow.
  */
-export type ChangeCall = { push: { input: PushMessagesInput & { updates: SyncedUpdate[] }; range: RowRange } | undefined; position: ChangePosition; more: boolean };
-/**
- * The state of a stored message an update carries, or an insert stored it with (an insert's editedAt, deliveredAt and
- * readAt may be null).
- */
-type MessageState = Omit<SyncedUpdate, 'messageGuid' | 'editedAt' | 'deliveredAt' | 'readAt'> & Partial<Pick<SyncedMessage, 'editedAt' | 'deliveredAt' | 'readAt'>>;
+export type ChangeCall = {
+  push: { input: PushMessagesInput & { updates: SyncedUpdate[] }; changedAts: number[]; range: RowRange } | undefined;
+  position: ChangePosition;
+  more: boolean;
+};
 
 // How far below the change cursor each scan starts, for changes stamped late or by another device's clock.
 const OVERLAP_MS = 24 * 60 * 60 * 1_000;
 
-/** The change cursor, and the state the bridge confirmed for each message in this process (memory only). */
+/**
+ * The change cursor, and the state the bridge confirmed for each message in this process (memory only), with its row's
+ * change time in chat.db: a scan reaches a row again only while that time is within the overlap of the cursor, so an
+ * older entry is dropped as the cursor moves past it.
+ */
 export class ChangeScan {
   private cursorMs: number | undefined;
-  private readonly confirmed = new Map<string, string>();
+  private readonly confirmed = new Map<string, { state: string; changedAt: number }>();
 
   /** The newest change time the bridge has confirmed; undefined until sync has started. */
   get cursor(): number | undefined {
@@ -56,10 +59,9 @@ export class ChangeScan {
     const last = rows.at(-1);
     if (last === undefined) return undefined;
     const changes = rows.flatMap((row) => this.changeOf(row) ?? []);
-    const input = changes.length > 0 ? updatesInput(changes.map(({ update }) => update)) : undefined;
-    const lastSent = input && input.updates.length < changes.length ? changes[input.updates.length - 1]?.row : undefined;
+    const push = pushOf(changes);
+    const lastSent = push && push.input.updates.length < changes.length ? changes[push.input.updates.length - 1]?.row : undefined;
     const { changedAt, rowid } = lastSent ?? last;
-    const push = input && { input, range: rangeOf(changes.slice(0, input.updates.length).map(({ row }) => row.rowid)) };
     return { push, position: { changedAt, rowid }, more: lastSent !== undefined || rows.length === MAX_MESSAGES_PER_CALL };
   }
 
@@ -68,26 +70,44 @@ export class ChangeScan {
    * never above now. Whether the cursor moved.
    */
   confirm({ push, position }: ChangeCall): boolean {
-    for (const update of push?.input.updates ?? []) this.confirmed.set(update.messageGuid, stateOf(update));
+    push?.input.updates.forEach((update, index) => this.remember(update, push.changedAts[index] ?? 0));
     const cursor = Math.max(this.cursorMs ?? 0, Math.min(position.changedAt, Date.now()));
     if (cursor === this.cursorMs) return false;
     this.cursorMs = cursor;
+    for (const [guid, { changedAt }] of this.confirmed) if (changedAt < cursor - OVERLAP_MS) this.confirmed.delete(guid);
     return true;
   }
 
-  /** The bridge confirmed these inserted messages: each one's state as inserted is confirmed. */
-  inserted(messages: SyncedMessage[]): void {
-    for (const message of messages) this.confirmed.set(message.messageGuid, stateOf(message));
+  /**
+   * The bridge confirmed these inserted messages: each one's state as inserted is confirmed, unless its row has no
+   * change time.
+   */
+  inserted(rows: SentRow[]): void {
+    for (const row of rows) this.remember(syncedUpdate(row), changeTimeOf(row));
   }
 
-  // The update for this row, with the row; none for a row never stored (no chat link, or no stored service) or one whose
-  // state the bridge has confirmed.
+  // A message's confirmed state with its row's change time in chat.db, unless the row has none (a scan never reaches
+  // such a row until its state changes).
+  private remember(update: SyncedUpdate, changedAt: number): void {
+    if (changedAt > 0) this.confirmed.set(update.messageGuid, { state: stateOf(update), changedAt });
+  }
+
+  // The update for this row, with the row; none for a row never stored (no chat link, or no stored service) or one
+  // whose state the bridge has confirmed.
   private changeOf(row: ChangedRow): { row: ChangedRow; update: SyncedUpdate } | undefined {
     const sent = isLinked(row) ? sentRow(row) : undefined;
     if (sent === undefined) return undefined;
     const update = syncedUpdate(sent);
-    return this.confirmed.get(update.messageGuid) === stateOf(update) ? undefined : { row, update };
+    return this.confirmed.get(update.messageGuid)?.state === stateOf(update) ? undefined : { row, update };
   }
+}
+
+// The call for the first of these changes, in order, whose body stays within the limit; none when there are no changes.
+function pushOf(changes: { row: ChangedRow; update: SyncedUpdate }[]): ChangeCall['push'] {
+  if (changes.length === 0) return undefined;
+  const input = updatesInput(changes.map(({ update }) => update));
+  const rows = changes.slice(0, input.updates.length).map(({ row }) => row);
+  return { input, changedAts: rows.map((row) => row.changedAt), range: rangeOf(rows.map((row) => row.rowid)) };
 }
 
 // The lowest and highest of these ROWIDs (a scan reads its rows in change-time order, not ROWID order).
@@ -95,7 +115,12 @@ function rangeOf(rowids: number[]): RowRange {
   return { firstRowid: Math.min(...rowids), lastRowid: Math.max(...rowids) };
 }
 
+// The newest of a row's change columns, which is chat.db's change time for it (0 for none).
+function changeTimeOf({ editedAt, retractedAt, deliveredAt, readAt }: Pick<ChatDbRow, 'editedAt' | 'retractedAt' | 'deliveredAt' | 'readAt'>): number {
+  return Math.max(0, editedAt ?? 0, retractedAt ?? 0, deliveredAt ?? 0, readAt ?? 0);
+}
+
 // A message's state as one comparable value.
-function stateOf({ text = null, isOtp = false, editedAt = null, retractedAt, deliveredAt = null, readAt = null }: MessageState): string {
-  return JSON.stringify([text, isOtp, editedAt, retractedAt ?? null, deliveredAt, readAt]);
+function stateOf({ text, isOtp, editedAt, retractedAt, deliveredAt, readAt }: SyncedUpdate): string {
+  return JSON.stringify([text, isOtp, editedAt ?? null, retractedAt ?? null, deliveredAt ?? null, readAt ?? null]);
 }

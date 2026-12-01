@@ -2,8 +2,9 @@
 // (index.ts). Procedures get the verified token's { uid, clientId } as context and take zod-checked input. Error
 // answers never echo input: the formatter keeps only the error's code. F005 adds sync.pushMessages: the Mac's new
 // chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write; F006
-// adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and
-// retractedAt; a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same write (message-store.ts).
+// adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and retractedAt;
+// a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same
+// write (message-store.ts).
 import { initTRPC } from '@trpc/server';
 import { z } from 'zod';
 import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_TEXT_LENGTH } from './api-contract.js';

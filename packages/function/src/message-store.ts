@@ -1,7 +1,7 @@
 // How the bridge stores one sync.pushMessages call (router.ts) in the cloud copy: one read of the messages it touches
 // (and, when the names are unknown, of its chats), then one batched write (all or nothing), at most one write per
-// document. F005 creates messages and merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks' reactions
-// into messages already stored, or into the create of a message the same call stores. Nothing here logs.
+// document. F005 creates messages and merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks'
+// reactions into messages already stored, or into the create of a message the same call stores. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from './router.js';
@@ -25,8 +25,8 @@ const SCHEMA_VERSION = 1;
  * Stores the call: each message not yet stored is created, so a replay writes nothing and keeps its updatedAt; each
  * update of a stored message writes only the fields whose value differs (merged, so fields it doesn't own stay), and an
  * update of a message created in the same call is folded into its create; each message's reactions take the call's
- * reactions on it (folded into its create when the call stores it; a taken-back tapback removes only its sender's
- * entry of its type and emoji); a stored message any of these change gets a new updatedAt in its one write, and one nothing
+ * reactions on it (folded into its create when the call stores it; a taken-back tapback removes only its sender's entry
+ * of its type and emoji); a stored message any of these change gets a new updatedAt in its one write, and one nothing
  * changes isn't written; an update or reaction of a message not stored is dropped (never created); each chat is merged
  * with only the fields F005 owns, and is not rewritten for an update or a reaction.
  */
@@ -38,12 +38,13 @@ export async function storeMessages({ messages, updates = [], reactions = [], ch
   const existing = new Map(read.slice(0, ids.length).map((snapshot) => [snapshot.id, snapshot]));
   const storedChats = read.slice(ids.length);
   const created = newDocuments(messages, existing);
-  const changes = new Map<string, Fields>();
-  const counts = { ...applyUpdates([...latest.values()], existing, created, changes), reacted: 0 };
-  applyReactions(reactions, { existing, created, changes }, counts);
+  const messagesRead: Messages = { existing, created, changes: new Map<string, Fields>() };
+  const counts = { updated: 0, reacted: 0, dropped: 0 };
+  applyUpdates([...latest.values()], messagesRead, counts);
+  applyReactions(reactions, messagesRead, counts);
   const batch = db.batch();
   for (const [id, document] of created) batch.create(db.collection('messages').doc(id), document);
-  for (const [id, fields] of changes) batch.update(db.collection('messages').doc(id), { ...fields, updatedAt: FieldValue.serverTimestamp() });
+  for (const [id, fields] of messagesRead.changes) batch.update(db.collection('messages').doc(id), { ...fields, updatedAt: FieldValue.serverTimestamp() });
   chats.forEach((pushed, index) => {
     batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withStoredNames(pushed, storedChats[index])), { merge: true });
   });
@@ -63,18 +64,11 @@ function newDocuments(messages: SyncedMessage[], existing: Map<string, DocumentS
 
 // Each update folded into its message's new document, or its changed fields set for its stored message, or dropped
 // when neither is there.
-function applyUpdates(
-  updates: SyncedUpdate[],
-  existing: Map<string, DocumentSnapshot>,
-  created: Map<string, MessageDocument>,
-  changes: Map<string, Fields>,
-): Pick<Stored, 'updated' | 'dropped'> {
-  const counts = { updated: 0, dropped: 0 };
+function applyUpdates(updates: SyncedUpdate[], { existing, created, changes }: Messages, counts: Omit<Stored, 'stored'>): void {
   for (const pushed of updates) {
     const outcome = applyUpdate(pushed, existing.get(pushed.messageGuid), created.get(pushed.messageGuid), changes);
     if (outcome !== undefined) counts[outcome] += 1;
   }
-  return counts;
 }
 
 // Whether this update changed its stored message or was dropped; neither when it was folded into a create or changed
@@ -159,8 +153,7 @@ function changedFields(fields: Fields, current: Fields): Fields {
 
 // The fields an update sets (only those it carries), as the messages document stores them.
 function updateFields({ text, isOtp, editedAt, retractedAt, deliveredAt, readAt }: SyncedUpdate): Fields {
-  const time = (epochMs: number | undefined): Timestamp | undefined => (epochMs === undefined ? undefined : Timestamp.fromMillis(epochMs));
-  const fields = { text, isOtp, editedAt: time(editedAt), retractedAt: time(retractedAt), deliveredAt: time(deliveredAt), readAt: time(readAt) };
+  const fields = { text, isOtp, editedAt: timestamp(editedAt), retractedAt: timestamp(retractedAt), deliveredAt: timestamp(deliveredAt), readAt: timestamp(readAt) };
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 
@@ -204,6 +197,8 @@ function chatDocument({ chatGuid: _id, lastMessageAt, ...fields }: SyncedChat) {
   return { ...fields, lastMessageAt: timestamp(lastMessageAt), syncedAt: FieldValue.serverTimestamp(), schemaVersion: SCHEMA_VERSION };
 }
 
-function timestamp(epochMs: number | null): Timestamp | null {
-  return epochMs === null ? null : Timestamp.fromMillis(epochMs);
+// An epoch-ms time as a Timestamp; the empty value (null, or undefined for a field an update doesn't carry) stays as
+// is.
+function timestamp<Empty extends null | undefined = never>(epochMs: number | Empty): Timestamp | Empty {
+  return epochMs === null || epochMs === undefined ? epochMs : Timestamp.fromMillis(epochMs);
 }

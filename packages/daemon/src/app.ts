@@ -2,11 +2,11 @@
 // browser only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link,
 // refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
 // the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
-// quit, and publish the status the menu shows, and while linked, sync the Mac's new messages to the bridge (F005).
-// The status and its failure classifiers are in app-status.ts, the options in app-options.ts, and the menu's
-// connected apps (F004: fetch, revoke, alerts) in connected-apps-section.ts, which BridgeApp drives while linked.
-// The status is a latest-value snapshot with listeners (the spike echo app's updateStatus/send); the link's open send
-// requests and their changes are passed through as they arrive.
+// quit, and publish the status the menu shows, and while linked, sync the Mac's new messages and their changes and
+// reactions to the bridge (F005, F006). The status and its failure classifiers are in app-status.ts, the options in
+// app-options.ts, and the menu's connected apps (F004: fetch, revoke, alerts) in connected-apps-section.ts, which
+// BridgeApp drives while linked. The status is a latest-value snapshot with listeners (the spike echo app's
+// updateStatus/send); the link's open send requests and their changes are passed through as they arrive.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
