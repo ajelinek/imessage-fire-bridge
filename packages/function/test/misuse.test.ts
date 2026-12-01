@@ -19,6 +19,7 @@ import {
   expectInvalidGrant,
   expectInvalidToken,
   expectNotSignedIn,
+  expectSignedOut,
   expiredAccessToken,
   MCP_URL,
   ownerClaimSession,
@@ -28,7 +29,6 @@ import {
   randomVerifier,
   requestFirebaseToken,
   restoreEmulatorOwner,
-  SIGNED_OUT_DESCRIPTION,
 } from './support.js';
 
 type ConnectedClient = Connection & { idToken: string };
@@ -141,9 +141,8 @@ test('a client that exchanges a sign-in code issued before the owner revoked it 
   const response = await exchangeCode(client.clientId, staleCode);
 
   // Then it is refused with a sign-in failure saying the owner signed it out, and no tokens are issued.
-  await expectInvalidGrant(response.clone());
+  await expectSignedOut(response.clone());
   const reply = (await response.json()) as Record<string, unknown>;
-  expect(reply['error_description']).toBe(SIGNED_OUT_DESCRIPTION);
   for (const key of ISSUED_OR_RUN) expect(reply).not.toHaveProperty(key);
 });
 

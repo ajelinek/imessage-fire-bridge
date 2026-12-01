@@ -151,6 +151,8 @@ const REALTIME_BUDGET_MS = 2_000;
 export const CLAUDE_ID = emulatorFixture('claude-client.json');
 /** The first fetch of the connected-apps list lands within this long of the link opening. */
 export const LIST_WAIT_MS = 5_000;
+/** The least gap between the starts of two list fetches (connectedAppsGapMs): under the emulator's 2.5 s refresh period, so each bridge-session refresh refetches the list. */
+export const SHORT_FETCH_GAP_MS = 1_000;
 // firebase-tools writes everything the emulators log, the function's console lines included, to firebase-debug.log in
 // the directory `firebase emulators:exec` runs in (the repo root, where `pnpm test` runs it), and deletes it once the
 // run succeeds.
@@ -172,8 +174,10 @@ export const REFRESH_WAIT_MS = 2 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
 export const TOKEN_ENDPOINT_PATH = '/token';
 /** What a failing bridge answers instead of an OAuth error: a server error. */
 export const SERVER_ERROR_STATUS = 503;
-// The name the app registers with the bridge, which its consent page shows.
-const APP_NAME = 'iMessage Fire Bridge for Mac';
+/** The name the app registers with the bridge, which its consent page and its row in the Connected Apps list show. */
+export const APP_NAME = 'iMessage Fire Bridge for Mac';
+/** This Mac's row in the Connected Apps section (F004 specs). */
+export const THIS_MAC_ROW = `${APP_NAME} — this Mac`;
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
 const CREDENTIAL_CHANGE_SETTLE_MS = 500;
 // What `security` reports when the owner cancels macOS's unlock prompt: errSecUserCanceled (-128) exits with its low
@@ -612,6 +616,17 @@ export function appRowsShown(app: BridgeApp): MenuLine[] {
   const lines = menuLinesShown(app);
   const rows = lines.slice(lines.findIndex(({ line }) => line === 'Connected Apps') + 1);
   return rows.slice(0, rows.findIndex(({ line }) => line === '(separator)'));
+}
+
+/** An app row's submenu: "Connected <date>" (short month and day, with the year when it isn't this year), a separator, "Revoke…". */
+export function appSubmenu(connectedAt: number, now: number): MenuLine[] {
+  return [{ line: `Connected ${shortDate(connectedAt, now)}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
+}
+
+function shortDate(epochMs: number, now: number): string {
+  const year = (ms: number) => new Date(ms).getUTCFullYear();
+  const withYear = year(epochMs) === year(now) ? {} : { year: 'numeric' as const };
+  return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric', ...withYear }).format(epochMs);
 }
 
 /** Resolves once the Connected Apps section's rows read `rows`, in order, failing after `timeoutMs`. */

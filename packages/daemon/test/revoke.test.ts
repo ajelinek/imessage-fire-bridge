@@ -16,9 +16,9 @@ import {
   clientRecords,
   EMULATOR_OWNER_UID,
   exchangeForTokens,
-  expectInvalidGrant,
   expectInvalidToken,
   expectNotSignedIn,
+  expectSignedOut,
   jwtPayload,
   ownerIdToken,
   postMcp,
@@ -28,7 +28,6 @@ import {
   refreshTokens,
   registerClient,
   requestFirebaseToken,
-  SIGNED_OUT_DESCRIPTION,
   startAuthorization,
 } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
@@ -36,7 +35,9 @@ import { bridgeTarget } from '../src/bridge.js';
 import { fetchConnectedApps } from '../src/connected-apps.js';
 import {
   alertStandIn,
+  APP_NAME,
   appRowsShown,
+  appSubmenu,
   approveOnConsentPage,
   bridgeLogSince,
   bridgeLogSize,
@@ -48,7 +49,6 @@ import {
   expectSendRequestWithinBudget,
   linkOwner,
   LIST_WAIT_MS,
-  MENU_DATES,
   menuActionsShown,
   menuLinesShown,
   menuShown,
@@ -56,33 +56,28 @@ import {
   readAppItem,
   REFRESH_WAIT_MS,
   registeredClientId,
+  SHORT_FETCH_GAP_MS,
   signIn,
   storedTokens,
   switchableBridge,
+  THIS_MAC_ROW,
   UNFINISHED_SIGN_IN_TIMEOUT_MS,
   waitForAppRows,
   waitForNewTokens,
   withLaunchedApp,
   type AlertStandIn,
-  type MenuLine,
 } from './support.js';
 
 const REVOKE_PATH = '/connected-apps/revoke';
-const THIS_MAC_ROW = 'iMessage Fire Bridge for Mac — this Mac';
 const CLAUDE_ROW = 'Claude — used in the last hour';
 const CLAUDE_CODE_ROW = 'Claude Code — used in the last hour';
 // The menu drops the revoked row, and the bridge's log line lands, within this long of the bridge's answer.
 const AFTER_REVOKE_WAIT_MS = 2_000;
-// The name this app registers with, as the bridge lists it.
-const THIS_MAC_NAME = 'iMessage Fire Bridge for Mac';
 // "Within one access-token lifetime": the emulator bridge's access-token lifetime.
 const ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000;
 // Linking, a revoke, then signing in again and waiting for a send request or a bridge-session refresh (the suite
 // default is 20 s).
 const RELINK_TEST_TIMEOUT_MS = 30_000;
-// The least gap between list fetches in TS006: under the emulator's 2.5 s refresh period, so the bridge-session refresh
-// after the new sign-in refetches the list.
-const SHORT_FETCH_GAP_MS = 1_000;
 
 // TS006's examples: each app's name, how it identifies itself, and how it gets the identity it signs in with.
 const RETURNING_APPS = [
@@ -182,7 +177,7 @@ test('revoking this Mac from its own menu signs it out at once, and "Sign In…"
       await waitForAppRows(app, [CLAUDE_CODE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
       const opensAfterSignIn = browser.opened.length;
       const revokedClientId = await registeredClientId(keychain);
-      const revokedRecordId = listedId(app, THIS_MAC_NAME);
+      const revokedRecordId = listedId(app, APP_NAME);
       const held = (await waitForNewTokens(keychain, await storedTokens(keychain))).tokens;
 
       // When the owner chooses "Revoke…" in the submenu of "iMessage Fire Bridge for Mac — this Mac".
@@ -247,7 +242,7 @@ test('revoking this Mac from its own menu signs it out at once, and "Sign In…"
       // registration.
       await waitForAppRows(app, [CLAUDE_CODE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
       // And the app's revoked registration is not listed.
-      expect(listedId(app, THIS_MAC_NAME)).not.toBe(revokedRecordId);
+      expect(listedId(app, APP_NAME)).not.toBe(revokedRecordId);
       expect(browser.opened).toHaveLength(opensAfterSignIn + 1);
     },
     { confirm: alerts.confirm },
@@ -306,7 +301,7 @@ test.each(RETURNING_APPS)(
         // Then the menu lists "<name> — used in the last hour".
         await waitForAppRows(app, [row, THIS_MAC_ROW], REFRESH_WAIT_MS);
         // And its submenu reads "Connected <today's date>", a separator, then "Revoke…".
-        expect(appRowsShown(app)[0]?.submenu).toEqual(connectedTodaySubmenu());
+        expect(appRowsShown(app)[0]?.submenu).toEqual(appSubmenu(Date.now(), Date.now()));
       },
       { confirm: alerts.confirm, connectedAppsGapMs: SHORT_FETCH_GAP_MS },
     );
@@ -326,20 +321,12 @@ async function expectRevokeAlert(alerts: AlertStandIn, message: string, detail: 
 
 /** This refresh token is refused with a sign-in failure saying the owner signed the app out and it must sign in again. */
 async function expectSignedOutRefresh(clientId: string, refreshToken: string): Promise<void> {
-  const refused = await refresh(clientId, refreshToken);
-  await expectInvalidGrant(refused.clone());
-  expect(((await refused.json()) as { error_description?: string }).error_description).toBe(SIGNED_OUT_DESCRIPTION);
+  await expectSignedOut(await refresh(clientId, refreshToken));
 }
 
 /** The document paths of every `oauthClients` record: a new registration adds one. */
 async function recordPaths(): Promise<string[]> {
   return (await clientRecords()).map((record) => record.name);
-}
-
-/** An app row's submenu for an app connected today: "Connected <today's date>" (short month and day), a separator, "Revoke…". */
-function connectedTodaySubmenu(): MenuLine[] {
-  const today = new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric' }).format(Date.now());
-  return [{ line: `Connected ${today}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
 }
 
 /** The id the bridge listed this app under, from the list the menu shows. */

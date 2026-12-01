@@ -62,16 +62,14 @@ test.each([
 
 test('the menu for the "Linked" state names the bridge and offers no action besides Quit @TS008 @happyPath', async () => {
   // Given the app is in the "Linked" state for the emulator build, linked to the emulator bridge's host.
-  const bridgeHost = bridgeTarget('emulator').baseUrl.host;
   const { intents, chosen } = recordingIntents();
   // When the owner opens the menu-bar menu.
-  const { items, tooltip, icon } = menuFor({ state: 'linked', host: bridgeHost }, intents);
+  const { items, tooltip, icon } = menuFor({ state: 'linked', host: LINKED_HOST }, intents);
 
   // Then the first line reads "Linked" and the second names the bridge, and neither can be chosen.
   expect(items[0]).toMatchObject({ label: 'Linked', enabled: false });
-  expect(items[1]).toMatchObject({ label: `Bridge: ${bridgeHost}`, enabled: false });
-  // And the menu offers no action other than Quit with the shortcut ⌘Q, after a separator (the Connected Apps
-  // section, F004, sits between them).
+  expect(items[1]).toMatchObject({ label: `Bridge: ${LINKED_HOST}`, enabled: false });
+  // And the menu offers no action other than Quit with the shortcut ⌘Q, after a separator.
   expectSeparatorThenQuit(items.slice(-2));
   clickMenuItem(items.at(-1));
   expect(chosen).toEqual(['quit']);
@@ -223,10 +221,11 @@ test.each([
   const { intents } = recordingIntents();
   const view: ConnectedAppsView = { kind: 'loaded', apps: [] };
   const withSection = menuFor(status, intents, { view, nowMs: Date.now(), ...MENU_DATES });
+  const f003 = menuFor(status, intents);
 
   // Then it reads exactly as the F003 menu for that state.
-  expect(menuLines(withSection.items)).toEqual(menuLines(menuFor(status, intents).items));
-  expect([withSection.tooltip, withSection.icon]).toEqual([menuFor(status, intents).tooltip, menuFor(status, intents).icon]);
+  expect(menuLines(withSection.items)).toEqual(menuLines(f003.items));
+  expect([withSection.tooltip, withSection.icon]).toEqual([f003.tooltip, f003.icon]);
 });
 
 /** Intents that record which one the owner chose, by name. */

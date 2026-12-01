@@ -75,7 +75,7 @@ export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oaut
 export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
 /** The bridge's invalid_grant description for a sign-in code or refresh token once the owner has signed its app out (F004). */
-export const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
+const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 
 /** The URL of a fixture the Hosting emulator serves from hosting/emulator-test/. */
 export function emulatorFixture(name: string): string {
@@ -263,6 +263,12 @@ export async function refreshTokens(clientId: string, refreshToken: string): Pro
 export async function expectInvalidGrant(response: Response): Promise<void> {
   expect(response.status).toBe(400);
   expect(((await response.json()) as { error: string }).error).toBe('invalid_grant');
+}
+
+/** Expects the token endpoint's sign-in failure for an app the owner signed out: invalid_grant saying it must sign in again. */
+export async function expectSignedOut(response: Response): Promise<void> {
+  await expectInvalidGrant(response.clone());
+  expect(((await response.json()) as { error_description?: string }).error_description).toBe(SIGNED_OUT_DESCRIPTION);
 }
 
 /** Expects a bearer-protected endpoint's not-signed-in refusal: status 401 advertising invalid_token. */

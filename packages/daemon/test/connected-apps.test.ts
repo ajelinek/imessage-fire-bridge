@@ -11,26 +11,29 @@ import {
   type HttpExchange,
   ownerIdToken,
   recordingFetch,
+  REDIRECT_URI,
   refreshTokens,
   registerClient,
   writeClientRecord,
 } from '../../function/test/support.js';
 import { bridgeTarget } from '../src/bridge.js';
 import {
+  APP_NAME,
   appRowsShown,
+  appSubmenu,
   CLAUDE_ID,
   linkOwner,
   LIST_WAIT_MS,
-  MENU_DATES,
   menuIconShown,
   menuLinesShown,
   menuShown,
   REFRESH_WAIT_MS,
+  SHORT_FETCH_GAP_MS,
   signIn,
   storedTokens,
   switchableBridge,
+  THIS_MAC_ROW,
   tokenRequestCount,
-  type MenuLine,
   waitForAppRows,
   withLaunchedApp,
 } from './support.js';
@@ -39,12 +42,9 @@ const MINUTE_MS = 60 * 1_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 // The return address both test clients register (function test support).
-const RETURN_ADDRESS = '127.0.0.1:7777';
+const RETURN_ADDRESS = new URL(REDIRECT_URI).host;
 // The fields each listed app carries, and nothing else.
 const LISTED_FIELDS = ['connectedAt', 'id', 'isThisCaller', 'lastUsedAt', 'name'];
-// The least gap between the starts of two list fetches in TS003: under the emulator's 2.5 s refresh period, so each
-// bridge-session refresh refetches the list.
-const SHORT_FETCH_GAP_MS = 1_000;
 const CONNECTED_APPS_PATH = '/connected-apps';
 
 type Times = { connectedAt: number; lastUsedAt: number };
@@ -82,7 +82,7 @@ test('while the Mac is linked, its menu lists every connected app with its last 
             ['Connected Apps', false],
             ['Claude — used in the last hour', true],
             ['Claude Code — used yesterday', true],
-            ['iMessage Fire Bridge for Mac — this Mac', true],
+            [THIS_MAC_ROW, true],
             ['(separator)', undefined],
             ['Quit iMessage Fire Bridge', true],
           ]),
@@ -112,7 +112,7 @@ test('while the Mac is linked, its menu lists every connected app with its last 
         expect.arrayContaining([
           ['Claude', false],
           ['Claude Code', false],
-          ['iMessage Fire Bridge for Mac', true],
+          [APP_NAME, true],
         ]),
       );
       expect(body.apps.find(({ name }) => name === 'Claude')).toMatchObject(claude);
@@ -181,7 +181,7 @@ test("an app that refreshes its sign-in moves to the top of the list after the a
       // And the app is linked as the owner.
       await linkOwner(launched);
       // And the menu lists "Claude — used 5 hours ago", then "Claude Code — used 3 days ago", then this Mac.
-      await waitForAppRows(app, ['Claude — used 5 hours ago', 'Claude Code — used 3 days ago', 'iMessage Fire Bridge for Mac — this Mac'], LIST_WAIT_MS);
+      await waitForAppRows(app, ['Claude — used 5 hours ago', 'Claude Code — used 3 days ago', THIS_MAC_ROW], LIST_WAIT_MS);
       const opensBefore = browser.opened.length;
 
       // When Claude Code refreshes its sign-in with its refresh token.
@@ -190,7 +190,7 @@ test("an app that refreshes its sign-in moves to the top of the list after the a
       // lists Claude Code first, used in the last hour, then Claude, then this Mac.
       await waitForAppRows(
         app,
-        ['Claude Code — used in the last hour', 'Claude — used 5 hours ago', 'iMessage Fire Bridge for Mac — this Mac'],
+        ['Claude Code — used in the last hour', 'Claude — used 5 hours ago', THIS_MAC_ROW],
         REFRESH_WAIT_MS,
       );
       // And Claude Code's submenu still reads "Connected <the date Claude Code was connected>".
@@ -210,7 +210,7 @@ test('within a minute of the last list fetch, menu opens and bridge-session refr
     async (launched) => {
       const { app } = launched;
       await linkOwner(launched);
-      await waitForAppRows(app, ['iMessage Fire Bridge for Mac — this Mac'], LIST_WAIT_MS);
+      await waitForAppRows(app, [THIS_MAC_ROW], LIST_WAIT_MS);
       // When the owner opens the menu twice, and two bridge-session refreshes complete: the app sends the third token
       // request only once the second refresh has run through to refetching the list, as refreshConnectedApps allows.
       app.refreshConnectedApps();
@@ -238,17 +238,6 @@ function setTimes(clientId: string, { connectedAt, lastUsedAt }: Times, { regist
 
 function timestamp(epochMs: number): { timestampValue: string } {
   return { timestampValue: new Date(epochMs).toISOString() };
-}
-
-/** An app row's submenu: "Connected <date>" (short month and day, with the year when it isn't this year), a separator, "Revoke…". */
-function appSubmenu(connectedAt: number, now: number): MenuLine[] {
-  return [{ line: `Connected ${shortDate(connectedAt, now)}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
-}
-
-function shortDate(epochMs: number, now: number): string {
-  const year = (ms: number) => new Date(ms).getUTCFullYear();
-  const withYear = year(epochMs) === year(now) ? {} : { year: 'numeric' as const };
-  return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric', ...withYear }).format(epochMs);
 }
 
 /** The body of the last list the bridge gave the app through its fetch. */
