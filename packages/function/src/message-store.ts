@@ -1,6 +1,6 @@
 // How the bridge stores one sync.pushMessages call (router.ts) in the cloud copy: one read of the messages it touches
 // (and, when the names are unknown, of its chats), then one batched write (all or nothing), at most one write per
-// document. F005 creates messages and merges chats; F006 merges updates (edits and unsends) and tapbacks' reactions
+// document. F005 creates messages and merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks' reactions
 // into messages already stored, or into the create of a message the same call stores. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
@@ -158,13 +158,9 @@ function changedFields(fields: Fields, current: Fields): Fields {
 }
 
 // The fields an update sets (only those it carries), as the messages document stores them.
-function updateFields({ text, isOtp, editedAt, retractedAt }: SyncedUpdate): Fields {
-  const fields = {
-    text,
-    isOtp,
-    editedAt: editedAt === undefined ? undefined : timestamp(editedAt),
-    retractedAt: retractedAt === undefined ? undefined : timestamp(retractedAt),
-  };
+function updateFields({ text, isOtp, editedAt, retractedAt, deliveredAt, readAt }: SyncedUpdate): Fields {
+  const time = (epochMs: number | undefined): Timestamp | undefined => (epochMs === undefined ? undefined : Timestamp.fromMillis(epochMs));
+  const fields = { text, isOtp, editedAt: time(editedAt), retractedAt: time(retractedAt), deliveredAt: time(deliveredAt), readAt: time(readAt) };
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 

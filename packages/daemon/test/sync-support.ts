@@ -67,6 +67,8 @@ type TapbackOptions = { quoting: string; kind?: TapbackKind; reference?: Tapback
 export type FixtureMessagesOptions = { missingColumns?: string[] };
 /** An edit's new body (its text column and attributedBody blob) and its edit time (epoch ms). */
 type EditOptions = { text?: string | null; attributedBody?: Uint8Array | null; editedAtMs?: number };
+/** A receipt Messages records on a message row: delivered or read. */
+export type Receipt = 'delivered' | 'read';
 /** The unit of chat.db's times: Apple-epoch nanoseconds, or seconds in older rows. */
 export type AppleTimeUnit = 'nanoseconds' | 'seconds';
 /** A value node:sqlite binds to a statement parameter or reads from a column. */
@@ -103,6 +105,8 @@ const TAPBACKS: Record<TapbackKind, { type: number; verb: (emoji: string) => str
   question: { type: 2005, verb: () => 'Questioned' },
   emoji: { type: 2006, verb: (emoji) => `Reacted ${emoji} to` },
 };
+// The message column each receipt's time is written in.
+const RECEIPT_COLUMNS: Record<Receipt, string> = { delivered: 'date_delivered', read: 'date_read' };
 const CHAT_DB_SCHEMA = `
   CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, service TEXT NOT NULL);
   CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, style INTEGER, service_name TEXT,
@@ -193,6 +197,15 @@ export class FixtureMessages {
     const column = retractTime ? 'date_retracted' : 'date_edited';
     this.db.prepare(`UPDATE message SET text = NULL, attributedBody = NULL, ${column} = ? WHERE ROWID = ?`).run(appleTime(unsentAtMs, 'nanoseconds'), rowid);
     return unsentAtMs;
+  }
+
+  /**
+   * Messages records this message delivered (date_delivered) or read (date_read) at this time, now unless given, in
+   * Apple-epoch nanoseconds. Returns the receipt time (epoch ms).
+   */
+  markReceipt({ rowid }: WrittenMessage, receipt: Receipt, atMs = Date.now()): number {
+    this.db.prepare(`UPDATE message SET ${RECEIPT_COLUMNS[receipt]} = ? WHERE ROWID = ?`).run(appleTime(atMs, 'nanoseconds'), rowid);
+    return atMs;
   }
 
   /** Messages adds this message's chat link (its chat_message_join row), as for one written with no chat link yet. */

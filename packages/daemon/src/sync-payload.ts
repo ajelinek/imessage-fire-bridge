@@ -1,6 +1,6 @@
 // What live message sync (F005, sync.ts) sends for chat.db's rows: each row's stored services and text, each tapback's
 // reaction on its message (F006), and one sync call's input (sync.pushMessages) of messages, their chats and those
-// reactions, or (F006, sync-changes.ts) of updates to stored messages (edits and unsends), within the call body's byte
+// reactions, or (F006, sync-changes.ts) of updates to stored messages (edits, unsends and receipts), within the call body's byte
 // limit. Nothing here logs.
 import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
@@ -25,9 +25,9 @@ export type ReactionRow = ChatDbRow & { reaction: SyncedReaction };
 type MessageText = { storedText: string | null; textWithheld: boolean; unsentAt: number | null };
 /**
  * The state a stored message has for its row (F006), as an insert or an update carries it: an unsent message's text,
- * isOtp and unsend time (retractedAt), or any other's text, isOtp and edit time.
+ * isOtp and unsend time (retractedAt), or any other's text, isOtp and edit time; and its delivered and read times.
  */
-type StoredState = { text: string | null; isOtp: boolean; editedAt?: number; retractedAt?: number };
+type StoredState = { text: string | null; isOtp: boolean; editedAt?: number; retractedAt?: number; deliveredAt?: number; readAt?: number };
 /** One item a call may carry: the bytes it adds to the call's body, and how it is put in the call once it fits. */
 type CallItem = { bytes: number; add(): void };
 
@@ -135,12 +135,15 @@ export function syncedUpdate(row: SentRow): SyncedUpdate {
 
 // The one place a stored message's state is derived from its row (F006): an unsent message has text null, isOtp false
 // and retractedAt its unsend time, and no editedAt (the unsend's edit time is not an edit, so an editedAt stored for an
-// earlier edit stays); any other has its text, isOtp and edit time when edited, and no retractedAt (so neither stored
-// time is ever cleared; an insert stores the missing ones as null).
+// earlier edit stays); any other has its text, isOtp and edit time when edited, and no retractedAt; either has its
+// delivered and read times when the row has them (so no stored time is ever cleared; an insert stores the missing ones
+// as null).
 function messageState(row: SentRow, senderHandle: string | null): StoredState {
-  if (row.unsentAt !== null) return { text: null, isOtp: false, retractedAt: row.unsentAt };
+  const { deliveredAt, readAt } = row;
+  const receipts = { ...(deliveredAt === null ? {} : { deliveredAt }), ...(readAt === null ? {} : { readAt }) };
+  if (row.unsentAt !== null) return { text: null, isOtp: false, retractedAt: row.unsentAt, ...receipts };
   const text = row.storedText;
-  const state = { text, isOtp: isOneTimeCode({ senderHandle, text }) };
+  const state = { text, isOtp: isOneTimeCode({ senderHandle, text }), ...receipts };
   return row.editedAt === null ? state : { ...state, editedAt: row.editedAt };
 }
 

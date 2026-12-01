@@ -1,4 +1,4 @@
-// Changes to messages already sent (F006: edits and unsends), found and sent after each sync pass's new rows (sync.ts).
+// Changes to messages already sent (F006: edits, unsends, and delivered and read receipts), found and sent after each sync pass's new rows (sync.ts).
 // Each scan reads the real message rows at or below the watermark whose change time is after the change cursor less a
 // 24-hour overlap, in change-time order (ties by ROWID), and sends each one linked to a chat on a stored service as an
 // update of its current state, in calls of at most 200 rows and a body of at most 1 MiB; a row whose state the bridge
@@ -16,8 +16,11 @@ import { isLinked, sentRow, syncedUpdate, updatesInput } from './sync-payload.js
  * up to (its newest change), and whether more changed rows may follow.
  */
 export type ChangeCall = { input: (PushMessagesInput & { updates: SyncedUpdate[] }) | undefined; position: ChangePosition; more: boolean };
-/** The state of a stored message an update carries, or an insert stored it with (an insert's editedAt may be null). */
-type MessageState = Omit<SyncedUpdate, 'messageGuid' | 'editedAt'> & Pick<SyncedMessage, 'editedAt'>;
+/**
+ * The state of a stored message an update carries, or an insert stored it with (an insert's editedAt, deliveredAt and
+ * readAt may be null).
+ */
+type MessageState = Omit<SyncedUpdate, 'messageGuid' | 'editedAt' | 'deliveredAt' | 'readAt'> & Partial<Pick<SyncedMessage, 'editedAt' | 'deliveredAt' | 'readAt'>>;
 
 // How far below the change cursor each scan starts, for changes stamped late or by another device's clock.
 const OVERLAP_MS = 24 * 60 * 60 * 1_000;
@@ -85,6 +88,6 @@ export class ChangeScan {
 }
 
 // A message's state as one comparable value.
-function stateOf({ text = null, isOtp = false, editedAt = null, retractedAt }: MessageState): string {
-  return JSON.stringify([text, isOtp, editedAt, retractedAt ?? null]);
+function stateOf({ text = null, isOtp = false, editedAt = null, retractedAt, deliveredAt = null, readAt = null }: MessageState): string {
+  return JSON.stringify([text, isOtp, editedAt, retractedAt ?? null, deliveredAt, readAt]);
 }

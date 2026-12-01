@@ -1,7 +1,7 @@
 // The Mac's Messages database (chat.db), read-only with the built-in node:sqlite, as the spike's chatdb-probe reads it:
 // the highest ROWID, the message rows after a ROWID in ROWID order with their chat and sender handle, each chat's
-// participants, and (F006) the message rows changed (edited or unsent) since a time, in change-time order, and the
-// newest change time. Times become epoch milliseconds here. Nothing here logs: a node:sqlite error message can quote
+// participants, and (F006) the message rows changed (edited, unsent, delivered or read) since a time, in change-time
+// order, and the newest change time. Times become epoch milliseconds here. Nothing here logs: a node:sqlite error message can quote
 // row data, so callers log only its class.
 import { DatabaseSync } from 'node:sqlite';
 
@@ -64,8 +64,9 @@ const ROW_FROM = `
   FROM message m
   LEFT JOIN handle h ON h.ROWID = m.handle_id
   LEFT JOIN chat c ON c.ROWID = (SELECT j.chat_id FROM chat_message_join j WHERE j.message_id = m.ROWID ORDER BY j.chat_id LIMIT 1)`;
-// The columns whose time marks a change to a message row already read (F006).
-const CHANGE_COLUMNS = ['date_edited', 'date_retracted'];
+// The columns whose time marks a change to a message row already read (F006): an edit, an unsend, and its delivered and
+// read receipts.
+const CHANGE_COLUMNS = ['date_edited', 'date_retracted', 'date_delivered', 'date_read'];
 
 function rowStatements(columns: ReadonlySet<string>): RowStatements {
   const optional = (name: string): string => (columns.has(name) ? `m.${name}` : 'NULL');

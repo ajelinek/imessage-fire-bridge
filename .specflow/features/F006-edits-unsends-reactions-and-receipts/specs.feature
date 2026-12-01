@@ -170,7 +170,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM003: Delivered and Read Times Reach the Stored Message
   #---------------------------------------------------------------------------
 
-  @TS006 @happyPath @status_pending
+  @TS006 @happyPath @status_done
   Scenario: A sent text's delivered and read times, and a received text's read time, reach the stored messages as Messages records them
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"

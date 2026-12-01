@@ -3,7 +3,7 @@
 // answers never echo input: the formatter keeps only the error's code. F005 adds sync.pushMessages: the Mac's new
 // chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write; F006
 // adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and
-// retractedAt) and tapbacks' reactions on them, merged into them in the same write (message-store.ts).
+// retractedAt; a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same write (message-store.ts).
 import { initTRPC } from '@trpc/server';
 import { z } from 'zod';
 import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_TEXT_LENGTH } from './api-contract.js';
@@ -59,9 +59,17 @@ const chat = z.object({
   lastMessageAt: epochMs,
 });
 // A stored message's current state, as the Mac read it after the message changed (F006): at least one of its fields
-// (an unsend carries no editedAt, and nothing clears a stored editedAt or retractedAt).
+// (an unsend carries no editedAt, and nothing clears a stored editedAt, retractedAt, deliveredAt or readAt).
 const update = z
-  .object({ messageGuid: documentId, text: text.optional(), isOtp: z.boolean().optional(), editedAt: time.optional(), retractedAt: time.optional() })
+  .object({
+    messageGuid: documentId,
+    text: text.optional(),
+    isOtp: z.boolean().optional(),
+    editedAt: time.optional(),
+    retractedAt: time.optional(),
+    deliveredAt: time.optional(),
+    readAt: time.optional(),
+  })
   .refine(({ messageGuid: _id, ...fields }) => Object.values(fields).some((value) => value !== undefined));
 // A tapback on a stored message (F006): who sent it ("me" for the owner, else their handle), its type, its emoji (only,
 // and always, for the emoji type), when it was sent, and removed when it takes back its sender's tapback of that type
