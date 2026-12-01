@@ -1,7 +1,7 @@
 // The stand-in's record of each sync call (F005): the app's calls to the bridge's tRPC router (/trpc), made through the
 // bridge stand-in (support's switchableBridge), with when each was made, its body as sent and that body's size in
 // bytes, the ROWIDs of the messages it carried, the Authorization header it carried (kept in memory, never logged), and
-// how it was answered; a test may script how each of the app's next sync calls is answered (answerWith: with an HTTP
+// how it was answered (its status and body); a test may script how each of the app's next sync calls is answered (answerWith: with an HTTP
 // error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g.
 // answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup
 // for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart),
@@ -45,8 +45,9 @@ export type SyncCredential = { accessToken?: string; apiVersion: string };
 
 /**
  * One sync call the app made or tried: when (epoch ms), its body (the bytes as sent, as text) and its size in bytes,
- * the ROWIDs of the messages it carried, in order, its Authorization header (undefined when it carried none), and the
- * HTTP status it was answered with (undefined until it is answered, and for a call refused at the connection).
+ * the ROWIDs of the messages it carried, in order, its Authorization header (undefined when it carried none), the
+ * HTTP status it was answered with (undefined until it is answered, and for a call refused at the connection), and the
+ * answer's body as text (F006; undefined until it is answered).
  */
 export type SyncCall = {
   atMs: number;
@@ -55,6 +56,7 @@ export type SyncCall = {
   rowids: number[];
   authorization: string | undefined;
   status: number | undefined;
+  answer: string | undefined;
 };
 /** A sync call the stand-in holds: accepted, and never answered or passed on; it ends only when the app abandons it. */
 export const HELD = 'held';
@@ -149,10 +151,11 @@ function recordSyncCalls(bridge: SwitchableBridge): SyncCallRecord {
     const body = String(init?.body ?? '');
     const authorization = new Headers(init?.headers).get('authorization') ?? undefined;
     const rowids = carriedRowids(body);
-    const call: SyncCall = { atMs: Date.now(), body, bytes: Buffer.byteLength(body), rowids, authorization, status: undefined };
+    const call: SyncCall = { atMs: Date.now(), body, bytes: Buffer.byteLength(body), rowids, authorization, status: undefined, answer: undefined };
     const scripted = script(calls.push(call) - 1 - scriptedFrom);
     if (scripted === HELD) return abandoned(init?.signal);
     const answer = scripted === undefined ? await bridge.fetch(url, init) : new Response(null, { status: scripted });
+    call.answer = await answer.clone().text();
     call.status = answer.status;
     return answer;
   }

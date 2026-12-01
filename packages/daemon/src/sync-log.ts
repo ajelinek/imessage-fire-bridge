@@ -1,0 +1,70 @@
+// Message sync's log lines (F005, F006), built for sync.ts to log once the bridge has confirmed the call they belong to,
+// never while a chunk that may be retried is read. They carry counts, ROWIDs and durations only: never text, handles,
+// names, GUIDs or emoji.
+import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import type { ChatDbRow } from './chat-db.js';
+import type { SentRow } from './sync-payload.js';
+
+/** The first and last ROWIDs a call covers. */
+export type RowRange = { firstRowid: number; lastRowid: number };
+
+/**
+ * A confirmed call's line: the ROWID range it covers, the messages, chats, updates and reactions it carried (each only
+ * when it carried some), the items the bridge dropped (when it dropped any, or the call carried updates or reactions),
+ * and how long it took.
+ */
+export function pushedLine(range: RowRange, input: PushMessagesInput, { dropped }: PushMessagesResult, durationMs: number): string {
+  const [updates, reactions] = [input.updates?.length ?? 0, input.reactions?.length ?? 0];
+  const carried: [string, number][] = [
+    ['messages', input.messages.length],
+    ['chats', input.chats.length],
+    ['updates', updates],
+    ['reactions', reactions],
+  ];
+  const counts = carried.filter(([, count]) => count > 0);
+  if (dropped > 0 || updates + reactions > 0) counts.push(['dropped', dropped]);
+  return `message sync pushed ${rowsOf(range)}: ${counts.map(([name, count]) => `${name}=${count}`).join(' ')} in ${durationMs}ms`;
+}
+
+/**
+ * A message on no service the cloud copy stores, or a tapback the bridge would refuse, is skipped (the watermark still
+ * passes it), so it never holds up later ones; they are counted (none: no line).
+ */
+export function skippedLines(count: number, why: string, range: RowRange, kind = 'message'): string[] {
+  return count === 0 ? [] : [`message sync skipped ${counted(count, kind, `${kind}s`)} ${why} in ${rowsOf(range)}`];
+}
+
+/**
+ * A message still with no chat link past its wait is skipped (the watermark passes it), so it never stalls sync; it is
+ * counted by ROWID (none: no line).
+ */
+export function unlinkedLines(rows: ChatDbRow[]): string[] {
+  return rows.length === 0 ? [] : [`message sync skipped ${counted(rows.length, 'message', 'messages')} with no chat link: rows ${rowidsOf(rows)}`];
+}
+
+/**
+ * A message whose text, or the message it answers (F006), is withheld is still sent (with it null), so it never stalls
+ * sync; each is counted by ROWID.
+ */
+export function withheldLines(rows: SentRow[]): string[] {
+  const withheld: [SentRow[], string, string][] = [
+    [rows.filter((row) => row.textWithheld), 'message without its text', 'messages without their text'],
+    [rows.filter((row) => row.replyWithheld), 'reply without the message it answers', 'replies without the messages they answer'],
+  ];
+  return withheld.flatMap(([withheldRows, one, many]) => (withheldRows.length === 0 ? [] : [`message sync stored ${counted(withheldRows.length, one, many)}: rows ${rowidsOf(withheldRows)}`]));
+}
+
+/** A ROWID range, as "rows 12-15". */
+export function rowsOf({ firstRowid, lastRowid }: RowRange): string {
+  return `rows ${firstRowid}-${lastRowid}`;
+}
+
+// ROWIDs, as "12, 14".
+function rowidsOf(rows: { rowid: number }[]): string {
+  return rows.map(({ rowid }) => rowid).join(', ');
+}
+
+// A count with its noun, as "1 message" or "3 messages".
+function counted(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}

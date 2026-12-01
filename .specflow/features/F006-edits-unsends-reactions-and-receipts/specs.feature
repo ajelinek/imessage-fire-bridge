@@ -247,7 +247,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM006: Keeping Changes Private
   #---------------------------------------------------------------------------
 
-  @TS009 @happyPath @status_pending
+  @TS009 @happyPath @status_done
   Scenario: Syncing an edit, an emoji tapback and a receipt leaves no text, emoji, handle or Messages ID in either log, answers with counts only, and the owner's own session still can't read the cloud copy
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with a sentinel email address

@@ -1,5 +1,6 @@
 // Random strings a test plants in what the app handles and then searches the logs and answers for: sentinels, the
-// runs of N characters of a secret that a text may hold, and the random phone numbers the F005 specs use as handles.
+// runs of N characters of a secret that a text may hold, the random phone numbers the F005 specs use as handles, and
+// the random emoji sequences the F006 specs use as a tapback's emoji.
 import { randomInt } from 'node:crypto';
 
 /** The length of the random part of a sentinel. */
@@ -14,6 +15,17 @@ export function sentinel(label = ''): string {
 /** A new random "+1555" phone number. */
 export function randomPhone(): string {
   return `+1555${String(randomInt(10_000_000)).padStart(7, '0')}`;
+}
+
+// A sentinel emoji sequence's length in emoji, each from Unicode's emoticons block (U+1F600 to U+1F64F): 80^6
+// sequences, 12 UTF-16 code units, within the bridge's 32-unit emoji limit.
+const SENTINEL_EMOJI_COUNT = 6;
+const EMOTICONS_FIRST = 0x1f600;
+const EMOTICONS_COUNT = 0x50;
+
+/** A new random emoji sequence, as a tapback's emoji. */
+export function sentinelEmoji(): string {
+  return Array.from({ length: SENTINEL_EMOJI_COUNT }, () => String.fromCodePoint(EMOTICONS_FIRST + randomInt(EMOTICONS_COUNT))).join('');
 }
 
 /** Every run of `length` consecutive characters of this value. */

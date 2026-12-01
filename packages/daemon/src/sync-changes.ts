@@ -9,13 +9,15 @@
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedMessage, SyncedUpdate } from '../../function/src/router.js';
 import type { ChangePosition, ChangedRow, ChatDb } from './chat-db.js';
+import type { RowRange } from './sync-log.js';
 import { isLinked, sentRow, syncedUpdate, updatesInput } from './sync-payload.js';
 
 /**
- * One call of a change scan: its updates (none when every row it read is confirmed already, or skipped), where it read
- * up to (its newest change), and whether more changed rows may follow.
+ * One call of a change scan: what it pushes (its updates, and the lowest and highest ROWIDs of their rows; none when
+ * every row it read is confirmed already, or skipped), where it read up to (its newest change), and whether more
+ * changed rows may follow.
  */
-export type ChangeCall = { input: (PushMessagesInput & { updates: SyncedUpdate[] }) | undefined; position: ChangePosition; more: boolean };
+export type ChangeCall = { push: { input: PushMessagesInput & { updates: SyncedUpdate[] }; range: RowRange } | undefined; position: ChangePosition; more: boolean };
 /**
  * The state of a stored message an update carries, or an insert stored it with (an insert's editedAt, deliveredAt and
  * readAt may be null).
@@ -57,15 +59,16 @@ export class ChangeScan {
     const input = changes.length > 0 ? updatesInput(changes.map(({ update }) => update)) : undefined;
     const lastSent = input && input.updates.length < changes.length ? changes[input.updates.length - 1]?.row : undefined;
     const { changedAt, rowid } = lastSent ?? last;
-    return { input, position: { changedAt, rowid }, more: lastSent !== undefined || rows.length === MAX_MESSAGES_PER_CALL };
+    const push = input && { input, range: rangeOf(changes.slice(0, input.updates.length).map(({ row }) => row.rowid)) };
+    return { push, position: { changedAt, rowid }, more: lastSent !== undefined || rows.length === MAX_MESSAGES_PER_CALL };
   }
 
   /**
    * The bridge confirmed this call: its updates' states are confirmed, and the cursor moves up to its newest change,
    * never above now. Whether the cursor moved.
    */
-  confirm({ input, position }: ChangeCall): boolean {
-    for (const update of input?.updates ?? []) this.confirmed.set(update.messageGuid, stateOf(update));
+  confirm({ push, position }: ChangeCall): boolean {
+    for (const update of push?.input.updates ?? []) this.confirmed.set(update.messageGuid, stateOf(update));
     const cursor = Math.max(this.cursorMs ?? 0, Math.min(position.changedAt, Date.now()));
     if (cursor === this.cursorMs) return false;
     this.cursorMs = cursor;
@@ -85,6 +88,11 @@ export class ChangeScan {
     const update = syncedUpdate(sent);
     return this.confirmed.get(update.messageGuid) === stateOf(update) ? undefined : { row, update };
   }
+}
+
+// The lowest and highest of these ROWIDs (a scan reads its rows in change-time order, not ROWID order).
+function rangeOf(rowids: number[]): RowRange {
+  return { firstRowid: Math.min(...rowids), lastRowid: Math.max(...rowids) };
 }
 
 // A message's state as one comparable value.

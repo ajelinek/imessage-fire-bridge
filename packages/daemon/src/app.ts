@@ -9,7 +9,7 @@
 // requests and their changes are passed through as they arrive.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
-import type { PushMessagesInput } from '../../function/src/router.js';
+import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
 import { OUTAGE_RETRY_DELAY_MS, SIGN_IN_TIMEOUT_MS, type AppOptions, type SendRequestFields } from './app-options.js';
 import { apiMismatchStatus, heldStartStatus, isBridgeRefusal, isExpiredSession, unusableCredentialState, type AppStatus, type SignedOutStatus } from './app-status.js';
 import { refreshStoredSession, startSession, type SignInOptions } from './bridge-auth.js';
@@ -434,10 +434,10 @@ export class BridgeApp {
     await this.messageSyncStopped;
   }
 
-  private async pushMessages(input: PushMessagesInput, signal: AbortSignal): Promise<void> {
+  private async pushMessages(input: PushMessagesInput, signal: AbortSignal): Promise<PushMessagesResult> {
     const accessToken = this.accessToken;
     if (accessToken === undefined) throw new Error('not linked');
-    await this.withRenewedSession(accessToken, (token) => pushMessages(this.bridgeCall(token), input, signal)).catch((error: unknown) => {
+    return this.withRenewedSession(accessToken, (token) => pushMessages(this.bridgeCall(token), input, signal)).catch((error: unknown) => {
       if (error instanceof ApiVersionMismatchError) {
         void this.holdAtApiMismatch(error).catch((closeError: unknown) => this.options.logger.error(failureLine('closing the link', closeError)));
       }

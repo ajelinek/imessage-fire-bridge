@@ -10,17 +10,19 @@
 // reaction on its message (F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB; the watermark advances, and is saved, only once the bridge has confirmed a
 // call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. After
 // the new rows, each pass sends the changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their
-// own; the change cursor is saved with the watermark. Log lines carry counts, ROWIDs, durations and error classes only:
-// never text, handles, names or GUIDs.
+// own; the change cursor is saved with the watermark. Log lines carry counts, ROWIDs, durations and error classes only
+// (sync-log.ts): never text, handles, names, GUIDs or emoji; a call's count lines are logged once the bridge confirms it,
+// never on each retry.
 import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
-import type { PushMessagesInput } from '../../function/src/router.js';
+import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
 import { ChatDb, type ChangePosition, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
+import { pushedLine, rowsOf, skippedLines, unlinkedLines, withheldLines, type RowRange } from './sync-log.js';
 import { isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
 /** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
@@ -46,13 +48,13 @@ export type MessageSyncOptions = MessageSyncPaths & {
   bridgeUrl: URL;
   logger: Logger;
   /** sync.pushMessages on the bridge; resolves once the bridge has stored the call, and is cancelled by the signal. */
-  push: (input: PushMessagesInput, signal: AbortSignal) => Promise<unknown>;
+  push: (input: PushMessagesInput, signal: AbortSignal) => Promise<PushMessagesResult>;
 };
 /**
- * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, and the call for its
- * messages.
+ * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
+ * messages, and its skipped and withheld count lines, logged once that call is confirmed.
  */
-type Chunk = { firstRowid: number; lastRowid: number; more: boolean; input: PushMessagesInput | undefined };
+type Chunk = RowRange & { more: boolean; input: PushMessagesInput | undefined; lines: string[] };
 /** How a pass (or one of its calls) ended: confirmed, failed, or abandoned at the sync call timeout. */
 type Outcome = 'confirmed' | 'failed' | 'timedOut';
 
@@ -180,7 +182,7 @@ export class MessageSync {
     for (;;) {
       const chunk = this.readChunk(this.currentWatermark());
       if (chunk === undefined) return 'confirmed';
-      const outcome = chunk.input ? await this.sendChunk(chunk, chunk.input) : 'confirmed';
+      const outcome = await this.sendChunk(chunk);
       if (outcome !== 'confirmed') return outcome;
       this.changes.inserted(chunk.input?.messages ?? []);
       this.advanceWatermark(chunk.lastRowid);
@@ -194,7 +196,7 @@ export class MessageSync {
     for (let after = this.changes.start(); ; ) {
       const call = this.readChanges(watermark, after);
       if (call === undefined) return 'confirmed';
-      const outcome = call.input ? await this.sendCall(call.input, 'changes', `updates=${call.input.updates.length}`) : 'confirmed';
+      const outcome = call.push ? await this.sendCall(call.push.input, call.push.range) : 'confirmed';
       if (outcome !== 'confirmed') return outcome;
       if (this.changes.confirm(call)) this.saveWatermark(watermark);
       if (!call.more || this.stopped || this.suspended) return 'confirmed';
@@ -202,27 +204,31 @@ export class MessageSync {
     }
   }
 
-  private sendChunk({ firstRowid, lastRowid }: Chunk, input: PushMessagesInput): Promise<Outcome> {
-    const reactions = input.reactions === undefined ? '' : ` reactions=${input.reactions.length}`;
-    return this.sendCall(input, `rows ${firstRowid}-${lastRowid}`, `messages=${input.messages.length} chats=${input.chats.length}${reactions}`);
+  // How the chunk's call (when it has one) ended; once it is confirmed, the chunk's count lines are logged.
+  private async sendChunk(chunk: Chunk): Promise<Outcome> {
+    const outcome = chunk.input ? await this.sendCall(chunk.input, chunk) : 'confirmed';
+    if (outcome === 'confirmed') for (const line of chunk.lines) this.options.logger.info(line);
+    return outcome;
   }
 
-  // How the call ended; a confirmed one resets the retry delay, and is logged with its counts; a failed call is logged
-  // by what it carried (a ROWID range, or changes), and an abandoned one (timed out or stopped) by why it was abandoned.
-  private async sendCall(input: PushMessagesInput, carried: string, counts: string): Promise<Outcome> {
+  // How the call over this ROWID range ended; a confirmed one resets the retry delay, and is logged with its ROWID
+  // range and counts (the bridge's dropped count among them); a failed call is logged by its ROWID range, and an
+  // abandoned one (timed out or stopped) by why it was abandoned.
+  private async sendCall(input: PushMessagesInput, range: RowRange): Promise<Outcome> {
     const startedAt = Date.now();
     const timeout = AbortSignal.timeout(this.options.callTimeoutMs ?? CALL_TIMEOUT_MS);
     const signal = AbortSignal.any([timeout, this.stopping.signal]);
+    let answer: PushMessagesResult;
     try {
-      await settledOrAbandoned(this.options.push(input, signal), timeout);
+      answer = await settledOrAbandoned(this.options.push(input, signal), timeout);
     } catch (error) {
-      this.options.logger.error(syncFailureLine(callFailure(error, signal), `message sync call for ${carried}`));
+      this.options.logger.error(syncFailureLine(callFailure(error, signal), `message sync call for ${rowsOf(range)}`));
       // A call refused for another API version is not retried: sync holds until it is started anew.
       if (error instanceof ApiVersionMismatchError) this.stopped = true;
       return timeout.aborted && !isRefusal(error) ? 'timedOut' : 'failed';
     }
     this.retryMs = FIRST_RETRY_MS;
-    this.options.logger.info(`message sync pushed ${carried}: ${counts} in ${Date.now() - startedAt}ms`);
+    this.options.logger.info(pushedLine(range, input, answer, Date.now() - startedAt));
     return 'confirmed';
   }
 
@@ -291,38 +297,13 @@ export class MessageSync {
     const covered = (row: ChatDbRow): boolean => row.rowid <= lastRowid;
     const sentMessages = messages.slice(0, input?.messages.length ?? 0);
     const range = { firstRowid: first.rowid, lastRowid };
-    this.logSkipped(linked.filter(covered).length - sentMessages.length, 'with an unknown service', range);
-    this.logSkipped(rows.filter((row) => isTapback(row) && covered(row)).length - (sent.length - sentMessages.length), "beyond the bridge's limits", range, 'tapback');
-    this.logUnlinked(rows.filter((row) => isUnlinked(row) && covered(row)));
-    this.logWithheld(sentMessages);
-    return { firstRowid: first.rowid, lastRowid, more: cut || more, input };
-  }
-
-  // A message on no service the cloud copy stores, or a tapback the bridge would refuse, is skipped (the watermark still
-  // passes it), so it never holds up later ones; they are counted.
-  private logSkipped(count: number, why: string, { firstRowid, lastRowid }: Pick<Chunk, 'firstRowid' | 'lastRowid'>, kind = 'message'): void {
-    if (count === 0) return;
-    this.options.logger.info(`message sync skipped ${counted(count, kind, `${kind}s`)} ${why} in rows ${firstRowid}-${lastRowid}`);
-  }
-
-  // A message still with no chat link past its wait is skipped (the watermark passes it), so it never stalls sync; it
-  // is counted by ROWID.
-  private logUnlinked(rows: ChatDbRow[]): void {
-    if (rows.length === 0) return;
-    this.options.logger.info(`message sync skipped ${counted(rows.length, 'message', 'messages')} with no chat link: rows ${rows.map(({ rowid }) => rowid).join(', ')}`);
-  }
-
-  // A message whose text, or the message it answers (F006), is withheld is still sent (with it null), so it never stalls
-  // sync; each is counted by ROWID.
-  private logWithheld(rows: SentRow[]): void {
-    const withheld: [SentRow[], string, string][] = [
-      [rows.filter((row) => row.textWithheld), 'message without its text', 'messages without their text'],
-      [rows.filter((row) => row.replyWithheld), 'reply without the message it answers', 'replies without the messages they answer'],
+    const lines = [
+      ...skippedLines(linked.filter(covered).length - sentMessages.length, 'with an unknown service', range),
+      ...skippedLines(rows.filter((row) => isTapback(row) && covered(row)).length - (sent.length - sentMessages.length), "beyond the bridge's limits", range, 'tapback'),
+      ...unlinkedLines(rows.filter((row) => isUnlinked(row) && covered(row))),
+      ...withheldLines(sentMessages),
     ];
-    for (const [withheldRows, one, many] of withheld) {
-      if (withheldRows.length === 0) continue;
-      this.options.logger.info(`message sync stored ${counted(withheldRows.length, one, many)}: rows ${withheldRows.map(({ rowid }) => rowid).join(', ')}`);
-    }
+    return { ...range, more: cut || more, input, lines };
   }
 
   // The saved watermark and change cursor for this bridge, or else chat.db's highest ROWID and newest change time (now
@@ -451,9 +432,4 @@ function syncFailureLine(error: unknown, action = 'message sync'): string {
   if (isRefusal(error)) return failureLine(action, error);
   const code = (error as { code?: unknown } | undefined)?.code;
   return `${action} failed: ${error instanceof Error ? error.name : typeof error}${typeof code === 'string' ? ` (${code})` : ''}`;
-}
-
-// A count with its noun, as "1 message" or "3 messages".
-function counted(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
 }
