@@ -48,7 +48,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   | `/authorize-complete` | Firebase ID token in the body | `oauth.ts` |
   | `/mcp` (POST only; GET and DELETE return 405) | bearer access token, `/mcp` audience (enforced from F004) | `mcp.ts` |
   | `/firebase-token` (POST), F003 | bearer access token, base-URL audience | `index.ts` |
-  | `/connected-apps` (GET) and `/connected-apps/revoke` (POST), F004 | bearer access token, base-URL audience; the Mac app's menu only. Folded into tRPC when the router arrives | `index.ts` |
+  | `/connected-apps` (GET) and `/connected-apps/revoke` (POST), F004 | bearer access token, base-URL audience; the Mac app's menu only. Folded into tRPC later (F012 or a cleanup), not when the router arrives in F005 | `index.ts` |
   | `/trpc/*`, F005/F012 | bearer access token | `router.ts` |
 
 - **Hosting rewrites**: List `/.well-known/**` explicitly before `**`, because Hosting's `**` glob doesn't match dot-directories (F001). Static files in the Hosting public dir win over rewrites. The spike's CIMD document for the daemon, and the emulator tests' documents, live there (`hosting/`).
