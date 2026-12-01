@@ -1,6 +1,7 @@
 // F002 TSM005: a connected client that misuses a sign-in code or a token is refused, is issued nothing and
 // runs no tool, while its genuine access token keeps working, end to end through the Hosting emulator.
 // Intended: the genuine token survives a code replay, as stateless tokens cannot be revoked.
+// A base-URL token at /mcp is F004 TS017's (connected-apps.test.ts).
 // F003 TSM007: a caller that misuses the bridge's Firebase sign-in exchange (/firebase-token) gets no sign-in token and
 // creates no account, while the Mac app's own access token still gets the owner's sign-in.
 // F004 TS012: a sign-in code issued before the owner revoked its client is refused at the exchange, the app's list drops
@@ -8,7 +9,6 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { SignJWT } from 'jose';
-import { API_VERSION } from '../src/api-contract.js';
 import {
   authorizeWith,
   callTool,
@@ -25,16 +25,18 @@ import {
   expectNotSignedIn,
   expectSignedOut,
   expiredAccessToken,
+  ISSUED_OR_RUN,
+  listedAppIds,
   MCP_URL,
   ownerClaimSession,
   ownerIdToken,
   postMcp,
   PUBLIC_BASE_URL,
   randomVerifier,
-  refreshTokens,
   registerClient,
   requestFirebaseToken,
   restoreEmulatorOwner,
+  revokeListedApp,
 } from './support.js';
 
 type ConnectedClient = Connection & { idToken: string };
@@ -45,9 +47,6 @@ type Misuse = {
 };
 /** A misuse at /firebase-token: the access token the caller sends (none when undefined), given the app's own connection. */
 type LinkMisuse = { misuse: string; accessToken: (app: ConnectedClient) => Promise<string | undefined> };
-
-// What a refused reply must not carry: a token issued by /token or a tool result run by /mcp.
-const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
 
 const MISUSES: Misuse[] = [
   {
@@ -68,12 +67,6 @@ const MISUSES: Misuse[] = [
   {
     misuse: 'calls a tool with an access token signed by another key',
     attempt: async ({ clientId }) => postMcp(`Bearer ${await forgedAccessToken(clientId)}`),
-    refusal: expectInvalidToken,
-  },
-  {
-    // F004 decision Q6: the MCP endpoint takes only tokens issued for its own address, never the Mac app's audience.
-    misuse: "calls a tool with an access token issued for the bridge's base address",
-    attempt: async ({ idToken }) => postMcp(`Bearer ${(await connectWith(idToken, PUBLIC_BASE_URL)).tokens.access_token}`),
     refusal: expectInvalidToken,
   },
 ];
@@ -184,28 +177,4 @@ function forgedAccessToken(clientId: string, audience = MCP_URL): Promise<string
     .setIssuer(PUBLIC_BASE_URL.href)
     .setExpirationTime('5m')
     .sign(randomBytes(32));
-}
-
-/** The record ids in the connected-apps list the bridge gives the app, as the Mac app lists them. */
-async function listedAppIds(app: Connection): Promise<string[]> {
-  const response = await fetch(new URL(`/connected-apps?apiVersion=${API_VERSION}`, PUBLIC_BASE_URL), { headers: await appAuthorization(app) });
-  expect(response.status).toBe(200);
-  const { apps } = (await response.json()) as { apps: { id: string }[] };
-  return apps.map(({ id }) => id);
-}
-
-/** The app revokes the connected app with this record id, as the Mac app's menu does. */
-async function revokeListedApp(app: Connection, id: string): Promise<void> {
-  const response = await fetch(new URL('/connected-apps/revoke', PUBLIC_BASE_URL), {
-    method: 'POST',
-    headers: { ...(await appAuthorization(app)), 'content-type': 'application/json' },
-    body: JSON.stringify({ apiVersion: API_VERSION, id }),
-  });
-  expect(response.status).toBe(200);
-}
-
-/** The app's bearer header after it refreshes its tokens, as the emulator's access tokens outlive few steps (5 s). */
-async function appAuthorization(app: Connection): Promise<{ authorization: string }> {
-  app.tokens = await refreshTokens(app.clientId, app.tokens.refresh_token);
-  return { authorization: `Bearer ${app.tokens.access_token}` };
 }

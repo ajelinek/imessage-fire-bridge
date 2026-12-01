@@ -461,7 +461,7 @@ Feature: Connected Apps and Revocation
   # TSM005: Only the Mac App Lists and Revokes, and Only at Its Own API Version
   #---------------------------------------------------------------------------
 
-  @TS017 @errorPath @status_pending
+  @TS017 @errorPath @status_done
   Scenario Outline: <token> used for <attempt> is told to sign in, and each token still works where it belongs
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -479,7 +479,7 @@ Feature: Connected Apps and Revocation
       | Claude Code's access token for the bridge's MCP address | the connected-apps list at the matching API version | the answer lists no apps                                                  |
       | Claude Code's access token for the bridge's MCP address | a revoke of Claude Code at the matching API version | nothing is revoked                                                        |
 
-  @TS018 @errorPath @status_pending
+  @TS018 @errorPath @status_done
   Scenario Outline: A <call> sent with <problem> gets <answer> and changes nothing
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

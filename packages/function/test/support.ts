@@ -71,6 +71,8 @@ export const PUBLIC_BASE_URL = new URL(process.env['PUBLIC_URL'] ?? 'http://127.
 export const MCP_URL = new URL('/mcp', PUBLIC_BASE_URL);
 /** Where an unauthenticated MCP call is pointed: the resource metadata, at the root of the public address. */
 export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oauth-protected-resource/mcp`;
+/** What a refused reply must not carry: a token issued by /token or a tool result run by /mcp. */
+export const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
 /** Where every test client asks to be sent back after sign-in: the address its DCR registration and the Claude fixture declare. */
 export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
@@ -236,14 +238,48 @@ export async function ownerClaimSession(accessToken: string): Promise<FirebaseSe
   }
 }
 
+/** GET /connected-apps as the Mac app does: this bearer token, at the app's API version unless another is given. */
+export function requestConnectedApps(accessToken: string, apiVersion = API_VERSION): Promise<Response> {
+  return fetch(new URL(`/connected-apps?apiVersion=${apiVersion}`, PUBLIC_BASE_URL), { headers: { authorization: `Bearer ${accessToken}` } });
+}
+
+/** POST /connected-apps/revoke as the Mac app's menu does: this bearer token, the record id, and the app's API version unless another is given. */
+export function requestRevoke(accessToken: string, id: string, apiVersion = API_VERSION): Promise<Response> {
+  return fetch(new URL('/connected-apps/revoke', PUBLIC_BASE_URL), {
+    method: 'POST',
+    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ apiVersion, id }),
+  });
+}
+
+/** The record ids in the connected-apps list the bridge gives the app, as the Mac app lists them. */
+export async function listedAppIds(app: Connection): Promise<string[]> {
+  const response = await requestConnectedApps(await freshAccessToken(app));
+  expect(response.status).toBe(200);
+  const { apps } = (await response.json()) as { apps: { id: string }[] };
+  return apps.map(({ id }) => id);
+}
+
+/** The app revokes the connected app with this record id, as the Mac app's menu does. */
+export async function revokeListedApp(app: Connection, id: string): Promise<void> {
+  const response = await requestRevoke(await freshAccessToken(app), id);
+  expect(response.status).toBe(200);
+}
+
+/** The connection's access token after it refreshes its tokens, as the emulator's access tokens outlive few steps (5 s). */
+export async function freshAccessToken(connection: Connection): Promise<string> {
+  connection.tokens = await refreshTokens(connection.clientId, connection.tokens.refresh_token);
+  return connection.tokens.access_token;
+}
+
 /** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */
 export async function connectAsOwner(): Promise<Connection> {
   return connectWith(await ownerIdToken());
 }
 
-/** Registers a client and signs in through it with this ID token's account, for this audience, up to tokens. */
-export async function connectWith(idToken: string, resource = MCP_URL): Promise<Connection> {
-  const clientId = await registerClient();
+/** Registers a client (under this name, if given) and signs in through it with this ID token's account, for this audience, up to tokens. */
+export async function connectWith(idToken: string, resource = MCP_URL, clientName?: string): Promise<Connection> {
+  const clientId = await registerClient(clientName);
   const approval = await authorizeWith(clientId, idToken, resource);
   return { clientId, tokens: await exchangeForTokens(clientId, approval), approval };
 }
