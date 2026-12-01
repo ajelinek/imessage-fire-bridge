@@ -267,7 +267,7 @@ Feature: Connected Apps and Revocation
     And the menu lists Claude Code, then exactly one "iMessage Fire Bridge for Mac — this Mac" row, which is the new registration
     And the app's revoked registration is not listed
 
-  @TS010 @edgePath @status_pending
+  @TS010 @edgePath @status_done
   Scenario: Cancelling the confirmation, or choosing "Revoke…" again while it is open, revokes nothing
     Given the bridge is running on the emulator suite behind its public address
     And Claude and Claude Code are connected
@@ -282,7 +282,7 @@ Feature: Connected Apps and Revocation
     And the app has made no revoke call to the bridge
     And Claude's and Claude Code's next tool calls each confirm the caller is the owner
 
-  @TS011 @edgePath @status_pending
+  @TS011 @edgePath @status_done
   Scenario: An app connected before revocation existed is listed and keeps working until its first revoke, which signs it out
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

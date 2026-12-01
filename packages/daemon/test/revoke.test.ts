@@ -8,12 +8,16 @@
 // there is the one the app's latest refresh saved just before the revoke starts.
 // F004 TSM003 (@TS006): a revoked app signs in again on the consent page with its existing identity, and the app's next
 // bridge-session refresh (the least gap between list fetches shortened, as in TS003) lists it again.
+// "Connected before revocation existed" (@TS011): Claude Code signs in, then its record is rewritten without the fields F004
+// added and its tokens are re-signed with the emulator bridge's key without their version.
 import { expect, test, vi } from 'vitest';
 import {
   approveAuthorization,
   callTool,
   clearClientRecords,
+  clientRecord,
   clientRecords,
+  deleteClientRecord,
   EMULATOR_OWNER_UID,
   exchangeForTokens,
   expectInvalidToken,
@@ -29,6 +33,8 @@ import {
   registerClient,
   requestFirebaseToken,
   startAuthorization,
+  versionlessCopy,
+  writeClientRecord,
 } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
@@ -66,6 +72,7 @@ import {
   waitForNewTokens,
   withLaunchedApp,
   type AlertStandIn,
+  type TokenPair,
 } from './support.js';
 
 const REVOKE_PATH = '/connected-apps/revoke';
@@ -78,6 +85,14 @@ const ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000;
 // Linking, a revoke, then signing in again and waiting for a send request or a bridge-session refresh (the suite
 // default is 20 s).
 const RELINK_TEST_TIMEOUT_MS = 30_000;
+
+// TS011: Claude Code registered this long ago (2 days and a few hours, so its row reads "used 2 days ago"), before
+// revocation existed, and its record has none of the fields F004 added.
+const PRE_VERSIONING_AGE_MS = (2 * 24 + 3) * 60 * 60 * 1_000;
+const PRE_VERSIONING_ROW = 'Claude Code — used 2 days ago';
+const VERSIONING_FIELDS = ['tokenVersion', 'lastUsedAt', 'lastSeenAt'];
+// The lifetime of the tokens Claude Code holds from before versioning: longer than the scenario (the suite timeout).
+const VERSIONLESS_LIFETIME_S = 120;
 
 // TS006's examples: each app's name, how it identifies itself, and how it gets the identity it signs in with.
 const RETURNING_APPS = [
@@ -308,6 +323,100 @@ test.each(RETURNING_APPS)(
   },
 );
 
+test('cancelling the confirmation, or choosing "Revoke…" again while it is open, revokes nothing @TS010 @edgePath', async () => {
+  // Given the bridge is running on the emulator suite behind its public address.
+  await clearClientRecords();
+  const idToken = await ownerIdToken();
+  // And Claude and Claude Code are connected (Claude signs in last, so it is listed first).
+  const claudeCodeId = await registerClient('Claude Code');
+  const claudeCodeFirst = await signIn(claudeCodeId, idToken);
+  const claudeFirst = await signIn(CLAUDE_ID, idToken);
+  const bridge = await switchableBridge();
+  const alerts = alertStandIn();
+
+  await withLaunchedApp(
+    async (launched) => {
+      const { app } = launched;
+      // And the app is linked as the owner.
+      await linkOwner(launched);
+      // And the menu lists Claude, then Claude Code, then "iMessage Fire Bridge for Mac — this Mac".
+      await waitForAppRows(app, [CLAUDE_ROW, CLAUDE_CODE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
+      const rowsBefore = appRowsShown(app);
+
+      // When the owner chooses "Revoke…" in Claude's submenu.
+      const revoking = chooseFromMenu(app, CLAUDE_ROW, 'Revoke…');
+      // Then a confirmation alert shows the message "Revoke “Claude”?".
+      await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
+      expect(alerts.shown[0]?.message).toBe('Revoke “Claude”?');
+
+      // When the owner chooses "Revoke…" in Claude Code's submenu while that alert is open.
+      // (A click shows its alert at once, so a second alert would already be recorded here.)
+      const choosingAgain = chooseFromMenu(app, CLAUDE_CODE_ROW, 'Revoke…');
+      // Then no second alert is shown.
+      expect(alerts.shown).toHaveLength(1);
+
+      // When the owner chooses "Cancel".
+      alerts.choose('Cancel');
+      await Promise.all([revoking, choosingAgain]);
+      // Then the menu lists Claude, then Claude Code, then "iMessage Fire Bridge for Mac — this Mac", with the same text
+      // as before and none of them revoking.
+      expect(appRowsShown(app)).toEqual(rowsBefore);
+      // And the app has made no revoke call to the bridge.
+      expect(bridge.calledPaths).not.toContain(REVOKE_PATH);
+      // And Claude's and Claude Code's next tool calls each confirm the caller is the owner (with fresh tokens, as the
+      // ones from their sign-in may be past the emulator's access-token lifetime).
+      const claude = await refreshTokens(CLAUDE_ID, claudeFirst.refresh_token);
+      expect(await callTool(claude.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: CLAUDE_ID });
+      const claudeCode = await refreshTokens(claudeCodeId, claudeCodeFirst.refresh_token);
+      expect(await callTool(claudeCode.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
+    },
+    { fetch: bridge.fetch, confirm: alerts.confirm },
+  );
+});
+
+test('an app connected before revocation existed is listed and keeps working until its first revoke, which signs it out @TS011 @edgePath', async () => {
+  // Given the bridge is running on the emulator suite behind its public address.
+  await clearClientRecords();
+  // And the owner's account exists and is enabled.
+  const idToken = await ownerIdToken();
+  // And Claude Code connected before revocation existed, registering 2 days ago.
+  const claudeCodeId = await registerClient('Claude Code');
+  const held = await connectedBeforeRevocation(claudeCodeId, await signIn(claudeCodeId, idToken));
+  const alerts = alertStandIn();
+
+  await withLaunchedApp(
+    async (launched) => {
+      const { app } = launched;
+      // And the app is linked as the owner.
+      await linkOwner(launched);
+
+      // When the owner opens the menu-bar menu.
+      // Then the menu lists "Claude Code — used 2 days ago", then "iMessage Fire Bridge for Mac — this Mac".
+      await waitForAppRows(app, [PRE_VERSIONING_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
+      // And Claude Code's submenu reads "Connected <the date 2 days ago>", a separator, then "Revoke…".
+      expect(appRowsShown(app)[0]?.submenu).toEqual(appSubmenu(held.registeredAt, Date.now()));
+      // And Claude Code's tool call with the access token it held from before confirms the caller is the owner.
+      expect(await callTool(held.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
+
+      // When the owner chooses "Revoke…" in Claude Code's submenu, then "Revoke".
+      const revoking = chooseFromMenu(app, PRE_VERSIONING_ROW, 'Revoke…');
+      await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
+      alerts.choose('Revoke');
+      // And the bridge confirms the revoke.
+      await revoking;
+      // Then the menu no longer lists Claude Code.
+      await waitForAppRows(app, [THIS_MAC_ROW], AFTER_REVOKE_WAIT_MS);
+      // And Claude Code's tool call with that same access token, still unexpired, is told to sign in.
+      expectInvalidToken(await postMcp(`Bearer ${held.access_token}`));
+      expect(Number(jwtPayload(held.access_token)['exp']) * 1_000).toBeGreaterThan(Date.now());
+      // And the refresh token Claude Code held from before is refused with a sign-in failure saying the owner signed it
+      // out and it must sign in again.
+      await expectSignedOutRefresh(claudeCodeId, held.refresh_token);
+    },
+    { confirm: alerts.confirm },
+  );
+});
+
 /** The revoke's confirmation alert, shown once: this message and detail, with "Revoke" the default and "Cancel" the cancel button. */
 async function expectRevokeAlert(alerts: AlertStandIn, message: string, detail: string): Promise<void> {
   await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
@@ -322,6 +431,24 @@ async function expectRevokeAlert(alerts: AlertStandIn, message: string, detail: 
 /** This refresh token is refused with a sign-in failure saying the owner signed the app out and it must sign in again. */
 async function expectSignedOutRefresh(clientId: string, refreshToken: string): Promise<void> {
   await expectSignedOut(await refresh(clientId, refreshToken));
+}
+
+/**
+ * Puts a signed-in app back as it was before revocation existed (F004): its record keeps its registration but has no
+ * tokenVersion, last use or last sign-in, only createdAt, PRE_VERSIONING_AGE_MS ago; it holds copies of its tokens with
+ * no version that outlive the scenario.
+ */
+async function connectedBeforeRevocation(clientId: string, tokens: TokenPair): Promise<TokenPair & { registeredAt: number }> {
+  const access_token = await versionlessCopy(tokens.access_token, VERSIONLESS_LIFETIME_S);
+  const refresh_token = await versionlessCopy(tokens.refresh_token, VERSIONLESS_LIFETIME_S);
+  const record = await clientRecord(clientId);
+  if (record === undefined) throw new Error(`no record for ${clientId}`);
+  const kept = Object.fromEntries(Object.entries(record).filter(([field]) => !VERSIONING_FIELDS.includes(field)));
+  const registeredAt = Date.now() - PRE_VERSIONING_AGE_MS;
+  // A write keeps the record's other fields, so it is deleted and written whole.
+  await deleteClientRecord(clientId);
+  await writeClientRecord(clientId, { ...kept, createdAt: { timestampValue: new Date(registeredAt).toISOString() } });
+  return { access_token, refresh_token, registeredAt };
 }
 
 /** The document paths of every `oauthClients` record: a new registration adds one. */

@@ -8,7 +8,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { jwtVerify, SignJWT } from 'jose';
+import { jwtVerify, SignJWT, type JWTPayload } from 'jose';
 import { expect } from 'vitest';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
@@ -482,6 +482,16 @@ export function expiredAccessToken(accessToken: string): Promise<string> {
   return expiredCopy(accessToken, 'access token');
 }
 
+/**
+ * An access or refresh token with this live one's claims but no `ver`, as the bridge issued before revocation existed
+ * (F004), signed with the emulator bridge's own key and good for lifetimeS from now. Its errors quote no token or key.
+ */
+export async function versionlessCopy(liveToken: string, lifetimeS: number): Promise<string> {
+  const { key, claims } = await liveClaims(liveToken, 'token');
+  delete claims['ver'];
+  return signedCopy(key, claims, nowSeconds(), lifetimeS);
+}
+
 /** A Firestore REST timestamp field as epoch milliseconds, or undefined if the field is absent. */
 export function timestampMillis(fields: FirestoreFields | undefined, name: string): number | undefined {
   const value = (fields?.[name] as { timestampValue?: string } | undefined)?.timestampValue;
@@ -510,15 +520,29 @@ async function emulatorSigningKey(): Promise<Uint8Array> {
 
 // A live token the bridge issued, re-signed with the bridge's key as if issued long enough ago that its own lifetime has passed.
 async function expiredCopy(liveToken: string, kind: string): Promise<string> {
+  const { key, claims } = await liveClaims(liveToken, kind);
+  // Only the issue and expiry times are replaced; the lifetime stays the live token's own.
+  const lifetimeS = (claims.exp ?? 0) - (claims.iat ?? 0);
+  return signedCopy(key, claims, nowSeconds() - lifetimeS - EXPIRED_FOR_S, lifetimeS);
+}
+
+// A live token the bridge issued: its claims, verified under the emulator bridge's signing key, and that key.
+async function liveClaims(liveToken: string, kind: string): Promise<{ key: Uint8Array; claims: JWTPayload }> {
   const key = await emulatorSigningKey();
-  // The live token verifying under the key shows the key is the bridge's, so the expiry is all the bridge can refuse.
+  // The live token verifying under the key shows the key is the bridge's, so a copy is refused only for what it changes.
   const { payload } = await jwtVerify(liveToken, key, { algorithms: [SIGNING_ALG] }).catch(() => {
     throw new Error(`the app's ${kind} does not verify under the emulator bridge's signing key (wrong key, or already expired)`);
   });
-  // Only the issue and expiry times are replaced; the lifetime stays the live token's own.
-  const lifetimeS = (payload.exp ?? 0) - (payload.iat ?? 0);
-  const issuedAtS = Math.floor(Date.now() / 1_000) - lifetimeS - EXPIRED_FOR_S;
-  return new SignJWT(payload).setProtectedHeader({ alg: SIGNING_ALG }).setIssuedAt(issuedAtS).setExpirationTime(issuedAtS + lifetimeS).sign(key);
+  return { key, claims: payload };
+}
+
+// These claims signed with the bridge's key, issued at issuedAtS and expiring lifetimeS later.
+function signedCopy(key: Uint8Array, claims: JWTPayload, issuedAtS: number, lifetimeS: number): Promise<string> {
+  return new SignJWT(claims).setProtectedHeader({ alg: SIGNING_ALG }).setIssuedAt(issuedAtS).setExpirationTime(issuedAtS + lifetimeS).sign(key);
+}
+
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1_000);
 }
 
 async function collectionDocuments(collection: string): Promise<FirestoreDocument[]> {
