@@ -35,6 +35,7 @@ import type { ConfirmAlert } from '../src/menu.js';
 import { chooseFromMenu, menuShown } from './menu-support.js';
 
 export * from './menu-support.js';
+export * from './revoke-support.js';
 
 /** A keychain file in its own temp directory, made for one test and deleted after it. */
 export type TestKeychain = { dir: string; path: string };
@@ -162,6 +163,12 @@ const REALTIME_BUDGET_MS = 2_000;
 export const CLAUDE_ID = emulatorFixture('claude-client.json');
 /** The first fetch of the connected-apps list lands within this long of the link opening. */
 export const LIST_WAIT_MS = 5_000;
+/** After the bridge answers a revoke, the menu drops the row, the list is fetched again and the bridge logs the revoke within this long. */
+export const AFTER_REVOKE_WAIT_MS = 2_000;
+/** Time units, as epoch-millisecond arithmetic: see Times and setTimes. */
+export const MINUTE_MS = 60 * 1_000;
+export const HOUR_MS = 60 * MINUTE_MS;
+export const DAY_MS = 24 * HOUR_MS;
 /** The least gap between the starts of two list fetches (connectedAppsGapMs): under the emulator's 2.5 s refresh period, so each bridge-session refresh refetches the list. */
 export const SHORT_FETCH_GAP_MS = 1_000;
 // firebase-tools writes everything the emulators log, the function's console lines included, to firebase-debug.log in
@@ -470,7 +477,12 @@ function requestedApiVersion(target: URL, init?: RequestInit): number {
 
 /** How many bridge-session refreshes (token requests) the app has sent through this stand-in so far. */
 export function tokenRequestCount(bridge: SwitchableBridge): number {
-  return bridge.calledPaths.filter((path) => path === TOKEN_ENDPOINT_PATH).length;
+  return callsTo(bridge, TOKEN_ENDPOINT_PATH);
+}
+
+/** How many calls the app has made to this path through the stand-in so far (answered or not). */
+export function callsTo(bridge: SwitchableBridge, path: string): number {
+  return bridge.calledPaths.filter((called) => called === path).length;
 }
 
 /** A confirmation alert stand-in (AlertStandIn) for the launch options. */
@@ -604,7 +616,8 @@ export function setTimes(clientId: string, { connectedAt, lastUsedAt }: Times, {
   });
 }
 
-function timestamp(epochMs: number): { timestampValue: string } {
+/** A Firestore REST timestamp value for this time. */
+export function timestamp(epochMs: number): { timestampValue: string } {
   return { timestampValue: new Date(epochMs).toISOString() };
 }
 

@@ -10,6 +10,13 @@ import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/
 /** One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen, its shortcut and its submenu. */
 export type MenuLine = { line: string; canBeChosen?: boolean; shortcut?: string; submenu?: MenuLine[] };
 const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {}, revoke: () => {} };
+/** The emulator build's bridge host, which the Linked menu names. */
+export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
+/** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */
+export const CLAUDE_ROW = 'Claude — used in the last hour';
+export const CLAUDE_CODE_ROW = 'Claude Code — used in the last hour';
+/** The detail line of the Signed out menu after the bridge ends the app's sign-in. */
+export const BRIDGE_ENDED_DETAIL = 'The bridge ended this sign-in.';
 /** The menu's dates and times are formatted for en-US in UTC (F004 specs). */
 export const MENU_DATES = { locale: 'en-US', timeZone: 'UTC' } as const;
 
@@ -100,7 +107,7 @@ export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number
  * section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
  */
 export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
-  const header = [['Linked', false], [`Bridge: ${bridgeTarget('emulator').baseUrl.host}`, false], ['(separator)', undefined], ['Connected Apps', false]];
+  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], ['(separator)', undefined], ['Connected Apps', false]];
   const lines = [...header, ...sectionRows, ['(separator)', undefined], ['Quit iMessage Fire Bridge', true]];
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }

@@ -21,6 +21,7 @@ import {
 import { runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
 import {
   appItem,
+  BRIDGE_ENDED_DETAIL,
   cancelledUnlockReplay,
   chooseFromMenu,
   DELETE_COMMAND,
@@ -65,7 +66,6 @@ const ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000;
 // Linking, one access-token lifetime, the 2 s wait for a send request, and a timed-out "Sign In…" (the suite default is 20 s).
 const SIGN_OUT_TEST_TIMEOUT_MS = 30_000;
 const SIGNED_OUT_DETAIL = 'Sign in to link this Mac to the bridge.';
-const BRIDGE_ENDED_DETAIL = 'The bridge ended this sign-in.';
 const KEYCHAIN_LOCKED_LINES = ['Needs attention: keychain locked', 'Enter the keychain password when macOS asks.'];
 // Not JSON, so the item holds no readable bridge credential.
 const UNREADABLE_ITEM_VALUE = 'not a bridge credential';

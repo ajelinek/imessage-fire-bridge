@@ -19,15 +19,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { API_VERSION } from '../../function/src/api-contract.js';
 import {
-  callTool,
   clearClientRecords,
   clientRecord,
   clientRecordId,
   clientRecords,
   deleteClientRecord,
-  EMULATOR_OWNER_UID,
   expectInvalidToken,
-  jwtPayload,
   ownerIdToken,
   postMcp,
   refreshTokens,
@@ -40,14 +37,22 @@ import {
   alertStandIn,
   type AlertStandIn,
   appRowsShown,
+  BRIDGE_ENDED_DETAIL,
+  callsTo,
   chooseFromMenu,
+  CLAUDE_CODE_ROW,
   CLAUDE_ID,
+  CLAUDE_ROW,
   CONNECTED_APPS_PATH,
+  DAY_MS,
+  expectRefusedWhileUnexpired,
   expectSendRequestWithinBudget,
+  expectStillWorks,
   linkOwner,
   LIST_WAIT_MS,
   menuIconShown,
   menuShown,
+  MINUTE_MS,
   OUTAGE_RETRY_MS,
   registeredClientId,
   REVOKE_PATH,
@@ -67,12 +72,7 @@ import {
   withLaunchedApp,
 } from './support.js';
 
-const MINUTE_MS = 60 * 1_000;
-const DAY_MS = 24 * 60 * MINUTE_MS;
-const CLAUDE_ROW = 'Claude — used in the last hour';
-const CLAUDE_CODE_ROW = 'Claude Code — used in the last hour';
 const REFRESH_FAILED_LINE = 'Couldn’t refresh connected apps';
-const BRIDGE_ENDED_DETAIL = 'The bridge ended this sign-in.';
 // The bridge on the emulator suite runs API_VERSION, as the app does; the stand-in answers as the next one.
 const MOVED_BRIDGE_VERSION = API_VERSION + 1;
 
@@ -245,9 +245,9 @@ test.each(REVOKE_FAILURES)(
         await vi.waitFor(() => expect(alerts.shown).toHaveLength(2), { timeout: LIST_WAIT_MS, interval: 50 });
         expect(alerts.shown[1]).toMatchObject({ message, detail, buttons: ['OK'] });
         // And the app tried the revoke once and did not try it again on its own.
-        expect(revokeCalls(bridge)).toBe(1);
+        expect(callsTo(bridge, REVOKE_PATH)).toBe(1);
         // And the app asked the bridge for the list again after the revoke failed.
-        expect(bridge.calledPaths.lastIndexOf(CONNECTED_APPS_PATH)).toBeGreaterThan(bridge.calledPaths.indexOf(REVOKE_PATH));
+        expectListFetchedAfterRevoke(bridge);
 
         // When the owner chooses "OK", <recovery>, and the owner opens the menu-bar menu.
         alerts.choose('OK');
@@ -261,9 +261,9 @@ test.each(REVOKE_FAILURES)(
         const revokedRow = appRowsShown(app).find(({ line }) => line === row);
         expect(revokedRow?.canBeChosen).toBe(true);
         expect(revokedRow?.submenu?.at(-1)).toEqual({ line: 'Revoke…', canBeChosen: true });
-        expect(revokeCalls(bridge)).toBe(1);
+        expect(callsTo(bridge, REVOKE_PATH)).toBe(1);
         // And <still works>.
-        if (row === CLAUDE_ROW) await expectClaudeStillWorks(claudeFirst);
+        if (row === CLAUDE_ROW) await expectStillWorks(CLAUDE_ID, claudeFirst.refresh_token);
         else await expectSendRequestWithinBudget(app);
       },
       { fetch: bridge.fetch, isOnline: bridge.isOnline, retryDelayMs: OUTAGE_RETRY_MS, connectedAppsGapMs: SHORT_FETCH_GAP_MS, confirm: alerts.confirm },
@@ -297,14 +297,7 @@ test('a revoke that fails while another confirmation is open shows its failure a
       await vi.waitFor(() => expect(alerts.shown).toHaveLength(2));
       // And Claude's revoke fails (the list is fetched again) while this Mac's confirmation is open.
       revokes.release();
-      await vi.waitFor(
-        () => {
-          const revokedAt = bridge.calledPaths.indexOf(REVOKE_PATH);
-          expect(revokedAt).toBeGreaterThanOrEqual(0);
-          expect(bridge.calledPaths.lastIndexOf(CONNECTED_APPS_PATH)).toBeGreaterThan(revokedAt);
-        },
-        { timeout: LIST_WAIT_MS },
-      );
+      await vi.waitFor(() => expectListFetchedAfterRevoke(bridge), { timeout: LIST_WAIT_MS });
       expect(alerts.shown).toHaveLength(2);
 
       // When the owner chooses "Cancel" on this Mac's confirmation.
@@ -315,7 +308,7 @@ test('a revoke that fails while another confirmation is open shows its failure a
       alerts.choose('OK');
       await Promise.all([revokingClaude, revokingThisMac]);
       // And this Mac was not revoked: the app tried only Claude's revoke, and once the bridge answers it still lists both.
-      expect(revokeCalls(bridge)).toBe(1);
+      expect(callsTo(bridge, REVOKE_PATH)).toBe(1);
       bridge.answerAgain();
       await openMenu(app);
       await waitForMenuLines(app, ['Linked']);
@@ -390,8 +383,7 @@ test.each(EXPIRED_SESSION_CALLS)(
         // And <outcome>.
         await waitForAppRows(app, rowsAfter, LIST_WAIT_MS);
         if (claudeRevoked) {
-          expectInvalidToken(await postMcp(`Bearer ${claude.access_token}`));
-          expect(Number(jwtPayload(claude.access_token)['exp']) * 1_000).toBeGreaterThan(Date.now());
+          await expectRefusedWhileUnexpired(claude.access_token);
         }
         // And the Keychain holds a new token pair for the app, and the app made the <call> again with its new access token:
         // the session was refreshed between the refused call and the repeated one, which the bridge accepted. (Two
@@ -411,8 +403,7 @@ test.each(EXPIRED_SESSION_CALLS)(
         expect(menuShown(app).lines[0]).toBe('Linked');
         expectStillLinked(app);
         // And Claude Code's next tool call confirms the caller is the owner.
-        const claudeCode = await refreshTokens(claudeCodeId, claudeCodeFirst.refresh_token);
-        expect(await callTool(claudeCode.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
+        await expectStillWorks(claudeCodeId, claudeCodeFirst.refresh_token);
         // And the browser has not been opened.
         expect(browser.opened).toHaveLength(opensBefore);
       },
@@ -441,8 +432,7 @@ test('a revoke call refused because the session expired, whose session renewal t
 
       // When the owner revokes Claude, and the bridge ends this Mac's sign-in while the revoke call is on its way, so
       // the session renewal after the refused revoke is refused too.
-      let settled = false;
-      const revoking = chooseFromMenu(app, CLAUDE_ROW, 'Revoke…').finally(() => (settled = true));
+      const revoking = chooseFromMenu(app, CLAUDE_ROW, 'Revoke…');
       await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
       alerts.choose('Revoke');
       await revokes.reached;
@@ -452,11 +442,10 @@ test('a revoke call refused because the session expired, whose session renewal t
       // Then the app signs out as when the bridge ends its sign-in (F003).
       await waitForMenuLines(app, ['Signed out', BRIDGE_ENDED_DETAIL], LIST_WAIT_MS);
       // And no revoke-failure alert is shown: the revoke ends with only the confirmation shown.
-      await vi.waitFor(() => expect(settled || alerts.shown.length > 1).toBe(true), { timeout: LIST_WAIT_MS });
-      expect(alerts.shown.map(({ message }) => message)).toEqual(['Revoke “Claude”?']);
+      await expectOnlyConfirmationShown(revoking, alerts);
       await revoking;
       // And the revoke was not made again, and the browser has not been opened.
-      expect(revokeCalls(bridge)).toBe(1);
+      expect(callsTo(bridge, REVOKE_PATH)).toBe(1);
       expect(browser.opened).toHaveLength(opensBefore);
     },
     { fetch: revokes.fetch, connectedAppsGapMs: SHORT_FETCH_GAP_MS, confirm: alerts.confirm },
@@ -518,24 +507,21 @@ test.each(CHANGED_REGISTRATIONS)(
         const recordsBefore = (await clientRecords()).length;
 
         // When the owner chooses "Revoke…" in Claude's submenu, then "Revoke".
-        let settled = false;
-        const revoking = chooseFromMenu(app, CLAUDE_ROW, 'Revoke…').finally(() => (settled = true));
+        const revoking = chooseFromMenu(app, CLAUDE_ROW, 'Revoke…');
         await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
         alerts.choose('Revoke');
         // Then no alert is shown besides the confirmation.
-        await vi.waitFor(() => expect(settled || alerts.shown.length > 1).toBe(true), { timeout: LIST_WAIT_MS });
-        expect(alerts.shown.map(({ message }) => message)).toEqual(['Revoke “Claude”?']);
+        await expectOnlyConfirmationShown(revoking, alerts);
         await revoking;
         // And the menu no longer lists Claude, and still lists Claude Code, then "iMessage Fire Bridge for Mac — this Mac".
         await waitForAppRows(app, [CLAUDE_CODE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
         // And the app asked the bridge for the list again after the revoke.
-        expect(bridge.calledPaths.lastIndexOf(CONNECTED_APPS_PATH)).toBeGreaterThan(bridge.calledPaths.indexOf(REVOKE_PATH));
+        expectListFetchedAfterRevoke(bridge);
         // And <bridge afterwards>: the revoke created no registration either way.
         expect(await clientRecords()).toHaveLength(recordsBefore);
         await expectBridgeAfterwards(revokes.statuses, claude);
         // And Claude Code's next tool call confirms the caller is the owner.
-        const claudeCode = await refreshTokens(claudeCodeId, claudeCodeFirst.refresh_token);
-        expect(await callTool(claudeCode.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
+        await expectStillWorks(claudeCodeId, claudeCodeFirst.refresh_token);
       },
       { fetch: revokes.fetch, confirm: alerts.confirm },
     );
@@ -553,11 +539,6 @@ function answerStatuses(bridge: SwitchableBridge, path: string): { fetch: Switch
     return answer;
   }
   return { fetch, statuses };
-}
-
-/** How many calls the app has made to this path so far (answered or not). */
-function callsTo(bridge: SwitchableBridge, path: string): number {
-  return bridge.calledPaths.filter((called) => called === path).length;
 }
 
 /** Where, among all the app's bridge calls, its call to this path numbered n (from 0) was made. */
@@ -584,15 +565,18 @@ function heldRevokeCalls(bridge: SwitchableBridge): { fetch: SwitchableBridge['f
   return { fetch, reached, release };
 }
 
-/** How many revoke calls the app has made to the bridge (answered or not). */
-function revokeCalls(bridge: SwitchableBridge): number {
-  return callsTo(bridge, REVOKE_PATH);
+/** The app asked the bridge for the list again after its (first) revoke call, which it made. */
+function expectListFetchedAfterRevoke(bridge: SwitchableBridge): void {
+  expect(bridge.calledPaths.lastIndexOf(CONNECTED_APPS_PATH)).toBeGreaterThan(nthCallIndex(bridge, REVOKE_PATH, 0));
 }
 
-/** Claude's next tool call (with fresh tokens, as the ones from its sign-in may be past the access-token lifetime) confirms the caller is the owner. */
-async function expectClaudeStillWorks(signedIn: TokenPair): Promise<void> {
-  const claude = await refreshTokens(CLAUDE_ID, signedIn.refresh_token);
-  expect(await callTool(claude.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: CLAUDE_ID });
+/** Once the revoke has ended, or a second alert was shown, the only alert shown is the revoke's confirmation. */
+async function expectOnlyConfirmationShown(revoking: Promise<void>, alerts: AlertStandIn): Promise<void> {
+  let settled = false;
+  const markSettled = () => (settled = true);
+  void revoking.then(markSettled, markSettled);
+  await vi.waitFor(() => expect(settled || alerts.shown.length > 1).toBe(true), { timeout: LIST_WAIT_MS });
+  expect(alerts.shown.map(({ message }) => message)).toEqual(['Revoke “Claude”?']);
 }
 
 /** The owner opens the menu-bar menu (the tray's menu-will-show) once the shortened least gap between list fetches has passed. */

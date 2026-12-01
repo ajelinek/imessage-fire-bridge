@@ -5,17 +5,14 @@ import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, test } from 'vitest';
 import type { AppStatus } from '../src/app.js';
-import { bridgeTarget } from '../src/bridge.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
 import type { ConnectedAppsView } from '../src/connected-apps.js';
-import { clickMenuItem, MENU_DATES, menuLines } from './support.js';
+import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines } from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
 // The template icon's canvas is 18pt: 18 px at @1x, 36 px at @2x.
 const ICON_CANVAS_PT = 18;
-// The emulator build's bridge host, which the Linked menu names.
-const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 
 test.each([
   {

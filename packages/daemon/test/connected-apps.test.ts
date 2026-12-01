@@ -13,35 +13,39 @@
 // absent), so the app registers under it itself; the revoke answer is held as in revoke.test.ts's TS004.
 import { expect, test, vi } from 'vitest';
 import {
-  callTool,
   clearClientRecords,
   clientRecord,
   clientRecordId,
-  EMULATOR_OWNER_UID,
-  expectInvalidToken,
   type HttpExchange,
-  jwtPayload,
   ownerIdToken,
-  postMcp,
   recordingFetch,
   REDIRECT_URI,
   refreshTokens,
   registerClient,
 } from '../../function/test/support.js';
 import {
+  AFTER_REVOKE_WAIT_MS,
   alertStandIn,
   APP_NAME,
   appRowsShown,
   appSubmenu,
   chooseFromMenu,
+  callsTo,
   CLAUDE_ID,
   CONNECTED_APPS_PATH,
+  DAY_MS,
+  expectRefusedWhileUnexpired,
+  expectRevokeAlert,
+  expectStillWorks,
+  HOUR_MS,
   linkOwner,
   LIST_WAIT_MS,
   menuIconShown,
   menuLinesShown,
   menuShown,
+  MINUTE_MS,
   REFRESH_WAIT_MS,
+  REVOKE_PATH,
   setTimes,
   SHORT_FETCH_GAP_MS,
   shortDate,
@@ -57,16 +61,10 @@ import {
   withLaunchedApp,
 } from './support.js';
 
-const MINUTE_MS = 60 * 1_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
 // The return address both test clients register (function test support).
 const RETURN_ADDRESS = new URL(REDIRECT_URI).host;
 // The fields each listed app carries, and nothing else.
 const LISTED_FIELDS = ['connectedAt', 'id', 'isThisCaller', 'lastUsedAt', 'name'];
-const REVOKE_PATH = `${CONNECTED_APPS_PATH}/revoke`;
-// The menu drops a revoked row, and shows the list fetched again after it, within this long of the bridge's answer.
-const AFTER_REVOKE_WAIT_MS = 2_000;
 
 test('while the Mac is linked, its menu lists every connected app with its last use, and this Mac last @TS001 @happyPath', async () => {
   // Given the bridge is running on the emulator suite behind its public address, and the owner's account exists.
@@ -79,9 +77,7 @@ test('while the Mac is linked, its menu lists every connected app with its last 
   await setTimes(CLAUDE_ID, claude);
   // And Claude Code connected 10 days ago and was last used 30 hours ago.
   const claudeCode = { connectedAt: now - 10 * DAY_MS, lastUsedAt: now - 30 * HOUR_MS };
-  const claudeCodeId = await registerClient('Claude Code');
-  const claudeCodeTokens = await signIn(claudeCodeId, idToken);
-  await setTimes(claudeCodeId, claudeCode, { registeredAt: claudeCode.connectedAt });
+  const { tokens: claudeCodeTokens } = await connectRegistered('Claude Code', claudeCode, idToken);
 
   const recorder = recordingFetch();
   await withLaunchedApp(
@@ -180,9 +176,7 @@ test("an app that refreshes its sign-in moves to the top of the list after the a
   await setTimes(CLAUDE_ID, { connectedAt: now - 27 * DAY_MS, lastUsedAt: now - 5 * HOUR_MS });
   // And Claude Code connected 10 days ago and was last used 3 days ago.
   const claudeCode = { connectedAt: now - 10 * DAY_MS, lastUsedAt: now - 3 * DAY_MS };
-  const claudeCodeId = await registerClient('Claude Code');
-  const claudeCodeTokens = await signIn(claudeCodeId, idToken);
-  await setTimes(claudeCodeId, claudeCode, { registeredAt: claudeCode.connectedAt });
+  const { id: claudeCodeId, tokens: claudeCodeTokens } = await connectRegistered('Claude Code', claudeCode, idToken);
 
   await withLaunchedApp(
     async (launched) => {
@@ -230,7 +224,7 @@ test('within a minute of the last list fetch, menu opens and bridge-session refr
         interval: 50,
       });
       // Then the app has fetched the list only once, on becoming Linked.
-      expect(bridge.calledPaths.filter((path) => path === CONNECTED_APPS_PATH)).toHaveLength(1);
+      expect(callsTo(bridge, CONNECTED_APPS_PATH)).toBe(1);
     },
     { fetch: bridge.fetch },
   );
@@ -243,14 +237,10 @@ test('registrations waiting for a sign-in and apps unused for over 30 days are l
   const now = Date.now();
   // And Claude Code connected 40 days ago and was last used 29 days ago (a few hours past, so the row rounds down to 29).
   const claudeCode = { connectedAt: now - 40 * DAY_MS, lastUsedAt: now - 29 * DAY_MS - 4 * HOUR_MS };
-  const claudeCodeId = await registerClient('Claude Code');
-  await signIn(claudeCodeId, idToken);
-  await setTimes(claudeCodeId, claudeCode, { registeredAt: claudeCode.connectedAt });
+  await connectRegistered('Claude Code', claudeCode, idToken);
   // And "Old Tool" registered itself, connected 60 days ago and was last used 31 days ago; its refresh token is fresh.
   const oldTool = { connectedAt: now - 60 * DAY_MS, lastUsedAt: now - 31 * DAY_MS };
-  const oldToolId = await registerClient('Old Tool');
-  const oldToolTokens = await signIn(oldToolId, idToken);
-  await setTimes(oldToolId, oldTool, { registeredAt: oldTool.connectedAt });
+  const { id: oldToolId, tokens: oldToolTokens } = await connectRegistered('Old Tool', oldTool, idToken);
   // And "Half Tool" registered itself, but the owner never finished its sign-in.
   const halfToolId = await registerClient('Half Tool');
   // And an earlier "Sign In…" from the app was never finished, leaving a registration under the app's name.
@@ -347,8 +337,7 @@ test('apps sharing a name are told apart by their connected date, and revoking o
       await revoking;
       // Then (checked straight after the confirm, inside its lifetime) the first Claude Code's next tool call, made with
       // its unexpired access token, is told to sign in.
-      expectInvalidToken(await postMcp(`Bearer ${firstHeld.access_token}`));
-      expect(Number(jwtPayload(firstHeld.access_token)['exp']) * 1_000).toBeGreaterThan(Date.now());
+      await expectRefusedWhileUnexpired(firstHeld.access_token);
 
       // And once the app has the list the bridge gives after the revoke, the menu lists "Claude Code — used 4 days ago"
       // for the second Claude Code, with no connected date in its row, and every other row reads as before.
@@ -362,11 +351,8 @@ test('apps sharing a name are told apart by their connected date, and revoking o
       // And the second Claude Code's next tool call confirms the caller is the owner (its seeded access token has
       // outlived the emulator's 5 s lifetime, so it calls with the one its refresh gives now, after the menu was read),
       // and its next refresh gives it working tokens.
-      const owner = { uid: EMULATOR_OWNER_UID, clientId: secondClaudeCode.id };
-      const secondNow = await refreshTokens(secondClaudeCode.id, secondClaudeCode.tokens.refresh_token);
-      expect(await callTool(secondNow.access_token, 'whoami')).toMatchObject(owner);
-      const secondNext = await refreshTokens(secondClaudeCode.id, secondNow.refresh_token);
-      expect(await callTool(secondNext.access_token, 'whoami')).toMatchObject(owner);
+      const secondNow = await expectStillWorks(secondClaudeCode.id, secondClaudeCode.tokens.refresh_token);
+      await expectStillWorks(secondClaudeCode.id, secondNow.refresh_token);
     },
     { fetch: recorder.fetch, confirm: alerts.confirm },
   );
@@ -408,13 +394,10 @@ test.each(UNUSUAL_NAMES)('an app registered under $registered shows as "$display
       // When the owner chooses "Revoke…" in that app's submenu; then a confirmation alert shows the message
       // "Revoke “<display>”?" and its detail.
       const revoking = chooseFromMenu(app, row, 'Revoke…');
-      await vi.waitFor(() =>
-        expect(alerts.shown.map(({ message, detail }) => ({ message, detail }))).toEqual([
-          {
-            message: `Revoke “${display}”?`,
-            detail: `${display} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
-          },
-        ]),
+      await expectRevokeAlert(
+        alerts,
+        `Revoke “${display}”?`,
+        `${display} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
       );
 
       // When the owner chooses "Revoke" while the revoke is in flight; then that app's row reads "<display> —

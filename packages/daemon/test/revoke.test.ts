@@ -20,12 +20,10 @@ import {
   deleteClientRecord,
   EMULATOR_OWNER_UID,
   exchangeForTokens,
-  expectInvalidToken,
   expectNotSignedIn,
   expectSignedOut,
   jwtPayload,
   ownerIdToken,
-  postMcp,
   PUBLIC_BASE_URL,
   REDIRECT_URI,
   refresh,
@@ -40,19 +38,26 @@ import type { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { fetchConnectedApps } from '../src/connected-apps.js';
 import {
+  AFTER_REVOKE_WAIT_MS,
   alertStandIn,
   APP_NAME,
   appRowsShown,
   appSubmenu,
   approveOnConsentPage,
+  BRIDGE_ENDED_DETAIL,
   bridgeLogSince,
   bridgeLogSize,
   chooseFromMenu,
+  CLAUDE_CODE_ROW,
   CLAUDE_ID,
+  CLAUDE_ROW,
   EMULATOR_TOKEN_LIFETIME_S,
   expectConsentPageShowsAppName,
   expectLinkClosed,
+  expectRefusedWhileUnexpired,
+  expectRevokeAlert,
   expectSendRequestWithinBudget,
+  expectStillWorks,
   linkOwner,
   LIST_WAIT_MS,
   menuActionsShown,
@@ -62,24 +67,20 @@ import {
   readAppItem,
   REFRESH_WAIT_MS,
   registeredClientId,
+  REVOKE_PATH,
   SHORT_FETCH_GAP_MS,
   signIn,
   storedTokens,
   switchableBridge,
   THIS_MAC_ROW,
+  timestamp,
   UNFINISHED_SIGN_IN_TIMEOUT_MS,
   waitForAppRows,
   waitForNewTokens,
   withLaunchedApp,
-  type AlertStandIn,
   type TokenPair,
 } from './support.js';
 
-const REVOKE_PATH = '/connected-apps/revoke';
-const CLAUDE_ROW = 'Claude — used in the last hour';
-const CLAUDE_CODE_ROW = 'Claude Code — used in the last hour';
-// The menu drops the revoked row, and the bridge's log line lands, within this long of the bridge's answer.
-const AFTER_REVOKE_WAIT_MS = 2_000;
 // "Within one access-token lifetime": the emulator bridge's access-token lifetime.
 const ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000;
 // Linking, a revoke, then signing in again and waiting for a send request or a bridge-session refresh (the suite
@@ -149,8 +150,7 @@ test('revoking another app signs it out everywhere at once while every other app
       await waitForAppRows(app, [CLAUDE_CODE_ROW, THIS_MAC_ROW], AFTER_REVOKE_WAIT_MS);
       // And Claude's next tool call, made with its unexpired access token, is told to sign in and is pointed to the
       // bridge's resource metadata.
-      expectInvalidToken(await postMcp(`Bearer ${claude.access_token}`));
-      expect(Number(jwtPayload(claude.access_token)['exp']) * 1_000).toBeGreaterThan(Date.now());
+      await expectRefusedWhileUnexpired(claude.access_token);
       // And the menu still lists "Claude Code" and "iMessage Fire Bridge for Mac — this Mac" with the same last-used
       // text as before.
       expect(appRowsShown(app)).toEqual(othersBefore);
@@ -158,8 +158,7 @@ test('revoking another app signs it out everywhere at once while every other app
       await expectSignedOutRefresh(CLAUDE_ID, claude.refresh_token);
       // And Claude Code's next tool call confirms the caller is the owner, and its next refresh gives it working tokens.
       expect(await callTool(claudeCode.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
-      const claudeCodeNext = await refreshTokens(claudeCodeId, claudeCode.refresh_token);
-      expect(await callTool(claudeCodeNext.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
+      await expectStillWorks(claudeCodeId, claudeCode.refresh_token);
       // And the menu still shows "Linked", and an open send request created now reaches the app within 2 seconds.
       expect(menuShown(app).lines[0]).toBe('Linked');
       await expectSendRequestWithinBudget(app);
@@ -211,7 +210,7 @@ test('revoking this Mac from its own menu signs it out at once, and "Sign In…"
       await revoking;
       // Then as soon as the bridge confirms the revoke, and within one access-token lifetime, the menu shows "Signed
       // out" with the detail "The bridge ended this sign-in." and the action "Sign In…".
-      expect(menuShown(app).lines).toEqual(['Signed out', 'The bridge ended this sign-in.']);
+      expect(menuShown(app).lines).toEqual(['Signed out', BRIDGE_ENDED_DETAIL]);
       expect(menuActionsShown(app)).toEqual(['Sign In…']);
       expect(Date.now() - chosenAt).toBeLessThan(ONE_LIFETIME_MS);
       // And the access token the app held, still unexpired, gets no sign-in token at the bridge's Firebase sign-in
@@ -231,8 +230,7 @@ test('revoking this Mac from its own menu signs it out at once, and "Sign In…"
       // And the refresh token the app held is refused with a sign-in failure saying the owner signed it out.
       await expectSignedOutRefresh(revokedClientId, held.refresh_token);
       // And Claude Code's next tool call confirms the caller is the owner.
-      const claudeCode = await refreshTokens(claudeCodeId, claudeCodeFirst.refresh_token);
-      expect(await callTool(claudeCode.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
+      await expectStillWorks(claudeCodeId, claudeCodeFirst.refresh_token);
       // And the browser has not been opened.
       expect(browser.opened).toHaveLength(opensAfterSignIn);
 
@@ -307,8 +305,7 @@ test.each(RETURNING_APPS)(
         // Then <name>'s tool call with its new access token confirms the caller is the owner.
         expect(await callTool(signedInAgain.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
         // And <name>'s refresh with its new refresh token gives it working tokens.
-        const refreshed = await refreshTokens(clientId, signedInAgain.refresh_token);
-        expect(await callTool(refreshed.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
+        await expectStillWorks(clientId, signedInAgain.refresh_token);
         // And the refresh token <name> held before the revoke is still refused with a sign-in failure.
         await expectSignedOutRefresh(clientId, beforeRevoke.refresh_token);
 
@@ -365,10 +362,8 @@ test('cancelling the confirmation, or choosing "Revoke…" again while it is ope
       expect(bridge.calledPaths).not.toContain(REVOKE_PATH);
       // And Claude's and Claude Code's next tool calls each confirm the caller is the owner (with fresh tokens, as the
       // ones from their sign-in may be past the emulator's access-token lifetime).
-      const claude = await refreshTokens(CLAUDE_ID, claudeFirst.refresh_token);
-      expect(await callTool(claude.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: CLAUDE_ID });
-      const claudeCode = await refreshTokens(claudeCodeId, claudeCodeFirst.refresh_token);
-      expect(await callTool(claudeCode.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCodeId });
+      await expectStillWorks(CLAUDE_ID, claudeFirst.refresh_token);
+      await expectStillWorks(claudeCodeId, claudeCodeFirst.refresh_token);
     },
     { fetch: bridge.fetch, confirm: alerts.confirm },
   );
@@ -407,8 +402,7 @@ test('an app connected before revocation existed is listed and keeps working unt
       // Then the menu no longer lists Claude Code.
       await waitForAppRows(app, [THIS_MAC_ROW], AFTER_REVOKE_WAIT_MS);
       // And Claude Code's tool call with that same access token, still unexpired, is told to sign in.
-      expectInvalidToken(await postMcp(`Bearer ${held.access_token}`));
-      expect(Number(jwtPayload(held.access_token)['exp']) * 1_000).toBeGreaterThan(Date.now());
+      await expectRefusedWhileUnexpired(held.access_token);
       // And the refresh token Claude Code held from before is refused with a sign-in failure saying the owner signed it
       // out and it must sign in again.
       await expectSignedOutRefresh(claudeCodeId, held.refresh_token);
@@ -416,17 +410,6 @@ test('an app connected before revocation existed is listed and keeps working unt
     { confirm: alerts.confirm },
   );
 });
-
-/** The revoke's confirmation alert, shown once: this message and detail, with "Revoke" the default and "Cancel" the cancel button. */
-async function expectRevokeAlert(alerts: AlertStandIn, message: string, detail: string): Promise<void> {
-  await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
-  const [alert] = alerts.shown;
-  expect(alert?.message).toBe(message);
-  expect(alert?.detail).toBe(detail);
-  expect(alert?.buttons).toEqual(['Revoke', 'Cancel']);
-  expect(alert?.buttons[alert.defaultId]).toBe('Revoke');
-  expect(alert?.buttons[alert.cancelId]).toBe('Cancel');
-}
 
 /** This refresh token is refused with a sign-in failure saying the owner signed the app out and it must sign in again. */
 async function expectSignedOutRefresh(clientId: string, refreshToken: string): Promise<void> {
@@ -447,7 +430,7 @@ async function connectedBeforeRevocation(clientId: string, tokens: TokenPair): P
   const registeredAt = Date.now() - PRE_VERSIONING_AGE_MS;
   // A write keeps the record's other fields, so it is deleted and written whole.
   await deleteClientRecord(clientId);
-  await writeClientRecord(clientId, { ...kept, createdAt: { timestampValue: new Date(registeredAt).toISOString() } });
+  await writeClientRecord(clientId, { ...kept, createdAt: timestamp(registeredAt) });
   return { access_token, refresh_token, registeredAt };
 }
 
