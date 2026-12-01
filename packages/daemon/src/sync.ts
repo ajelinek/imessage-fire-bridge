@@ -267,7 +267,8 @@ function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
   return itemType === 0 && associatedMessageType === 0;
 }
 
-// One call: these messages and each of their chats, with the chat's newest sentAt in the call.
+// One call: these messages and each of their chats, with the chat's newest sentAt in the call; namesUnknown when the
+// Contacts couldn't be read, so the bridge keeps the names it has.
 function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
   const chats = new Map<string, SyncedChat>();
   for (const row of rows) {
@@ -275,7 +276,7 @@ function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames): PushMe
     chat.lastMessageAt = Math.max(chat.lastMessageAt ?? 0, row.sentAt ?? 0) || null;
     chats.set(row.chatGuid, chat);
   }
-  return { messages: rows.map((row) => syncedMessage(row, names)), chats: [...chats.values()] };
+  return { messages: rows.map((row) => syncedMessage(row, names)), chats: [...chats.values()], ...(names.readable ? {} : { namesUnknown: true }) };
 }
 
 // The owner's own messages carry no sender: Messages still sets the other person's handle on them.

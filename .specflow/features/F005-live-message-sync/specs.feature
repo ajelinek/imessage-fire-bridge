@@ -257,7 +257,7 @@ Feature: Live Message Sync
       | +15550001111    | null        |
     And its participantHandles hold exactly those 4 handles
 
-  @TS010 @edgePath @status_pending
+  @TS010 @edgePath @status_done
   Scenario: After a Contacts change, each chat's names update with its next message, while earlier messages keep the names they were stored with
     Given the bridge is running on the emulator suite behind its public address
     And the Contacts hold a card for "Jane Doe" with the phone number "(555) 123-4567"
@@ -276,7 +276,7 @@ Feature: Live Message Sync
     And the one-to-one chat now has displayName "Jane Smith" and participants "+15551234567" named "Jane Smith"
     And "Hi" still has senderName "Jane Doe"
 
-  @TS011 @errorPath @status_pending
+  @TS011 @errorPath @status_done
   Scenario: While the Contacts can't be read, texts still sync and each chat keeps the names already stored for it
     Given the bridge is running on the emulator suite behind its public address
     And the Contacts hold a card for "Jane Doe" with the phone number "(555) 123-4567"

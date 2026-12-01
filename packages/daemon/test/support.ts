@@ -36,6 +36,7 @@ import { chooseFromMenu, menuShown } from './menu-support.js';
 
 export * from './menu-support.js';
 export * from './revoke-support.js';
+export * from './contacts-fixture.js';
 export * from './sync-support.js';
 
 /** A keychain file in its own temp directory, made for one test and deleted after it. */

@@ -13,13 +13,13 @@ import { collection, onSnapshot } from 'firebase/firestore';
 import { expect, vi } from 'vitest';
 import { collectionDocuments, deleteDocuments, EMULATOR_OWNER_TOKEN, emulatorApp, type FirestoreDocument } from '../../function/test/support.js';
 import type { AppOptions } from '../src/app.js';
+import { FixtureContacts } from './contacts-fixture.js';
 
 /** A chat row in the fixture chat.db, with the handles linked to it. */
 export type FixtureChat = { rowid: number; guid: string; service: string; handles: FixtureHandle[] };
 export type FixtureHandle = { rowid: number; id: string };
 /** A message row as written: its ROWID, Messages ID, sent time (epoch ms) and when the test wrote it. */
 export type WrittenMessage = { rowid: number; guid: string; sentAtMs: number; writtenAtMs: number };
-export type ContactCard = { first?: string; last?: string; organization?: string; phones?: string[]; emails?: string[] };
 /** A synced document's fields as plain values: timestamps as Dates, integers as numbers. */
 export type SyncedDocument = Record<string, unknown>;
 /**
@@ -85,11 +85,6 @@ const CHAT_DB_SCHEMA = `
     group_title TEXT, group_action_type INTEGER DEFAULT 0, other_handle INTEGER DEFAULT 0);
   CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
   CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER, UNIQUE (chat_id, handle_id));
-`;
-const ADDRESS_BOOK_SCHEMA = `
-  CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME TEXT, ZLASTNAME TEXT, ZORGANIZATION TEXT);
-  CREATE TABLE ZABCDPHONENUMBER (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZFULLNUMBER TEXT);
-  CREATE TABLE ZABCDEMAILADDRESS (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZADDRESS TEXT);
 `;
 // Within this long of a row's write, its message is in the cloud copy (F005).
 const SYNC_BUDGET_MS = 5_000;
@@ -237,28 +232,6 @@ export class FixtureMessages {
 
   private insert(sql: string, ...values: SqlValue[]): number {
     return Number(this.db.prepare(sql).run(...values).lastInsertRowid);
-  }
-}
-
-/** The fixture Contacts: one AddressBook source database under Sources/, written card by card. */
-export class FixtureContacts {
-  private readonly db: DatabaseSync;
-
-  constructor(dir: string) {
-    const source = join(dir, 'Sources', randomUUID().toUpperCase());
-    mkdirSync(source, { recursive: true });
-    this.db = new DatabaseSync(join(source, 'AddressBook-v22.abcddb'));
-    this.db.exec(ADDRESS_BOOK_SCHEMA);
-  }
-
-  addCard({ first, last, organization, phones = [], emails = [] }: ContactCard): void {
-    const owner = this.db.prepare('INSERT INTO ZABCDRECORD (ZFIRSTNAME, ZLASTNAME, ZORGANIZATION) VALUES (?, ?, ?)').run(first ?? null, last ?? null, organization ?? null).lastInsertRowid;
-    for (const phone of phones) this.db.prepare('INSERT INTO ZABCDPHONENUMBER (ZOWNER, ZFULLNUMBER) VALUES (?, ?)').run(owner, phone);
-    for (const email of emails) this.db.prepare('INSERT INTO ZABCDEMAILADDRESS (ZOWNER, ZADDRESS) VALUES (?, ?)').run(owner, email);
-  }
-
-  close(): void {
-    this.db.close();
   }
 }
 

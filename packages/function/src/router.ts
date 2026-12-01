@@ -3,7 +3,7 @@
 // answers never echo input: the formatter keeps only the error's code. F005 adds sync.pushMessages: the Mac's new
 // chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write.
 import { initTRPC } from '@trpc/server';
-import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { MAX_TEXT_LENGTH } from './api-contract.js';
 import { db } from './firebase.js';
@@ -58,6 +58,8 @@ const chat = z.object({
 const pushMessagesInput = z.object({
   messages: z.array(message).min(1).max(MAX_MESSAGES_PER_CALL),
   chats: z.array(chat).max(MAX_MESSAGES_PER_CALL),
+  // True when the Mac couldn't read its Contacts for this call, so its null names are unknown (absent: false).
+  namesUnknown: z.boolean().optional(),
 });
 
 const t = initTRPC.context<Context>().create({
@@ -77,11 +79,15 @@ export const appRouter = t.router({
 
 export type AppRouter = typeof appRouter;
 
-// One read of the messages already stored, then one batched write (all or nothing): each message not yet stored is
-// created, so a replay writes nothing and keeps its updatedAt; each chat is merged with only the fields F005 owns.
-async function storeMessages({ messages, chats }: PushMessagesInput): Promise<number> {
+// One read of the messages already stored (and, when the names are unknown, of the call's chats), then one batched
+// write (all or nothing): each message not yet stored is created, so a replay writes nothing and keeps its updatedAt;
+// each chat is merged with only the fields F005 owns.
+async function storeMessages({ messages, chats, namesUnknown = false }: PushMessagesInput): Promise<number> {
   const refs = messages.map(({ messageGuid }) => db.collection('messages').doc(messageGuid));
-  const existing = await db.getAll(...refs);
+  const chatRefs = namesUnknown ? chats.map(({ chatGuid }) => db.collection('chats').doc(chatGuid)) : [];
+  const read = await db.getAll(...refs, ...chatRefs);
+  const existing = read.slice(0, refs.length);
+  const storedChats = read.slice(refs.length);
   const batch = db.batch();
   const created = new Set<string>();
   existing.forEach((snapshot, index) => {
@@ -90,7 +96,9 @@ async function storeMessages({ messages, chats }: PushMessagesInput): Promise<nu
     created.add(pushed.messageGuid);
     batch.create(snapshot.ref, messageDocument(pushed));
   });
-  for (const pushed of chats) batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(pushed), { merge: true });
+  chats.forEach((pushed, index) => {
+    batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withStoredNames(pushed, storedChats[index])), { merge: true });
+  });
   await batch.commit();
   return created.size;
 }
@@ -103,6 +111,19 @@ function messageDocument({ messageGuid: _id, sentAt, deliveredAt, readAt, ...fie
     readAt: timestamp(readAt),
     updatedAt: FieldValue.serverTimestamp(),
     schemaVersion: SCHEMA_VERSION,
+  };
+}
+
+// While the Mac can't read its Contacts, a chat already stored keeps the names stored for it: each participant's stored
+// name (null for a handle not stored yet) and a one-to-one chat's displayName (a group's comes from chat.db).
+function withStoredNames(pushed: SyncedChat, stored: DocumentSnapshot | undefined): SyncedChat {
+  if (stored === undefined || !stored.exists) return pushed;
+  const { participants = [], displayName = null } = stored.data() as Partial<Pick<SyncedChat, 'participants' | 'displayName'>>;
+  const names = new Map(participants.map(({ handle, name }) => [handle, name]));
+  return {
+    ...pushed,
+    displayName: pushed.isGroup ? pushed.displayName : displayName,
+    participants: pushed.participants.map(({ handle }) => ({ handle, name: names.get(handle) ?? null })),
   };
 }
 
