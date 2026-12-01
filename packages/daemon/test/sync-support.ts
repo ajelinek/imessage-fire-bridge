@@ -478,6 +478,23 @@ function appleTime(epochMs: number | undefined, unit: AppleTimeUnit): bigint {
   return unit === 'seconds' ? BigInt(Math.floor(sinceEpochMs / MS_PER_SECOND)) : BigInt(sinceEpochMs) * NS_PER_MS;
 }
 
+/** The stored message once it holds this text, failing if it does not within the sync budget of `sinceMs`. */
+export function storedWithText(guid: string, text: string | null, sinceMs: number): Promise<SyncedDocument> {
+  return vi.waitFor(
+    async () => {
+      const document = (await cloudCopy('messages')).get(guid);
+      expect(document?.['text']).toBe(text);
+      return document as SyncedDocument;
+    },
+    { timeout: remainingBudgetMs(sinceMs, SYNC_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
+  );
+}
+
+/** A stored message's updatedAt, in epoch ms. */
+export function updatedAtMs(document: SyncedDocument): number {
+  return (document['updatedAt'] as Date).getTime();
+}
+
 /** Asserts this value is a stored time within [fromMs, toMs]. */
 export function expectTimeBetween(value: unknown, fromMs: number, toMs: number): void {
   expect(value).toBeInstanceOf(Date);

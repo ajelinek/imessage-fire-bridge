@@ -7,15 +7,13 @@
 // is refused (400) and leaves it as it is (TS003). The Mac is a fixture (sync-call-record's TSM004
 // setup, with the safety poll lengthened beyond the scenario); the cloud copy is read, and written, as an administrator.
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 import { writeFirestoreDocument } from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
 import {
-  CLOUD_COPY_POLL_MS,
   cloudCopy,
   JANE,
-  remainingBudgetMs,
-  SYNC_BUDGET_MS,
+  storedWithText,
   syncedWithinBudget,
   waitForMenuLines,
   withRestartedApp,
@@ -63,18 +61,6 @@ function loveField(atMs: number): Record<string, unknown> {
 /** These fields of a stored message. */
 function fieldsOf(document: SyncedDocument | undefined, fields: string[]): SyncedDocument {
   return Object.fromEntries(fields.map((field) => [field, document?.[field]]));
-}
-
-/** The stored message once it holds this text, failing if it does not within the sync budget of `sinceMs`. */
-function storedWithText(guid: string, text: string | null, sinceMs: number): Promise<SyncedDocument> {
-  return vi.waitFor(
-    async () => {
-      const document = (await cloudCopy('messages')).get(guid);
-      expect(document?.['text']).toBe(text);
-      return document as SyncedDocument;
-    },
-    { timeout: remainingBudgetMs(sinceMs, SYNC_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
-  );
 }
 
 test(

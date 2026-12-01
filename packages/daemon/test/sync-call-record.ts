@@ -4,8 +4,9 @@
 // how it was answered; a test may script how each of the app's next sync calls is answered (answerWith: with an HTTP
 // error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g.
 // answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup
-// for a scenario that reads that record (withRecordedLinkedApp), and the sync calls a test sends straight to the bridge
-// as the app (appTestToken, appTestCredential, sendSyncCall).
+// for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart),
+// and the sync calls a test sends straight to the bridge as the app (appTestToken, appTestCredential, sendSyncCall).
+import type { EventEmitter } from 'node:events';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
@@ -18,6 +19,7 @@ import {
   switchableBridge,
   withLaunchedApp,
   withMacFixture,
+  withRestartedApp,
   type FixtureChat,
   type FixtureMessagesOptions,
   type LaunchedApp,
@@ -106,6 +108,35 @@ export async function withRecordedLinkedApp(
       await body({ mac, jane, syncCalls, bridge, launched, keychain, options });
     }, options);
   }, chatDb);
+}
+
+/** The app as linked for a pause, its keychain, its launch options, and the stand-in for the system's power notices. */
+export type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
+/** A pause's steps: what runs while the app is paused, and what runs once it resumes (given when it resumed). */
+export type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
+
+/** The Mac sleeps: the app gets the system suspend notice, and wakes with the resume notice. */
+export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {
+  power.emit('suspend');
+  await whilePaused();
+  const resumedAtMs = Date.now();
+  power.emit('resume');
+  await resumed(resumedAtMs);
+}
+
+/** The app's main process is stopped, and started again on the same keychain and Mac. */
+export async function stopAndStart({ launched, keychain, options }: Omit<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {
+  await launched.app.stop();
+  await whilePaused();
+  await withRestartedApp(
+    keychain,
+    async (restarted) => {
+      const resumedAtMs = Date.now();
+      await restarted.app.start();
+      await resumed(resumedAtMs);
+    },
+    options,
+  );
 }
 
 /** Records each sync call the app makes through this stand-in, in order. */

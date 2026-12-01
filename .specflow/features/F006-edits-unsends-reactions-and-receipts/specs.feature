@@ -190,7 +190,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM004: Catching Up on Changes After a Pause
   #---------------------------------------------------------------------------
 
-  @TS007 @happyPath @status_pending
+  @TS007 @happyPath @status_done
   Scenario Outline: Edits, tapbacks and receipts that pile up while <pause> all reach their stored messages once <resume>, with no new message documents but the new texts
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"

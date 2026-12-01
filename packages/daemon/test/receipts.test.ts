@@ -4,16 +4,11 @@
 // updatedAt), and nothing else of either message changes (TS006). The Mac is a fixture (sync-call-record's TSM004
 // setup, with the safety poll lengthened beyond the scenario); the cloud copy is read as an administrator.
 import { expect, test, vi } from 'vitest';
-import { CLOUD_COPY_POLL_MS, cloudCopy, remainingBudgetMs, SYNC_BUDGET_MS, syncedWithinBudget, type SyncedDocument } from './support.js';
+import { CLOUD_COPY_POLL_MS, cloudCopy, remainingBudgetMs, SYNC_BUDGET_MS, syncedWithinBudget, updatedAtMs, type SyncedDocument } from './support.js';
 import { withRecordedLinkedApp } from './sync-call-record.js';
 
 // Linking, the two texts and the three receipts within their budgets, with room to spare.
 const TEST_TIMEOUT_MS = 30_000;
-
-/** A stored message's updatedAt, in epoch ms. */
-function updatedAtMs(document: SyncedDocument): number {
-  return (document['updatedAt'] as Date).getTime();
-}
 
 /**
  * The stored message once its receipt field holds this time and its updatedAt has moved past the one it had before,

@@ -9,7 +9,6 @@ import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from 'vitest';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
-import type { MessageSyncPaths } from '../src/sync.js';
 import {
   bridgeLogLinesWithin,
   bridgeLogSize,
@@ -28,15 +27,12 @@ import {
   withCloudCopyReader,
   withLaunchedApp,
   withMacFixture,
-  withRestartedApp,
   type FixtureChat,
   type FixtureMessages,
-  type LaunchedApp,
   type SwitchableBridge,
-  type TestKeychain,
   type WrittenMessage,
 } from './support.js';
-import { POLL_BEYOND_SCENARIO_MS, withRecordedLinkedApp, type SyncCall } from './sync-call-record.js';
+import { POLL_BEYOND_SCENARIO_MS, sleepAndWake, stopAndStart, withRecordedLinkedApp, type SyncCall } from './sync-call-record.js';
 
 const TEXT_COUNT = 450;
 // One text in this many gets a tapback, written right after it.
@@ -64,38 +60,10 @@ const MAX_CALL_BODY_BYTES = 1_048_576;
 // Linking, writing the backlog and its catch-up budget, with room to spare.
 const BACKLOG_TEST_TIMEOUT_MS = 120_000;
 
-/** The app as linked for a row, its keychain, its launch options, and the stand-in for the system's power notices. */
-type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
-/** The row's steps: what runs while the app is paused, and what runs once it resumes (given when it resumed). */
-type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
 /** The texts written during the pause, in order, the tapbacks among them, and each chat's newest text (by chat ID). */
 type PauseWrites = { texts: WrittenMessage[]; tapbacks: WrittenMessage[]; newest: Map<string, WrittenMessage> };
 /** @TS013's backlog as written, in order, and each long text's text (by Messages ID). */
 type Backlog = { texts: WrittenMessage[]; longTexts: Map<string, string> };
-
-// The Mac sleeps: the app gets the system suspend notice, and wakes with the resume notice.
-async function sleepAndWake({ power }: Paused, { whilePaused, resumed }: PauseSteps): Promise<void> {
-  power.emit('suspend');
-  await whilePaused();
-  const resumedAtMs = Date.now();
-  power.emit('resume');
-  await resumed(resumedAtMs);
-}
-
-// The app's main process is stopped, and started again on the same keychain and Mac.
-async function stopAndStart({ launched, keychain, options }: Omit<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {
-  await launched.app.stop();
-  await whilePaused();
-  await withRestartedApp(
-    keychain,
-    async (restarted) => {
-      const resumedAtMs = Date.now();
-      await restarted.app.start();
-      await resumed(resumedAtMs);
-    },
-    options,
-  );
-}
 
 // @TS006's Examples.
 const PAUSES = [
