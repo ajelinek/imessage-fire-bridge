@@ -27,9 +27,7 @@ import {
   REDIRECT_URI,
   refreshTokens,
   registerClient,
-  writeClientRecord,
 } from '../../function/test/support.js';
-import { bridgeTarget } from '../src/bridge.js';
 import {
   alertStandIn,
   APP_NAME,
@@ -37,21 +35,25 @@ import {
   appSubmenu,
   chooseFromMenu,
   CLAUDE_ID,
+  CONNECTED_APPS_PATH,
   linkOwner,
   LIST_WAIT_MS,
   menuIconShown,
   menuLinesShown,
   menuShown,
   REFRESH_WAIT_MS,
+  setTimes,
   SHORT_FETCH_GAP_MS,
   shortDate,
   signIn,
   storedTokens,
   switchableBridge,
   THIS_MAC_ROW,
+  type Times,
   tokenRequestCount,
   type TokenPair,
   waitForAppRows,
+  waitForLinkedMenu,
   withLaunchedApp,
 } from './support.js';
 
@@ -62,12 +64,9 @@ const DAY_MS = 24 * HOUR_MS;
 const RETURN_ADDRESS = new URL(REDIRECT_URI).host;
 // The fields each listed app carries, and nothing else.
 const LISTED_FIELDS = ['connectedAt', 'id', 'isThisCaller', 'lastUsedAt', 'name'];
-const CONNECTED_APPS_PATH = '/connected-apps';
 const REVOKE_PATH = `${CONNECTED_APPS_PATH}/revoke`;
 // The menu drops a revoked row, and shows the list fetched again after it, within this long of the bridge's answer.
 const AFTER_REVOKE_WAIT_MS = 2_000;
-
-type Times = { connectedAt: number; lastUsedAt: number };
 
 test('while the Mac is linked, its menu lists every connected app with its last use, and this Mac last @TS001 @happyPath', async () => {
   // Given the bridge is running on the emulator suite behind its public address, and the owner's account exists.
@@ -91,23 +90,13 @@ test('while the Mac is linked, its menu lists every connected app with its last 
       // And the app is linked as the owner.
       await linkOwner(launched);
 
-      // When the owner opens the menu-bar menu; then the menu reads, in order:
-      const host = bridgeTarget('emulator').baseUrl.host;
-      await vi.waitFor(
-        () =>
-          expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual([
-            ['Linked', false],
-            [`Bridge: ${host}`, false],
-            ['(separator)', undefined],
-            ['Connected Apps', false],
-            ['Claude — used in the last hour', true],
-            ['Claude Code — used yesterday', true],
-            [THIS_MAC_ROW, true],
-            ['(separator)', undefined],
-            ['Quit iMessage Fire Bridge', true],
-          ]),
-        { timeout: LIST_WAIT_MS, interval: 50 },
-      );
+      // When the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>, a
+      // separator, Connected Apps, these rows, a separator, Quit iMessage Fire Bridge (only the rows and Quit can be chosen).
+      await waitForLinkedMenu(app, [
+        ['Claude — used in the last hour', true],
+        ['Claude Code — used yesterday', true],
+        [THIS_MAC_ROW, true],
+      ], LIST_WAIT_MS);
       const lines = menuLinesShown(app);
       // And "Quit iMessage Fire Bridge" has the shortcut ⌘Q.
       expect(lines.at(-1)).toMatchObject({ line: 'Quit iMessage Fire Bridge', shortcut: 'Command+Q' });
@@ -449,19 +438,6 @@ async function connectRegistered(name: string | null, times: Times, idToken: str
   const tokens = await signIn(id, idToken);
   await setTimes(id, times, { registeredAt: times.connectedAt });
   return { id, tokens, times };
-}
-
-/** Writes when this app connected and was last used to its bridge record, as an administrator; a registration also gets its creation time. */
-function setTimes(clientId: string, { connectedAt, lastUsedAt }: Times, { registeredAt }: { registeredAt?: number } = {}): Promise<void> {
-  return writeClientRecord(clientId, {
-    lastSeenAt: timestamp(connectedAt),
-    lastUsedAt: timestamp(lastUsedAt),
-    ...(registeredAt === undefined ? {} : { createdAt: timestamp(registeredAt) }),
-  });
-}
-
-function timestamp(epochMs: number): { timestampValue: string } {
-  return { timestampValue: new Date(epochMs).toISOString() };
 }
 
 /** The app's list fetches, in order. */

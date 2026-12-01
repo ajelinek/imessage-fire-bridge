@@ -60,6 +60,17 @@ export class ApiVersionMismatchError extends Error {
   }
 }
 
+/** The bridge refused the app's call to this path with this HTTP status, for any reason but another API version. */
+export class BridgeRefusalError extends Error {
+  constructor(
+    readonly path: string,
+    readonly status: number,
+  ) {
+    super(`${path} refused: HTTP ${status}`);
+    this.name = 'BridgeRefusalError';
+  }
+}
+
 // Items the Mac may still have to act on (D03 outbox statuses).
 const OPEN_STATUSES = ['scheduled', 'queued', 'retry_wait', 'claimed', 'sending'];
 
@@ -119,7 +130,7 @@ export async function callBridge(
 }
 
 /** Why the bridge refused the app's call to this path: an API-version mismatch names the bridge's version; any other refusal, only its HTTP status. */
-async function bridgeRefusal(response: Response, appVersion: number, path: string): Promise<Error> {
+async function bridgeRefusal(response: Response, appVersion: number, path: string): Promise<ApiVersionMismatchError | BridgeRefusalError> {
   if (response.status === INCOMPATIBLE_API_VERSION_STATUS) {
     // A body that is not JSON is no mismatch; its parse error is dropped, since it would quote the body.
     const body = (await response.json().catch(() => undefined)) as IncompatibleApiVersionBody | undefined;
@@ -127,7 +138,7 @@ async function bridgeRefusal(response: Response, appVersion: number, path: strin
       return new ApiVersionMismatchError(appVersion, body.apiVersion);
     }
   }
-  return new Error(`${path} refused: HTTP ${response.status}`);
+  return new BridgeRefusalError(path, response.status);
 }
 
 function connect(app: FirebaseApp, { emulators }: BridgeTarget): { auth: Auth; db: Firestore } {

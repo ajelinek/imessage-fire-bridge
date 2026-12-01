@@ -1,0 +1,117 @@
+// Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
+// the owner sees it (lines, whether each can be chosen, submenus, icon, tooltip), and choosing from it. support.ts
+// re-exports this module, so tests import these from there.
+import type { MenuItemConstructorOptions } from 'electron';
+import { expect, vi } from 'vitest';
+import type { BridgeApp } from '../src/app.js';
+import { bridgeTarget } from '../src/bridge.js';
+import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
+
+/** One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen, its shortcut and its submenu. */
+export type MenuLine = { line: string; canBeChosen?: boolean; shortcut?: string; submenu?: MenuLine[] };
+const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {}, revoke: () => {} };
+/** The menu's dates and times are formatted for en-US in UTC (F004 specs). */
+export const MENU_DATES = { locale: 'en-US', timeZone: 'UTC' } as const;
+
+/** The menu's status and detail lines, and the menu-bar tooltip, for the app's current status. */
+export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } {
+  const { items, tooltip } = currentMenu(app, NO_INTENTS);
+  return { lines: items.slice(0, 2).map((item) => item.label ?? ''), tooltip };
+}
+
+/** The menu-bar icon variant for the app's current status. */
+export function menuIconShown(app: BridgeApp): MenuIcon {
+  return currentMenu(app, NO_INTENTS).icon;
+}
+
+/** The labels of the actions the menu offers for the app's current status, between the detail line and the first separator. */
+export function menuActionsShown(app: BridgeApp): string[] {
+  const { items } = currentMenu(app, NO_INTENTS);
+  return items.slice(2, items.findIndex((item) => item.type === 'separator')).map((item) => item.label ?? '');
+}
+
+/** Every line of the menu for the app's current status, in order, with each submenu (MenuLine). */
+export function menuLinesShown(app: BridgeApp): MenuLine[] {
+  return menuLines(currentMenu(app, NO_INTENTS).items);
+}
+
+/** The menu lines these items show: a separator reads "(separator)"; an item can be chosen unless it is disabled. */
+export function menuLines(items: MenuItemConstructorOptions[]): MenuLine[] {
+  return items.map((item): MenuLine => {
+    if (item.type === 'separator') return { line: '(separator)' };
+    const line: MenuLine = { line: item.label ?? '', canBeChosen: item.enabled !== false };
+    if (item.accelerator !== undefined) line.shortcut = String(item.accelerator);
+    if (Array.isArray(item.submenu)) line.submenu = menuLines(item.submenu);
+    return line;
+  });
+}
+
+/** Clicks this menu item as the owner would; throws when there is no item or it has no click handler. */
+export function clickMenuItem(item: MenuItemConstructorOptions | undefined): void {
+  if (!item?.click) throw new Error(`the menu item "${item?.label}" cannot be chosen`);
+  // Electron passes the item, window and event; the menu's handlers use none of them.
+  (item.click as () => void)();
+}
+
+/**
+ * Clicks the enabled menu item with this label (given `submenuItem`, that item in its submenu), as the owner would;
+ * resolves once the app has acted on it.
+ */
+export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string): Promise<void> {
+  const actions: Promise<void>[] = [];
+  const { items } = currentMenu(app, {
+    quit: () => actions.push(app.quit()),
+    signIn: () => actions.push(app.signIn()),
+    reopenSignIn: () => actions.push(app.reopenSignIn()),
+    unlockKeychain: () => actions.push(app.unlockKeychain()),
+    revoke: (connected) => actions.push(app.revoke(connected)),
+  });
+  const item = enabledItem(items, label);
+  clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
+  await Promise.all(actions);
+}
+
+/** The Connected Apps section's rows the menu shows: between its header and the next separator. */
+export function appRowsShown(app: BridgeApp): MenuLine[] {
+  const lines = menuLinesShown(app);
+  const rows = lines.slice(lines.findIndex(({ line }) => line === 'Connected Apps') + 1);
+  return rows.slice(0, rows.findIndex(({ line }) => line === '(separator)'));
+}
+
+/** An app row's submenu: "Connected <date>" (short month and day, with the year when it isn't this year), a separator, "Revoke…". */
+export function appSubmenu(connectedAt: number, now: number): MenuLine[] {
+  return [{ line: `Connected ${shortDate(connectedAt, now)}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
+}
+
+/** A menu date: short month and day, with the year when it isn't `now`'s year, in the menu's pinned locale and time zone. */
+export function shortDate(epochMs: number, now: number): string {
+  const year = (ms: number) => new Date(ms).getUTCFullYear();
+  const withYear = year(epochMs) === year(now) ? {} : { year: 'numeric' as const };
+  return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric', ...withYear }).format(epochMs);
+}
+
+/** Resolves once the Connected Apps section's rows read `rows`, in order, failing after `timeoutMs`. */
+export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number): Promise<void> {
+  return vi.waitFor(() => expect(appRowsShown(app).map(({ line }) => line)).toEqual(rows), { timeout: timeoutMs, interval: 50 });
+}
+
+/**
+ * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", a separator, "Connected Apps", these
+ * section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
+ */
+export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
+  const header = [['Linked', false], [`Bridge: ${bridgeTarget('emulator').baseUrl.host}`, false], ['(separator)', undefined], ['Connected Apps', false]];
+  const lines = [...header, ...sectionRows, ['(separator)', undefined], ['Quit iMessage Fire Bridge', true]];
+  return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
+}
+
+function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuItemConstructorOptions {
+  const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
+  if (!item) throw new Error(`the menu has no enabled "${label}" item`);
+  return item;
+}
+
+function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
+  if (app.status === undefined) throw new Error('the app has published no status yet');
+  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES });
+}

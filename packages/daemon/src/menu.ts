@@ -89,6 +89,8 @@ const FIXED_COPY_MENUS: Readonly<Record<FixedCopyState, MenuCopy>> = {
 };
 // The revoke alert's buttons: Revoke is the default (Return), Cancel the cancel button (Escape).
 const REVOKE_BUTTONS = ['Revoke', 'Cancel'];
+// The failed-revoke alert's only button, both its default (Return) and its cancel button (Escape).
+const OK_BUTTONS = ['OK'];
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
@@ -122,6 +124,21 @@ export function revokeAlert(app: ConnectedApp): ConfirmAlert {
         detail: `${name} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
       };
   return { type: 'none', message, detail, buttons: REVOKE_BUTTONS, defaultId: 0, cancelId: 1 };
+}
+
+/**
+ * The alert after this app's revoke failed (F004 overview "After a revoke"): it says the app is still connected (this
+ * Mac: still linked) and why, offline or the bridge didn't answer; OK is its only button.
+ */
+export function revokeFailedAlert(app: ConnectedApp, offline: boolean): ConfirmAlert {
+  const name = displayName(app.name);
+  const { message, stillThere } = app.isThisCaller
+    ? { message: 'Couldn’t revoke this Mac', stillThere: 'this Mac is still linked' }
+    : { message: `Couldn’t revoke “${name}”`, stillThere: `${name} is still connected` };
+  const detail = offline
+    ? `This Mac is offline, so ${stillThere}. Try again when the network is back.`
+    : `The bridge didn’t answer, so ${stillThere}. Try again in a moment.`;
+  return { type: 'none', message, detail, buttons: OK_BUTTONS, defaultId: 0, cancelId: 0 };
 }
 
 function describe(

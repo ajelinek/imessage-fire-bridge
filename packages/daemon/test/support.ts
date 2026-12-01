@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { FetchLike } from '@modelcontextprotocol/client';
-import type { MenuItemConstructorOptions } from 'electron';
 import { expect, onTestFinished, vi } from 'vitest';
 import {
   approvalRedirect,
@@ -23,14 +22,19 @@ import {
   ownerIdToken,
   pendingRequest,
   PUBLIC_BASE_URL,
+  writeClientRecord,
   writeFirestoreDocument,
 } from '../../function/test/support.js';
+import { compareApiVersions, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS } from '../../function/src/api-contract.js';
 import { BridgeApp, type AppOptions } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { Keychain, KEYCHAIN_SERVICE, runProcess, type ProcessResult, type RunProcess } from '../src/keychain.js';
 import type { OutboxChange } from '../src/link.js';
 import type { Logger } from '../src/logger.js';
-import { menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
+import type { ConfirmAlert } from '../src/menu.js';
+import { chooseFromMenu, menuShown } from './menu-support.js';
+
+export * from './menu-support.js';
 
 /** A keychain file in its own temp directory, made for one test and deleted after it. */
 export type TestKeychain = { dir: string; path: string };
@@ -114,6 +118,16 @@ export type SwitchableBridge = {
    * and a body that is not an OAuth error, without reaching the bridge, as a failing bridge answers.
    */
   failWith(status: number, path?: string): void;
+  /**
+   * From now on the calls to this path are answered as a bridge on this API version answers a call on another
+   * (incompatible API version, naming its own), without reaching the bridge.
+   */
+  answerAsApiVersion(bridgeVersion: number, path: string): void;
+  /**
+   * The next call to this path is answered as the bridge answers an expired access token (401 invalid_token, with its
+   * WWW-Authenticate challenge), without reaching the bridge; from then on every bridge call reaches the bridge again.
+   */
+  answerOnceAsExpiredSession(path: string): void;
   /** From now on the bridge's answers to calls to this path are held until released (HeldAnswers). */
   holdAnswers(path: string): HeldAnswers;
   /** From now on every bridge call reaches the bridge again. */
@@ -125,10 +139,10 @@ export type SwitchableBridge = {
 };
 /** How the bridge stand-in answers a bridge call it keeps from the bridge. */
 type KeptCallAnswer = (target: URL, init?: RequestInit) => Promise<Response>;
-/** One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen, its shortcut and its submenu. */
-export type MenuLine = { line: string; canBeChosen?: boolean; shortcut?: string; submenu?: MenuLine[] };
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
+/** When an app connected and was last used, as epoch milliseconds. */
+export type Times = { connectedAt: number; lastUsedAt: number };
 /** The bridge token pair the app's Keychain item holds. */
 export type TokenPair = { access_token: string; refresh_token: string };
 /** An outbox change the app delivered, stamped with when it arrived. */
@@ -142,9 +156,6 @@ const APP_ITEM = ['-s', KEYCHAIN_SERVICE, '-a', APP_KEYCHAIN_ACCOUNT];
 // Unlocks only the throwaway test keychain; it is not an app secret.
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
-const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {}, revoke: () => {} };
-/** The menu's dates and times are formatted for en-US in UTC (F004 specs). */
-export const MENU_DATES = { locale: 'en-US', timeZone: 'UTC' } as const;
 /** An open send request reaches the linked app within this long of being created (F003 overview). */
 const REALTIME_BUDGET_MS = 2_000;
 /** Served by the Hosting emulator from hosting/emulator-test/claude-client.json, with the client name "Claude" (F004 specs). */
@@ -178,6 +189,11 @@ export const SERVER_ERROR_STATUS = 503;
 export const APP_NAME = 'iMessage Fire Bridge for Mac';
 /** This Mac's row in the Connected Apps section (F004 specs). */
 export const THIS_MAC_ROW = `${APP_NAME} — this Mac`;
+
+/** The bridge's connected-apps list path (GET; the revoke is POSTed under it). */
+export const CONNECTED_APPS_PATH = '/connected-apps';
+/** The bridge's revoke path (POST). */
+export const REVOKE_PATH = `${CONNECTED_APPS_PATH}/revoke`;
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
 const CREDENTIAL_CHANGE_SETTLE_MS = 500;
 // What `security` reports when the owner cancels macOS's unlock prompt: errSecUserCanceled (-128) exits with its low
@@ -193,6 +209,10 @@ const READ_COMMAND = 'find-generic-password';
 export const DELETE_COMMAND = 'delete-generic-password';
 // The body a failing bridge (or a proxy in front of it) answers with: plain text, not an OAuth error.
 const FAILING_BRIDGE_BODY = 'Service Unavailable';
+// How the bridge's bearer check answers an app call whose access token has expired.
+const EXPIRED_SESSION_STATUS = 401;
+const EXPIRED_SESSION_BODY = { error: 'invalid_token', error_description: 'Token has expired' };
+const EXPIRED_SESSION_CHALLENGE = 'Bearer error="invalid_token", error_description="Token has expired"';
 
 async function createTestKeychain(): Promise<TestKeychain> {
   const dir = await mkdtemp(join(tmpdir(), 'daemon-keychain-'));
@@ -391,8 +411,22 @@ export async function switchableBridge(): Promise<SwitchableBridge> {
   function stopAnswering(path?: string): void {
     keepFromBridge(path, refuseConnection);
   }
+  function answerAsApiVersion(bridgeVersion: number, path: string): void {
+    keepFromBridge(path, (target, init) => {
+      const update = compareApiVersions(requestedApiVersion(target, init), bridgeVersion);
+      const body = { error: INCOMPATIBLE_API_VERSION_ERROR, update, apiVersion: bridgeVersion };
+      return Promise.resolve(Response.json(body, { status: INCOMPATIBLE_API_VERSION_STATUS }));
+    });
+  }
   function answerAgain(): void {
     keeps = () => false;
+  }
+  function answerOnceAsExpiredSession(path: string): void {
+    keepFromBridge(path, () => {
+      answerAgain();
+      const headers = { 'www-authenticate': EXPIRED_SESSION_CHALLENGE };
+      return Promise.resolve(Response.json(EXPIRED_SESSION_BODY, { status: EXPIRED_SESSION_STATUS, headers }));
+    });
   }
   function holdAnswers(path: string): HeldAnswers {
     let bridgeAnswered: () => void = () => {};
@@ -414,6 +448,8 @@ export async function switchableBridge(): Promise<SwitchableBridge> {
     stopAnswering,
     failWith: (status, path) => keepFromBridge(path, () => Promise.resolve(new Response(FAILING_BRIDGE_BODY, { status }))),
     holdAnswers,
+    answerAsApiVersion,
+    answerOnceAsExpiredSession,
     answerAgain,
     dropNetwork() {
       online = false;
@@ -424,6 +460,12 @@ export async function switchableBridge(): Promise<SwitchableBridge> {
       answerAgain();
     },
   };
+}
+
+/** The API version a bridge call says the app speaks: a GET carries it in its query, a POST in its JSON body. */
+function requestedApiVersion(target: URL, init?: RequestInit): number {
+  const inQuery = target.searchParams.get('apiVersion');
+  return Number(inQuery ?? (JSON.parse(String(init?.body)) as { apiVersion: unknown }).apiVersion);
 }
 
 /** How many bridge-session refreshes (token requests) the app has sent through this stand-in so far. */
@@ -548,91 +590,22 @@ export async function settleAfterCredentialChange(): Promise<void> {
   await delay(CREDENTIAL_CHANGE_SETTLE_MS);
 }
 
-/** The menu's status and detail lines, and the menu-bar tooltip, for the app's current status. */
-export function menuShown(app: BridgeApp): { lines: string[]; tooltip: string } {
-  const { items, tooltip } = currentMenu(app, NO_INTENTS);
-  return { lines: items.slice(0, 2).map((item) => item.label ?? ''), tooltip };
-}
-
 /** Resolves once the menu's status and detail lines start with `lines`, failing after `timeoutMs`. */
 export function waitForMenuLines(app: BridgeApp, lines: string[], timeoutMs = REFRESH_WAIT_MS): Promise<void> {
   return vi.waitFor(() => expect(menuShown(app).lines.slice(0, lines.length)).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }
 
-/** The menu-bar icon variant for the app's current status. */
-export function menuIconShown(app: BridgeApp): MenuIcon {
-  return currentMenu(app, NO_INTENTS).icon;
-}
-
-/** The labels of the actions the menu offers for the app's current status, between the detail line and the first separator. */
-export function menuActionsShown(app: BridgeApp): string[] {
-  const { items } = currentMenu(app, NO_INTENTS);
-  return items.slice(2, items.findIndex((item) => item.type === 'separator')).map((item) => item.label ?? '');
-}
-
-/** Every line of the menu for the app's current status, in order, with each submenu (MenuLine). */
-export function menuLinesShown(app: BridgeApp): MenuLine[] {
-  return menuLines(currentMenu(app, NO_INTENTS).items);
-}
-
-/** The menu lines these items show: a separator reads "(separator)"; an item can be chosen unless it is disabled. */
-export function menuLines(items: MenuItemConstructorOptions[]): MenuLine[] {
-  return items.map((item): MenuLine => {
-    if (item.type === 'separator') return { line: '(separator)' };
-    const line: MenuLine = { line: item.label ?? '', canBeChosen: item.enabled !== false };
-    if (item.accelerator !== undefined) line.shortcut = String(item.accelerator);
-    if (Array.isArray(item.submenu)) line.submenu = menuLines(item.submenu);
-    return line;
+/** Writes when this app connected and was last used to its bridge record, as an administrator; a registration also gets its creation time. */
+export function setTimes(clientId: string, { connectedAt, lastUsedAt }: Times, { registeredAt }: { registeredAt?: number } = {}): Promise<void> {
+  return writeClientRecord(clientId, {
+    lastSeenAt: timestamp(connectedAt),
+    lastUsedAt: timestamp(lastUsedAt),
+    ...(registeredAt === undefined ? {} : { createdAt: timestamp(registeredAt) }),
   });
 }
 
-/** Clicks this menu item as the owner would; throws when there is no item or it has no click handler. */
-export function clickMenuItem(item: MenuItemConstructorOptions | undefined): void {
-  if (!item?.click) throw new Error(`the menu item "${item?.label}" cannot be chosen`);
-  // Electron passes the item, window and event; the menu's handlers use none of them.
-  (item.click as () => void)();
-}
-
-/**
- * Clicks the enabled menu item with this label (given `submenuItem`, that item in its submenu), as the owner would;
- * resolves once the app has acted on it.
- */
-export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string): Promise<void> {
-  const actions: Promise<void>[] = [];
-  const { items } = currentMenu(app, {
-    quit: () => actions.push(app.quit()),
-    signIn: () => actions.push(app.signIn()),
-    reopenSignIn: () => actions.push(app.reopenSignIn()),
-    unlockKeychain: () => actions.push(app.unlockKeychain()),
-    revoke: (connected) => actions.push(app.revoke(connected)),
-  });
-  const item = enabledItem(items, label);
-  clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
-  await Promise.all(actions);
-}
-
-/** The Connected Apps section's rows the menu shows: between its header and the next separator. */
-export function appRowsShown(app: BridgeApp): MenuLine[] {
-  const lines = menuLinesShown(app);
-  const rows = lines.slice(lines.findIndex(({ line }) => line === 'Connected Apps') + 1);
-  return rows.slice(0, rows.findIndex(({ line }) => line === '(separator)'));
-}
-
-/** An app row's submenu: "Connected <date>" (short month and day, with the year when it isn't this year), a separator, "Revoke…". */
-export function appSubmenu(connectedAt: number, now: number): MenuLine[] {
-  return [{ line: `Connected ${shortDate(connectedAt, now)}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
-}
-
-/** A menu date: short month and day, with the year when it isn't `now`'s year, in the menu's pinned locale and time zone. */
-export function shortDate(epochMs: number, now: number): string {
-  const year = (ms: number) => new Date(ms).getUTCFullYear();
-  const withYear = year(epochMs) === year(now) ? {} : { year: 'numeric' as const };
-  return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric', ...withYear }).format(epochMs);
-}
-
-/** Resolves once the Connected Apps section's rows read `rows`, in order, failing after `timeoutMs`. */
-export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number): Promise<void> {
-  return vi.waitFor(() => expect(appRowsShown(app).map(({ line }) => line)).toEqual(rows), { timeout: timeoutMs, interval: 50 });
+function timestamp(epochMs: number): { timestampValue: string } {
+  return { timestampValue: new Date(epochMs).toISOString() };
 }
 
 /** How much the bridge has logged so far: where bridgeLogSince starts reading. */
@@ -690,20 +663,9 @@ export async function filesContaining(dir: string, values: string[]): Promise<st
   return found;
 }
 
-function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuItemConstructorOptions {
-  const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
-  if (!item) throw new Error(`the menu has no enabled "${label}" item`);
-  return item;
-}
-
 /** The launch's alert when the test names none: a step that shows one fails. */
 function unexpectedAlert(alert: ConfirmAlert): Promise<number> {
   return Promise.reject(new Error(`no step expects the alert "${alert.message}"`));
-}
-
-function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
-  if (app.status === undefined) throw new Error('the app has published no status yet');
-  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES });
 }
 
 /** A loopback port nothing listens on: the OS assigns a free one, and it is closed again at once. */

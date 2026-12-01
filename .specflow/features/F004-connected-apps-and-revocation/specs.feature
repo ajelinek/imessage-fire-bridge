@@ -349,7 +349,7 @@ Feature: Connected Apps and Revocation
   # TSM004: When Listing or Revoking Fails
   #---------------------------------------------------------------------------
 
-  @TS013 @errorPath @status_pending
+  @TS013 @errorPath @status_done
   Scenario Outline: When the list fails because <cause>, the menu says so, keeps the link and any rows it had, and recovers on the next fetch
     Given the bridge is running on the emulator suite behind its public address
     And Claude is connected and was last used 20 minutes ago
@@ -386,7 +386,7 @@ Feature: Connected Apps and Revocation
       | the bridge answers them with a server error                | the bridge answers the list calls again     | no log check applies                                                   |
       | the bridge has moved to an API version one above the app's | the bridge is back on the app's API version | the app's log names the app's API version and the bridge's API version |
 
-  @TS014 @errorPath @status_pending
+  @TS014 @errorPath @status_done
   Scenario Outline: A revoke of <target> that fails because <cause> puts the row back and explains why, and nothing is revoked
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -416,7 +416,7 @@ Feature: Connected Apps and Revocation
       | this Mac | iMessage Fire Bridge for Mac — this Mac | the bridge answers revoke calls with a server error        | the bridge answers the revoke calls again   | Couldn’t revoke this Mac | The bridge didn’t answer, so this Mac is still linked. Try again in a moment.          | an open send request created now reaches the app within 2 seconds |
       | Claude   | Claude — used in the last hour          | the bridge has moved to an API version one above the app's | the bridge is back on the app's API version | Couldn’t revoke “Claude” | The bridge didn’t answer, so Claude is still connected. Try again in a moment.         | Claude's next tool call confirms the caller is the owner          |
 
-  @TS015 @errorPath @status_pending
+  @TS015 @errorPath @status_done
   Scenario Outline: A <call> refused because the app's session expired is made again after a silent session renewal
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -437,7 +437,7 @@ Feature: Connected Apps and Revocation
       | list call   | the owner opens the menu-bar menu                              | the menu lists Claude, then Claude Code, then "iMessage Fire Bridge for Mac — this Mac" |
       | revoke call | the owner chooses "Revoke…" in Claude's submenu, then "Revoke" | the menu no longer lists Claude, and Claude's next tool call is told to sign in         |
 
-  @TS016 @errorPath @status_pending
+  @TS016 @errorPath @status_done
   Scenario Outline: Revoking an app whose registration <change> ends with its row gone and no failure alert
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
