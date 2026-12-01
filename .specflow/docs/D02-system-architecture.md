@@ -44,7 +44,7 @@
   - **Function → Firestore**:
     - Searches go through a Pipeline `search()` stage.
     - All other reads and every write use Core operations.
-  - **Daemon → function**: All mutations, and all reads that aren't event-driven, go through tRPC.
+  - **Daemon → function**: All mutations, and all reads that aren't event-driven, go through tRPC. Until the router lands (F005/F012), the F004 connected-apps list and revoke are two small REST calls behind the same bearer and API-version check as `/firebase-token` (D04 §2), folded into tRPC later.
     - Batch procedures insert new messages and chats, and update changed ones, keyed by GUID.
     - It writes send status and attempt records, settings, and the trusted list.
   - **Daemon → Firestore**: Used only where an event is needed. The daemon holds a read-only `onSnapshot` listener on open outbox items (`scheduled`, `queued`, `retry_wait`, `claimed`, `sending`), so a send request arrives immediately with no polling. A query can't compare against "now", so the listener receives all scheduled items and the daemon fires each one with a local timer when it comes due.

@@ -195,14 +195,16 @@ Table system {
 }
 
 Table oauthClients {
-  clientId string [pk, note: 'Generated during Dynamic Client Registration. For CIMD, a hash of the metadata URL']
-  name string [note: 'client_name the app sent, for example "Claude"']
+  clientId string [pk, note: 'The OAuth client_id: generated during Dynamic Client Registration, or the metadata URL for CIMD. The document ID is sha256(clientId), the opaque record ID the connected-apps list and revoke use (F004)']
+  clientName string [note: 'client_name the app sent, for example "Claude". Shown in the Mac app\'s connected-apps list (F004)']
   metadataUrl string [note: 'CIMD only']
   redirectUris "text[]" [not null]
-  tokenVersion int [not null, default: 1, note: 'Included in every token. Incrementing it revokes this client\'s tokens']
-  createdAt timestamp [not null]
-  lastUsedAt timestamp [note: 'Updated at most hourly on token refresh, to show which apps are active']
-  revokedAt timestamp
+  tokenVersion int [not null, default: 1, note: 'Included in every code and token; a missing claim or field counts as 1. Incrementing it revokes every token this client holds (F004). Checked on every bearer call, code exchange and refresh']
+  createdAt timestamp [note: 'DCR only: when the app registered']
+  expireAt timestamp [note: 'DCR only, until the first sign-in clears it. Firestore TTL deletes a registration that never signs in. Absent = finished a sign-in']
+  lastSeenAt timestamp [note: 'The most recent consent-page sign-in (code exchange). Written for CIMD clients since F002 and for every client from F004. Shown as the connected date']
+  lastUsedAt timestamp [note: 'Updated at each sign-in and refresh (about hourly in production), to show which apps are active. Older records fall back to lastSeenAt, then createdAt']
+  revokedAt timestamp [note: 'Set when the owner revokes the app from the Mac app\'s menu; cleared by the next consent-page sign-in. While set, the app is hidden from the connected-apps list']
 
   Note: '''
   One app registered to connect, for example Claude, ChatGPT, or the menu-bar app itself. Kept for troubleshooting (which apps
@@ -247,7 +249,7 @@ Table oauthCodes {
 
 Note open_questions {
   '''
-  - oauthClients revocation: this model proposes tokenVersion in every token; the F001 spike used a revoked flag checked
-    at authorize and refresh, with the doc keyed by sha256(clientId) so CIMD URLs work as IDs. Settle it in the function design (D04 §6).
+  - (resolved, F004) oauthClients revocation: tokenVersion in every code and token, checked on every bearer call; the spike's
+    revoked flag is retired. Docs stay keyed by sha256(clientId) so CIMD URLs work as IDs (D04 §6).
   '''
 }

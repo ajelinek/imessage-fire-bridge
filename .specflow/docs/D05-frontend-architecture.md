@@ -96,7 +96,7 @@ packages/
 ## 4. Data & Backend Integration
 
 - **Data flow**:
-  - Every read that isn't an event, and every write, goes through tRPC with the bearer access token (D04).
+  - Every read that isn't an event, and every write, goes through tRPC with the bearer access token (D04). The exception until the router lands (F005/F012) is F004's connected-apps list and revoke: two REST calls (`GET /connected-apps`, `POST /connected-apps/revoke`) with the same bearer and API version, folded into tRPC later.
   - Firestore is read directly only by the outbox listener, under Security Rules.
 - **Access and safety**:
   - No service-account keys and no signing keys on the Mac.

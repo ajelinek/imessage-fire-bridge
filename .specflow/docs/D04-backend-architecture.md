@@ -14,7 +14,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 
 ### Entry and routing (`index.ts`)
 
-- **Responsibility**: Builds the Express app. Mounts the auth router, the authorization server metadata, `/authorize-complete` and the MCP endpoint. Logs one line per request. `/firebase-token` is added by F003, and tRPC by F005/F012.
+- **Responsibility**: Builds the Express app. Mounts the auth router, the authorization server metadata, `/authorize-complete` and the MCP endpoint. Logs one line per request. `/firebase-token` is added by F003, `/connected-apps` and `/connected-apps/revoke` by F004, and tRPC by F005/F012.
 - **Boundary**: Holds no business logic. It wires owners together and resolves config (`PUBLIC_URL`, `ACCESS_TOKEN_TTL_SECONDS`, the `OAUTH_SIGNING_KEY` secret).
 
 ### OAuth facade (`oauth.ts`)
@@ -46,8 +46,9 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   | `/.well-known/oauth-authorization-server` | public | `index.ts`, which extends the SDK metadata with `client_id_metadata_document_supported` and `client_secret_basic` |
   | `/register` (DCR), `/authorize`, `/token` | public by design | SDK handlers → `oauth.ts` |
   | `/authorize-complete` | Firebase ID token in the body | `oauth.ts` |
-  | `/mcp` (POST only; GET and DELETE return 405) | bearer access token | `mcp.ts` |
-  | `/firebase-token` (POST), F003 | bearer access token | `index.ts` |
+  | `/mcp` (POST only; GET and DELETE return 405) | bearer access token, `/mcp` audience (enforced from F004) | `mcp.ts` |
+  | `/firebase-token` (POST), F003 | bearer access token, base-URL audience | `index.ts` |
+  | `/connected-apps` (GET) and `/connected-apps/revoke` (POST), F004 | bearer access token, base-URL audience; the Mac app's menu only. Folded into tRPC when the router arrives | `index.ts` |
   | `/trpc/*`, F005/F012 | bearer access token | `router.ts` |
 
 - **Hosting rewrites**: List `/.well-known/**` explicitly before `**`, because Hosting's `**` glob doesn't match dot-directories (F001). Static files in the Hosting public dir win over rewrites. The spike's CIMD document for the daemon, and the emulator tests' documents, live there (`hosting/`).
@@ -61,7 +62,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   - Bearer failures return 401 with `WWW-Authenticate` naming the resource metadata URL, which is how MCP clients find the auth server.
   - tRPC returns `UNAUTHORIZED` when there is no valid token.
   - A tool failure is a tool error result, never a transport error.
-- **Versioning**: Checked on `/firebase-token` from F003 through a reusable helper that tRPC middleware adopts later (F005/F012). The daemon sends `apiVersion`, and the function rejects an incompatible daemon with an "update the app or redeploy" error.
+- **Versioning**: Checked on `/firebase-token` from F003, and on the two connected-apps calls from F004, through a reusable helper that tRPC middleware adopts later (F005/F012). The daemon sends `apiVersion`, and the function rejects an incompatible daemon with an "update the app or redeploy" error.
 
 ## 3. Data Access & Rule Enforcement
 
@@ -76,11 +77,11 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   | Client reads: only `outbox`, only with the `owner` custom claim. All client writes denied. F002 ships deny-all; the outbox read returns with F003 | `firestore.rules` |
   | Every write, with its D03 send check, idempotent create by `requestId` and legal status transitions | tRPC procedures (the transition guards are not built yet) |
   | Authorization code used once | `oauthCodes/{jti}.create()`, which fails if the code was already claimed. It commits in a batch with the client's approval record |
-  | Revoked client gets no code and no refresh | `oauthClients` lookup by `sha256(client_id)`, refusing when `revoked` is set |
+  | A revoked client's codes, access tokens and refresh tokens all stop working (F004) | Every code and token carries the client's `tokenVersion` (missing = 1). The access-token verifier (every bearer call), the code exchange and the refresh read the client's `oauthClients` record by `sha256(client_id)` and refuse an out-of-date version or a missing record. A fresh consent-page sign-in issues tokens under the current version and clears `revokedAt` |
   | `senderTrusted` annotation and OTP omission | Router read procedures (D02); not built yet |
 
 - **Transactions**: Outbox claims and `trustedUsers` writes use transactions (D02, D03). The code marker's `create()` is committed in a batch with the client's approval merge, so it needs no transaction.
-- **Caching**: None, apart from the Express app built once per instance. Client lookups read Firestore every time, so revocation takes effect immediately.
+- **Caching**: None, apart from the Express app built once per instance. Client lookups read Firestore every time, including one read per bearer call (F004), so revocation takes effect on the next call.
 
 ## 4. Security
 
@@ -110,7 +111,8 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
     | Access token | 3600 s in production (`ACCESS_TOKEN_TTL_SECONDS`); the emulator forces 5 s to exercise refresh |
     | Refresh token | 30 days, rotated on every refresh |
 
-  - Old refresh tokens aren't stored, so one stays valid until it expires (see Open Questions).
+  - Old refresh tokens aren't stored, so one stays valid until it expires, unless its client is revoked (F004: revoking bumps `tokenVersion`, which every token carries).
+  - Audience is enforced on both resource bearers: `/mcp` requires `/mcp`, and `/firebase-token` and the connected-apps calls require the base URL (F004). Any owner-approved client may still ask for the base-URL audience (see Open Questions).
 - **Client registration**:
   - **CIMD**: this is what Claude.ai uses (client ID `https://claude.ai/oauth/mcp-oauth-client-metadata`). The function fetches the document over HTTPS only, refuses redirects, caps it at 16 KiB, times out after 5 s, and requires the document's `client_id` to equal the URL. A CIMD client is recorded in `oauthClients` only after the owner approves it, at its first code exchange, because `/authorize` is unauthenticated and strangers must not be able to grow the collection.
   - **DCR**: used by the daemon and other clients. Clients can be public (`none`) or confidential. Secrets never expire; the SDK default is 30 days. A secret is stored only as a SHA-256 hash; the client sees it once, in the registration reply, and the token endpoint hashes the secret it presents.
@@ -149,11 +151,11 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
     - `packageManager: pnpm@10.x` pinned (the root `package.json` pins 10.33.0). The buildpack otherwise installs the newest pnpm (11.x), which rejects lockfile entries newer than its minimum release age and fails on unapproved build scripts.
     - `@google-cloud/functions-framework` as a direct dependency.
 - **Diagnostics**:
-  - One `http …` log line per request, plus `oauth …` events: DCR, CIMD fetch, authorize, code issued, token issued (code or refresh), client-auth method.
+  - One `http …` log line per request, plus `oauth …` events: DCR, CIMD fetch, authorize, code issued, token issued (code or refresh), client-auth method, and client revoked (F004; it names the client ID, never a token).
   - `spike/SETUP.md` has the Cloud Logging query. These lines are how a client's registration path and protocol version are identified.
 - **Recovery**:
   - Lost access: re-add the owner user in the console (sign-up stays off), then sign in with Google.
-  - Revoking one client: set `revoked` on its `oauthClients` doc.
+  - Revoking one client: choose Revoke on it in the Mac app's menu (F004). That increments its `tokenVersion` and sets `revokedAt`. Only a fresh consent-page sign-in brings it back. The spike's `revoked` flag is retired.
   - Revoking everything: disable the user, or rotate the signing key.
   - Old `oauthCodes` markers and unused self-registrations expire under the Firestore TTL policies the deploy sets.
 - **Testing**:
@@ -165,7 +167,8 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 
 - [x] **MCP SDK v2** (F002, 2026-11-30): The MCP endpoint is on `@modelcontextprotocol/server` 2.4.0, stateless, and answers the 2026-07-28 `server/discover` and the 2025-11-25 `initialize`. v2 has no auth router or metadata handler, so the OAuth server runs on `@modelcontextprotocol/server-legacy/auth` 2.4.0. Bearer middleware is `@modelcontextprotocol/express`.
 - [ ] **Leave `server-legacy/auth`**: That package is deprecated, and the OAuth server must move off it before SDK v3. Likely the facade keeps its own small Express handlers for metadata, `/register`, `/authorize` and `/token`.
-- [ ] **Token revocation model**: D03 proposes a `tokenVersion` on each client that every token carries. The spike checks a `revoked` flag only when the client is looked up (authorize and refresh). Pick one. Also decide whether access tokens should check revocation on every call (one Firestore read per MCP call) or accept the TTL delay.
+- [x] **Token revocation model** (F004, 2026-11-30): A `tokenVersion` per client, carried by every code, access token and refresh token. Revoking increments it and stamps `revokedAt`, and re-consent clears `revokedAt`. The spike's `revoked` flag is retired. Access tokens check revocation on every call, at one Firestore read per bearer call, rather than accepting the TTL delay.
+- [ ] **Base-URL audience restriction** (F003 advisory A4; accepted risk, owner F009): Any owner-approved client can ask for the base-URL audience and trade it at `/firebase-token` for read-only outbox access. It must be closed before message tools reach connectors (F009) and before real send requests sit in the outbox (F012).
 - [x] **Production access-token lifetime** (F002, 2026-11-30): 3600 s. The emulator forces 5 s.
 - [ ] **Signing key rotation**: HS256 with one key means rotating it logs every client out. Add a `kid` and accept two keys during rotation if that matters.
 - [x] **Public `/register`** (F002, 2026-11-30): At most 20 unused self-registrations, each expiring after 24 h under Firestore TTL, cleared on its first code exchange. See §4.
