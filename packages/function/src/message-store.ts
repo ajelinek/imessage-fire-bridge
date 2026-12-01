@@ -173,9 +173,10 @@ function sameValue(pushed: unknown, stored: unknown): boolean {
 // A new message's document, with the reactions the same call puts on it (none unless it does).
 type MessageDocument = ReturnType<typeof messageDocument> & { reactions?: StoredReaction[] };
 
-function messageDocument({ messageGuid: _id, sentAt, deliveredAt, readAt, editedAt = null, retractedAt, ...fields }: SyncedMessage) {
+function messageDocument({ messageGuid: _id, sentAt, deliveredAt, readAt, editedAt = null, retractedAt, replyToGuid = null, ...fields }: SyncedMessage) {
   return {
     ...fields,
+    replyToGuid,
     sentAt: timestamp(sentAt),
     deliveredAt: timestamp(deliveredAt),
     readAt: timestamp(readAt),

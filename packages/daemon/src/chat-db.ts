@@ -34,6 +34,8 @@ export type ChatDbRow = {
   associatedMessageGuid: string | null;
   /** An emoji tapback's emoji (message.associated_message_emoji). */
   associatedMessageEmoji: string | null;
+  /** The Messages ID of the message an inline reply answers (message.thread_originator_guid); never reply_to_guid. */
+  replyToGuid: string | null;
   chatId: number | null;
   chatGuid: string | null;
   chatStyle: number | null;
@@ -57,8 +59,8 @@ function epochMs(column: string): string {
 }
 
 // The statements that read message rows, built for the columns this chat.db's message table has: a column an older
-// macOS's chat.db lacks (F006's date_edited, date_retracted, associated_message_emoji) reads as NULL, and a change
-// column it lacks marks no change; with no change column, nothing is ever read as changed.
+// macOS's chat.db lacks (F006's date_edited, date_retracted, associated_message_emoji, thread_originator_guid) reads as
+// NULL, and a change column it lacks marks no change; with no change column, nothing is ever read as changed.
 type RowStatements = { rowsAfter: string; changedRows?: string; maxChangedAt?: string };
 const ROW_FROM = `
   FROM message m
@@ -75,7 +77,8 @@ function rowStatements(columns: ReadonlySet<string>): RowStatements {
   m.ROWID AS rowid, m.guid AS guid, m.text AS text, m.attributedBody AS attributedBody, m.is_from_me AS isFromMe, h.id AS handle, m.service AS service, m.cache_has_attachments AS hasAttachments,
     ${epochMs('m.date')} AS sentAt, ${epochMs('m.date_delivered')} AS deliveredAt, ${epochMs('m.date_read')} AS readAt, ${epochMs(optional('date_edited'))} AS editedAt,
     ${epochMs(optional('date_retracted'))} AS retractedAt, m.error AS error, m.item_type AS itemType, m.associated_message_type AS associatedMessageType,
-    m.associated_message_guid AS associatedMessageGuid, ${optional('associated_message_emoji')} AS associatedMessageEmoji, c.ROWID AS chatId, c.guid AS chatGuid, c.style AS chatStyle, c.service_name AS chatService, c.display_name AS chatName`;
+    m.associated_message_guid AS associatedMessageGuid, ${optional('associated_message_emoji')} AS associatedMessageEmoji,
+    ${optional('thread_originator_guid')} AS replyToGuid, c.ROWID AS chatId, c.guid AS chatGuid, c.style AS chatStyle, c.service_name AS chatService, c.display_name AS chatName`;
   const rowsAfter = `SELECT ${rowColumns} ${ROW_FROM} WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`;
   const changeColumns = CHANGE_COLUMNS.filter((name) => columns.has(name));
   if (changeColumns.length === 0) return { rowsAfter };

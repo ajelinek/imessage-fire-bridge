@@ -12,10 +12,10 @@ import { isOneTimeCode } from './one-time-code.js';
 /** A message row with its chat link (the only kind sent). */
 export type LinkedRow = ChatDbRow & { chatId: number; chatGuid: string };
 /**
- * A linked row with the service it is stored on, for the message and for its chat, and the text it is stored with and
- * whether that text was withheld (resolved once, as it is read).
+ * A linked row with the service it is stored on, for the message and for its chat, the text it is stored with and
+ * whether that text was withheld, and the same for the message it answers (resolved once, as it is read).
  */
-export type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] } & MessageText;
+export type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] } & MessageText & ReplyLink;
 /** A tapback row with the reaction it puts on its message (F006). */
 export type ReactionRow = ChatDbRow & { reaction: SyncedReaction };
 /**
@@ -23,6 +23,11 @@ export type ReactionRow = ChatDbRow & { reaction: SyncedReaction };
  * when it was unsent (null when it wasn't).
  */
 type MessageText = { storedText: string | null; textWithheld: boolean; unsentAt: number | null };
+/**
+ * The Messages ID of the message an inline reply answers (F006), as stored (null for none), and whether the row named
+ * one that is withheld (stored as null): one the bridge would refuse as a document id.
+ */
+type ReplyLink = { storedReplyToGuid: string | null; replyWithheld: boolean };
 /**
  * The state a stored message has for its row (F006), as an insert or an update carries it: an unsent message's text,
  * isOtp and unsend time (retractedAt), or any other's text, isOtp and edit time; and its delivered and read times.
@@ -110,12 +115,17 @@ function isReactionRow(row: SentRow | ReactionRow): row is ReactionRow {
   return 'reaction' in row;
 }
 
-// Whether the bridge takes a reaction's Messages ID (a document id: no "/"), sender and emoji (when it has one): each
-// non-empty and within its limit.
+// Whether the bridge takes a reaction's Messages ID (a document id), sender and emoji (when it has one): each non-empty
+// and within its limit.
 function withinLimits({ messageGuid, from, emoji }: SyncedReaction): boolean {
-  const limits: [string, number][] = [[messageGuid, MAX_DOCUMENT_ID_LENGTH], [from, MAX_HANDLE_LENGTH]];
+  const limits: [string, number][] = [[from, MAX_HANDLE_LENGTH]];
   if (emoji !== undefined) limits.push([emoji, MAX_EMOJI_LENGTH]);
-  return !messageGuid.includes('/') && limits.every(([value, max]) => value.length > 0 && value.length <= max);
+  return isDocumentId(messageGuid) && limits.every(([value, max]) => value.length > 0 && value.length <= max);
+}
+
+// Whether the bridge takes this Messages ID as a document id: non-empty, within its limit, and no "/".
+function isDocumentId(id: string): boolean {
+  return id.length > 0 && id.length <= MAX_DOCUMENT_ID_LENGTH && !id.includes('/');
 }
 
 /**
@@ -186,6 +196,7 @@ function syncedMessage(row: SentRow, names: ContactNames): SyncedMessage {
     senderName: senderHandle === null ? null : names.nameFor(senderHandle),
     service: row.messageService,
     ...messageState(row, senderHandle),
+    replyToGuid: row.storedReplyToGuid,
     sentAt: row.sentAt,
     deliveredAt: row.deliveredAt,
     readAt: row.readAt,
@@ -225,7 +236,15 @@ export function sentRow(row: LinkedRow): SentRow | undefined {
   const chatStoredService = storedService(row, true);
   if (service === undefined || chatStoredService === undefined) return undefined;
   const isMms = service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0);
-  return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService, ...messageText(row) };
+  return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService, ...messageText(row), ...replyLink(row) };
+}
+
+// The message an inline reply answers, as stored (an empty one is none); one the bridge would refuse is withheld (null),
+// so it never stalls sync.
+function replyLink({ replyToGuid }: ChatDbRow): ReplyLink {
+  if (!replyToGuid) return { storedReplyToGuid: null, replyWithheld: false };
+  const replyWithheld = !isDocumentId(replyToGuid);
+  return { storedReplyToGuid: replyWithheld ? null : replyToGuid, replyWithheld };
 }
 
 // The one place a message's text is derived from its row: the text column, or when that is empty the decoded

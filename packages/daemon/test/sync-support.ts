@@ -39,9 +39,10 @@ export type MacFixture = {
  * it has an attachment (cache_has_attachments), its service column when it is not the chat's, and the member who sent
  * it (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
  * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them), and chatLink false to write the
- * row with no chat link yet (no chat_message_join row; addChatLink writes it).
+ * row with no chat link yet (no chat_message_join row; addChatLink writes it), and any other chat.db columns it holds
+ * (change-support's reply links).
  */
-type MessageOptions = {
+export type MessageOptions = {
   text: string | null;
   attributedBody?: Uint8Array;
   attachment?: boolean;
@@ -53,6 +54,7 @@ type MessageOptions = {
   readAtMs?: number;
   timeUnit?: AppleTimeUnit;
   chatLink?: boolean;
+  columns?: RowColumns;
 };
 /** A tapback's kind, as the cloud copy names it. */
 export type TapbackKind = 'love' | 'like' | 'dislike' | 'laugh' | 'emphasize' | 'question' | 'emoji';
@@ -164,8 +166,9 @@ export class FixtureMessages {
    * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given.
    */
   write(chat: FixtureChat, options: MessageOptions): WrittenMessage {
-    const { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs, deliveredAtMs, readAtMs, timeUnit = 'nanoseconds', chatLink } = options;
+    const { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs, deliveredAtMs, readAtMs, timeUnit = 'nanoseconds', chatLink, columns: other } = options;
     const columns = {
+      ...other,
       text,
       attributedBody: attributedBody ?? null,
       service,

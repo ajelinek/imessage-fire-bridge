@@ -47,6 +47,8 @@ const message = z.object({
   readAt: epochMs,
   editedAt: epochMs.optional(),
   retractedAt: time.optional(),
+  // The Messages ID of the message an inline reply answers (F006); set once, at insert, and never updated.
+  replyToGuid: documentId.nullable().optional(),
   error: z.number().int(),
 });
 const chat = z.object({

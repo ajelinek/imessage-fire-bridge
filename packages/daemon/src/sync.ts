@@ -312,12 +312,17 @@ export class MessageSync {
     this.options.logger.info(`message sync skipped ${counted(rows.length, 'message', 'messages')} with no chat link: rows ${rows.map(({ rowid }) => rowid).join(', ')}`);
   }
 
-  // A message whose text is withheld is still sent (with text null), so it never stalls sync; it is counted by ROWID.
+  // A message whose text, or the message it answers (F006), is withheld is still sent (with it null), so it never stalls
+  // sync; each is counted by ROWID.
   private logWithheld(rows: SentRow[]): void {
-    const rowids = rows.filter((row) => row.textWithheld).map((row) => row.rowid);
-    if (rowids.length === 0) return;
-    const withheld = counted(rowids.length, 'message without its text', 'messages without their text');
-    this.options.logger.info(`message sync stored ${withheld}: rows ${rowids.join(', ')}`);
+    const withheld: [SentRow[], string, string][] = [
+      [rows.filter((row) => row.textWithheld), 'message without its text', 'messages without their text'],
+      [rows.filter((row) => row.replyWithheld), 'reply without the message it answers', 'replies without the messages they answer'],
+    ];
+    for (const [withheldRows, one, many] of withheld) {
+      if (withheldRows.length === 0) continue;
+      this.options.logger.info(`message sync stored ${counted(withheldRows.length, one, many)}: rows ${withheldRows.map(({ rowid }) => rowid).join(', ')}`);
+    }
   }
 
   // The saved watermark and change cursor for this bridge, or else chat.db's highest ROWID and newest change time (now

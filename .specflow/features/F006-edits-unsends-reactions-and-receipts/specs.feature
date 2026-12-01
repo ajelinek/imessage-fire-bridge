@@ -229,7 +229,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM005: Inline Replies Name the Message They Answer
   #---------------------------------------------------------------------------
 
-  @TS008 @happyPath @status_pending
+  @TS008 @happyPath @status_done
   Scenario: An inline reply is stored with the message it answers, while a plain text after it, linked only to the previous message, names none
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
