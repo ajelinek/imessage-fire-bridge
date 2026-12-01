@@ -143,7 +143,7 @@ Feature: Live Message Sync
   # TSM002: Group Chats and People's Names
   #---------------------------------------------------------------------------
 
-  @TS004 @happyPath @status_pending
+  @TS004 @happyPath @status_done
   Scenario: A group chat lists each person by their Contacts name, and its renames, photo changes and tapbacks add no messages
     Given the bridge is running on the emulator suite behind its public address
     And the Contacts hold a card for "Jane Doe" with the phone number "(555) 123-4567"

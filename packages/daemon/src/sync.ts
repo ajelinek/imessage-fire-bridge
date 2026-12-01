@@ -227,7 +227,7 @@ function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
 function pushInput(rows: LinkedRow[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
   const chats = new Map<string, SyncedChat>();
   for (const row of rows) {
-    const chat = chats.get(row.chatGuid) ?? syncedChat(row, chatDb.participants(row.chatId), names);
+    const chat = chats.get(row.chatGuid) ?? syncedChat(row, chatDb.participants(row.chatId).map(storedHandle), names);
     chat.lastMessageAt = Math.max(chat.lastMessageAt ?? 0, row.sentAt ?? 0) || null;
     chats.set(row.chatGuid, chat);
   }
@@ -237,7 +237,7 @@ function pushInput(rows: LinkedRow[], chatDb: ChatDb, names: ContactNames): Push
 // The owner's own messages carry no sender: Messages still sets the other person's handle on them.
 function syncedMessage(row: LinkedRow, names: ContactNames): SyncedMessage {
   const isFromMe = row.isFromMe !== 0;
-  const senderHandle = isFromMe ? null : row.handle;
+  const senderHandle = isFromMe || row.handle === null ? null : storedHandle(row.handle);
   return {
     messageGuid: row.guid,
     chatGuid: row.chatGuid,
@@ -253,6 +253,11 @@ function syncedMessage(row: LinkedRow, names: ContactNames): SyncedMessage {
     readAt: row.readAt,
     error: row.error,
   };
+}
+
+// A handle as the cloud copy stores it: chat.db's handle.id, with an email (it holds an @) lowercased; phones as-is.
+function storedHandle(handle: string): string {
+  return handle.includes('@') ? handle.toLowerCase() : handle;
 }
 
 // The service a row is stored on: the message's own when it is one the cloud copy stores, else its chat's (or the

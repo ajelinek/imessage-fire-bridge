@@ -29,9 +29,20 @@ export type MacFixture = {
 };
 /**
  * A message's text column (null when Messages keeps the text only in attributedBody), its attributedBody blob, whether it
- * has an attachment (cache_has_attachments), and its service column when it is not the chat's.
+ * has an attachment (cache_has_attachments), its service column when it is not the chat's, and the member who sent it
+ * (a handle ID in the chat) when it is not the chat's first.
  */
-type MessageOptions = { text: string | null; attributedBody?: Uint8Array; attachment?: boolean; service?: string | null; fromMe?: boolean; sentAtMs?: number };
+type MessageOptions = {
+  text: string | null;
+  attributedBody?: Uint8Array;
+  attachment?: boolean;
+  service?: string | null;
+  fromMe?: boolean;
+  from?: string;
+  sentAtMs?: number;
+};
+/** A message row's own columns, by chat.db's column names. */
+type RowColumns = Record<string, string | number | bigint | Uint8Array | null>;
 
 // chat.db's times are nanoseconds from 2001-01-01 (Apple epoch).
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
@@ -39,13 +50,21 @@ const NS_PER_MS = 1_000_000n;
 // chat.style for a one-to-one chat and for a group.
 const ONE_TO_ONE_STYLE = 45;
 const GROUP_STYLE = 43;
+// How Messages writes a group's events (message.item_type, with group_action_type) and a "love" tapback
+// (associated_message_type, pointing at its message through associated_message_guid).
+const MEMBER_ADDED = { item_type: 1, group_action_type: 0 };
+const RENAMED = { item_type: 2 };
+const MEMBER_LEFT = { item_type: 3, group_action_type: 0 };
+const PHOTO_CHANGED = { item_type: 3, group_action_type: 1 };
+const LOVE_TAPBACK = 2000;
 const CHAT_DB_SCHEMA = `
   CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, service TEXT NOT NULL);
   CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, style INTEGER, service_name TEXT,
     display_name TEXT, chat_identifier TEXT);
   CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0,
     service TEXT, cache_has_attachments INTEGER DEFAULT 0, is_from_me INTEGER DEFAULT 0, date INTEGER DEFAULT 0, date_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0,
-    error INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0);
+    error INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, associated_message_guid TEXT,
+    group_title TEXT, group_action_type INTEGER DEFAULT 0, other_handle INTEGER DEFAULT 0);
   CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
   CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER, UNIQUE (chat_id, handle_id));
 `;
@@ -72,50 +91,99 @@ export class FixtureMessages {
 
   /** A one-to-one chat with this handle on this service, as Messages files it. */
   oneToOneChat(handleId: string, service = 'iMessage'): FixtureChat {
-    return this.chat(ONE_TO_ONE_STYLE, service, handleId, [handleId]);
+    return this.chat(ONE_TO_ONE_STYLE, service, [handleId]);
   }
 
-  /** An unnamed group chat with these handles on this service, as Messages files it; its messages come from the first. */
-  groupChat(handleIds: string[], service = 'iMessage'): FixtureChat {
-    return this.chat(GROUP_STYLE, service, `chat${randomUUID().replaceAll('-', '')}`, handleIds);
+  /** A group chat with these handles on this service, unnamed unless given a name, as Messages files it; its messages come from the first. */
+  groupChat(handleIds: string[], service = 'iMessage', name = ''): FixtureChat {
+    return this.chat(GROUP_STYLE, service, handleIds, name);
   }
 
   /**
-   * Writes a message into this chat as Messages would: from the chat's first handle, or from the owner (is_from_me; as
-   * on the Mac, its handle_id is still the other person's), on the chat's service unless given. Its sent time is now
-   * unless given; no delivered or read time, and no attributedBody or attachment unless given.
+   * Writes a message into this chat as Messages would: from the chat's first handle or the member given, or from the
+   * owner (is_from_me; as on the Mac, its handle_id is still the other person's), on the chat's service unless given.
+   * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given.
    */
-  write(chat: FixtureChat, { text, attributedBody, attachment = false, service = chat.service, fromMe = false, sentAtMs }: MessageOptions): WrittenMessage {
-    const writtenAtMs = Date.now();
-    const sent = sentAtMs ?? writtenAtMs;
-    const guid = randomUUID().toUpperCase();
-    const handle = chat.handles[0]?.rowid ?? 0;
-    const rowid = this.insert(
-      'INSERT INTO message (guid, text, attributedBody, handle_id, service, cache_has_attachments, is_from_me, date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      guid,
-      text,
-      attributedBody ?? null,
-      handle,
-      service,
-      attachment ? 1 : 0,
-      fromMe ? 1 : 0,
-      appleNanoseconds(sent),
-    );
-    this.db.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)').run(chat.rowid, rowid, appleNanoseconds(sent));
-    return { rowid, guid, sentAtMs: sent, writtenAtMs };
+  write(chat: FixtureChat, { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs }: MessageOptions): WrittenMessage {
+    const columns = { text, attributedBody: attributedBody ?? null, service, cache_has_attachments: attachment ? 1 : 0, is_from_me: fromMe ? 1 : 0 };
+    return this.row(chat, from, columns, sentAtMs);
+  }
+
+  /**
+   * This member "loves" that message with a tapback: a row attached to the message by its Messages ID, whose text
+   * quotes the message's (targetText) as Messages writes it.
+   */
+  tapback(chat: FixtureChat, from: string, target: WrittenMessage, targetText: string): WrittenMessage {
+    const columns = { text: `Loved \u201c${targetText}\u201d`, associated_message_type: LOVE_TAPBACK, associated_message_guid: `p:0/${target.guid}` };
+    return this.row(chat, from, columns);
+  }
+
+  /** This member changes the group's photo. */
+  changePhoto(chat: FixtureChat, from: string): WrittenMessage {
+    return this.row(chat, from, PHOTO_CHANGED);
+  }
+
+  /** This member adds a new handle to the group: the handle's chat link, and the row naming it (other_handle). */
+  addMember(chat: FixtureChat, from: string, handleId: string): WrittenMessage {
+    const [added] = this.link(chat.rowid, chat.service, [handleId]) as [FixtureHandle];
+    chat.handles.push(added);
+    return this.row(chat, from, { ...MEMBER_ADDED, other_handle: added.rowid });
+  }
+
+  /** This member leaves the group: its chat link is removed, and it writes the row saying so. */
+  leave(chat: FixtureChat, handleId: string): WrittenMessage {
+    const member = this.member(chat, handleId);
+    this.db.prepare('DELETE FROM chat_handle_join WHERE chat_id = ? AND handle_id = ?').run(chat.rowid, member.rowid);
+    chat.handles.splice(chat.handles.indexOf(member), 1);
+    return this.row(chat, member, MEMBER_LEFT);
+  }
+
+  /** This member renames the group: the chat's display name changes, and the row carries the new name (group_title). */
+  rename(chat: FixtureChat, from: string, name: string): WrittenMessage {
+    this.db.prepare('UPDATE chat SET display_name = ? WHERE ROWID = ?').run(name, chat.rowid);
+    return this.row(chat, from, { ...RENAMED, group_title: name });
   }
 
   close(): void {
     this.db.close();
   }
 
-  // Messages' chat ID: the service, then + for a group or - for one-to-one, then the chat identifier.
-  private chat(style: number, service: string, identifier: string, handleIds: string[]): FixtureChat {
-    const guid = `${service};${style === GROUP_STYLE ? '+' : '-'};${identifier}`;
-    const chat = this.insert('INSERT INTO chat (guid, style, service_name, display_name, chat_identifier) VALUES (?, ?, ?, ?, ?)', guid, style, service, '', identifier);
+  // Messages' chat ID: the service, then + for a group or - for one-to-one, then the chat identifier (a group's own
+  // generated one, or the other person's handle).
+  private chat(style: number, service: string, handleIds: string[], name = ''): FixtureChat {
+    const isGroup = style === GROUP_STYLE;
+    const identifier = isGroup ? `chat${randomUUID().replaceAll('-', '')}` : (handleIds[0] ?? '');
+    const guid = `${service};${isGroup ? '+' : '-'};${identifier}`;
+    const chat = this.insert('INSERT INTO chat (guid, style, service_name, display_name, chat_identifier) VALUES (?, ?, ?, ?, ?)', guid, style, service, name, identifier);
+    return { rowid: chat, guid, service, handles: this.link(chat, service, handleIds) };
+  }
+
+  // New handle rows for these IDs on this service, each linked to the chat.
+  private link(chat: number, service: string, handleIds: string[]): FixtureHandle[] {
     const handles = handleIds.map((id) => ({ rowid: this.insert('INSERT INTO handle (id, service) VALUES (?, ?)', id, service), id }));
     for (const handle of handles) this.db.prepare('INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?, ?)').run(chat, handle.rowid);
-    return { rowid: chat, guid, service, handles };
+    return handles;
+  }
+
+  // The chat's member with this handle ID, or its first when none is named.
+  private member(chat: FixtureChat, handleId?: string): FixtureHandle {
+    const member = handleId === undefined ? chat.handles[0] : chat.handles.find(({ id }) => id === handleId);
+    if (member === undefined) throw new Error(`no member ${handleId ?? '(first)'} in chat ${chat.guid}`);
+    return member;
+  }
+
+  // A row in this chat as Messages writes one: the next ROWID, a new Messages ID, the sender's handle, the chat's
+  // service, the sent time (now unless given) in Apple-epoch nanoseconds, the given columns, and its chat link.
+  private row(chat: FixtureChat, from: string | FixtureHandle | undefined, columns: RowColumns, sentAtMs?: number): WrittenMessage {
+    const writtenAtMs = Date.now();
+    const sent = sentAtMs ?? writtenAtMs;
+    const guid = randomUUID().toUpperCase();
+    const sender = typeof from === 'object' ? from : this.member(chat, from);
+    const values: RowColumns = { guid, handle_id: sender.rowid, service: chat.service, date: appleNanoseconds(sent), ...columns };
+    const names = Object.keys(values);
+    const rowid = this.insert(`INSERT INTO message (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`, ...Object.values(values));
+    this.db.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)').run(chat.rowid, rowid, appleNanoseconds(sent));
+    return { rowid, guid, sentAtMs: sent, writtenAtMs };
   }
 
   private insert(sql: string, ...values: (string | number | bigint | Uint8Array | null)[]): number {
