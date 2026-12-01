@@ -76,11 +76,11 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   | --- | --- |
   | Client reads: only `outbox`, only with the `owner` custom claim. All client writes denied. F002 ships deny-all; the outbox read returns with F003 | `firestore.rules` |
   | Every write, with its D03 send check, idempotent create by `requestId` and legal status transitions | tRPC procedures (the transition guards are not built yet) |
-  | Authorization code used once | `oauthCodes/{jti}.create()`, which fails if the code was already claimed. It commits in a batch with the client's approval record |
+  | Authorization code used once | `oauthCodes/{jti}.create()`, which fails if the code was already claimed. It commits in one transaction with the client's approval merge; that transaction also reads the client's `oauthClients` record and refuses a code minted before a revoke (record `tokenVersion` newer than the code's claim) (F004) |
   | A revoked client's codes, access tokens and refresh tokens all stop working (F004) | Every code and token carries the client's `tokenVersion` (missing = 1). `completeAuthorization` reads the client's `oauthClients` record by `sha256(client_id)` and stamps its current `tokenVersion` (missing record = 1) into the code. The access-token verifier (every bearer call) and the refresh read that record and refuse an out-of-date version or a missing record. The code exchange refuses only a present record with a newer `tokenVersion` than the code claims: a first CIMD sign-in has no record yet (it is written at that exchange), so a missing record counts as version 1 there. A fresh consent-page sign-in issues a code under the current version and clears `revokedAt` |
   | `senderTrusted` annotation and OTP omission | Router read procedures (D02); not built yet |
 
-- **Transactions**: Outbox claims and `trustedUsers` writes use transactions (D02, D03). The code marker's `create()` is committed in a batch with the client's approval merge, so it needs no transaction.
+- **Transactions**: Outbox claims and `trustedUsers` writes use transactions (D02, D03). The code exchange is a transaction (F004): it reads the client's `oauthClients` record, refuses a code minted before a revoke (record `tokenVersion` newer than the code's claim), and commits the code marker's `create()` with the client's approval merge.
 - **Caching**: None, apart from the Express app built once per instance. Client lookups read Firestore every time, including one read per bearer call (F004), so revocation takes effect on the next call.
 
 ## 4. Security
