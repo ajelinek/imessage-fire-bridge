@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",
+    "@trpc/client": "11.32.2",
     "firebase": "13.4.0"
   },
   "devDependencies": {

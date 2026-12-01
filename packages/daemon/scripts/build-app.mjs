@@ -2,13 +2,14 @@
 //   pnpm --dir packages/daemon run build:app [--target emulator|prod] [--no-install]
 // It compiles the daemon, stages it with production dependencies only (`pnpm deploy --prod`, hoisted, so the
 // .app holds real directories rather than pnpm's workspace symlinks), fixes the bridge address into the stage
-// (bridge-config.json, read by main.ts), and packages and signs the .app with @electron/packager: ad hoc by
+// (bridge-config.json, read by main.ts), strips the bridge's code the compile pulled in for its types (only the two
+// dependency-free leaf modules the app runs stay), and packages and signs the .app with @electron/packager: ad hoc by
 // default, with a named identity only when BRIDGE_SIGN_IDENTITY is set. Then it writes the per-user LaunchAgent
 // and loads it for the owner's session, booting out the previous job first on a rebuild. --no-install writes the
 // LaunchAgent definition next to the app instead and runs no launchctl step. Output goes to packages/daemon/out
 // (gitignored, rebuilt every run).
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,8 +28,18 @@ const AD_HOC_IDENTITY = '-';
 const LAUNCHCTL = '/bin/launchctl';
 const PLUTIL = '/usr/bin/plutil';
 const TARGETS = ['emulator', 'prod'];
-// pnpm's install bookkeeping in the stage: not part of the app (.bin holds symlinks the app never runs).
-const STAGE_IGNORE = [/^\/node_modules\/\.bin(\/|$)/, /^\/node_modules\/\.modules\.yaml$/, /^\/node_modules\/\.pnpm/, /^\/pnpm-lock\.yaml$/];
+// The bridge modules the app runs (lib/function/src): every other compiled bridge file is there only because the app
+// imports the router's type (F005), and must not ship.
+const BRIDGE_LEAF_MODULES = ['api-contract.js', 'web-config.js'];
+// What the stage holds that is not part of the app: pnpm's install bookkeeping (.bin holds symlinks the app never
+// runs), and TypeScript, which pnpm installs as @trpc/client's peer but only type-checking uses (F005).
+const STAGE_IGNORE = [
+  /^\/node_modules\/\.bin(\/|$)/,
+  /^\/node_modules\/\.modules\.yaml$/,
+  /^\/node_modules\/\.pnpm/,
+  /^\/node_modules\/(typescript|@typescript)(\/|$)/,
+  /^\/pnpm-lock\.yaml$/,
+];
 
 /**
  * @typedef {'emulator' | 'prod'} BuildTarget
@@ -81,7 +92,21 @@ async function stageApp(target, outDir) {
   // The compiled module, so the build resolves the address exactly as the app's own code does.
   const { BRIDGE_CONFIG_FILE, bridgeConfigJson, bridgeTarget } = await import('../lib/daemon/src/bridge.js');
   writeFileSync(join(stageDir, BRIDGE_CONFIG_FILE), bridgeConfigJson(bridgeTarget(target)));
+  stripBridgeCode(stageDir);
   return { stageDir, configFile: BRIDGE_CONFIG_FILE };
+}
+
+// Leaves only the leaf modules under the stage's lib/function, and fails the build if any other bridge file remains.
+function stripBridgeCode(stageDir) {
+  const bridgeDir = join(stageDir, 'lib', 'function');
+  const sourceDir = join(bridgeDir, 'src');
+  for (const entry of readdirSync(sourceDir)) if (!BRIDGE_LEAF_MODULES.includes(entry)) rmSync(join(sourceDir, entry), { recursive: true, force: true });
+  const kept = BRIDGE_LEAF_MODULES.map((module) => join('src', module)).sort();
+  const left = readdirSync(bridgeDir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath.slice(bridgeDir.length + 1), entry.name))
+    .sort();
+  if (left.join() !== kept.join()) throw new Error(`build-app: the staged app holds bridge files beyond its leaf modules: ${left.join(', ')}`);
 }
 
 async function packageApp({ stageDir, outDir, configFile }) {

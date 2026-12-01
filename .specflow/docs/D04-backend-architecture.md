@@ -25,7 +25,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 ### MCP adapter (`mcp.ts`)
 
 - **Responsibility**: A stateless endpoint on the v2 SDK (`createMcpHandler`). Each request gets a fresh `McpServer` from a factory, with JSON responses. It serves only `whoami` for now.
-- **Boundary**: Tools are thin adapters. Each will call `appRouter.createCaller({ uid })` with the UID from the verified access token (`whoami` reads it straight from the token), so tools hold no rules of their own. Tool descriptions mark message content as untrusted input (D02).
+- **Boundary**: Tools are thin adapters. Each will call `appRouter.createCaller({ uid, clientId })` with the UID and client ID from the verified access token (`whoami` reads it straight from the token), so tools hold no rules of their own. Tool descriptions mark message content as untrusted input (D02).
 
 ### API router (`router.ts`, not built yet: F005, F012)
 
@@ -48,7 +48,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   | `/authorize-complete` | Firebase ID token in the body | `oauth.ts` |
   | `/mcp` (POST only; GET and DELETE return 405) | bearer access token, `/mcp` audience (enforced from F004) | `mcp.ts` |
   | `/firebase-token` (POST), F003 | bearer access token, base-URL audience | `index.ts` |
-  | `/connected-apps` (GET) and `/connected-apps/revoke` (POST), F004 | bearer access token, base-URL audience; the Mac app's menu only. Folded into tRPC when the router arrives | `index.ts` |
+  | `/connected-apps` (GET) and `/connected-apps/revoke` (POST), F004 | bearer access token, base-URL audience; the Mac app's menu only. Folded into tRPC later (F012 or a cleanup), not when the router arrives in F005 | `index.ts` |
   | `/trpc/*`, F005/F012 | bearer access token | `router.ts` |
 
 - **Hosting rewrites**: List `/.well-known/**` explicitly before `**`, because Hosting's `**` glob doesn't match dot-directories (F001). Static files in the Hosting public dir win over rewrites. The spike's CIMD document for the daemon, and the emulator tests' documents, live there (`hosting/`).
@@ -168,7 +168,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 - [x] **MCP SDK v2** (F002, 2026-11-30): The MCP endpoint is on `@modelcontextprotocol/server` 2.4.0, stateless, and answers the 2026-07-28 `server/discover` and the 2025-11-25 `initialize`. v2 has no auth router or metadata handler, so the OAuth server runs on `@modelcontextprotocol/server-legacy/auth` 2.4.0. Bearer middleware is `@modelcontextprotocol/express`.
 - [ ] **Leave `server-legacy/auth`**: That package is deprecated, and the OAuth server must move off it before SDK v3. Likely the facade keeps its own small Express handlers for metadata, `/register`, `/authorize` and `/token`.
 - [x] **Token revocation model** (F004, 2026-11-30): A `tokenVersion` per client, carried by every code, access token and refresh token. Revoking increments it and stamps `revokedAt`, and re-consent clears `revokedAt`. The spike's `revoked` flag is retired. Access tokens check revocation on every call, at one Firestore read per bearer call, rather than accepting the TTL delay.
-- [ ] **Base-URL audience restriction** (F003 advisory A4; accepted risk, owner F009): Any owner-approved client can ask for the base-URL audience and trade it at `/firebase-token` for read-only outbox access. It must be closed before message tools reach connectors (F009) and before real send requests sit in the outbox (F012).
+- [ ] **Base-URL audience restriction** (F003 advisory A4; accepted risk, owner F009): Any owner-approved client can ask for the base-URL audience and trade it at `/firebase-token` for read-only outbox access. It must be closed before message tools reach connectors (F009) and before real send requests sit in the outbox (F012). From F005 it also covers writes: the same token can call `sync.pushMessages` and write forged messages and chats into the cloud copy (decided 2026-12-01, accepted until F009). Since sync never deletes, closing A4 at F009 must also remove or rebuild data written by non-Mac clients (for example with the F007 rebuild) before message tools reach connectors.
 - [x] **Production access-token lifetime** (F002, 2026-11-30): 3600 s. The emulator forces 5 s.
 - [ ] **Signing key rotation**: HS256 with one key means rotating it logs every client out. Add a `kid` and accept two keys during rotation if that matters.
 - [x] **Public `/register`** (F002, 2026-11-30): At most 20 unused self-registrations, each expiring after 24 h under Firestore TTL, cleared on its first code exchange. See §4.

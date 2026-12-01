@@ -75,7 +75,7 @@ The owner sees which apps have connected and can revoke any one of them.
 
 _Keeps a faithful, current copy of the owner's Messages history in their own Firebase, so agents can use it while the Mac sleeps._
 
-### 🔵 F005 — Live Message Sync
+### 🟢 F005 — Live Message Sync
 
 New texts on the Mac appear in the cloud copy within seconds, decoded and labelled with people's names.
 
