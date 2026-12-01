@@ -17,8 +17,12 @@ import {
   type Firestore,
   type QuerySnapshot,
 } from 'firebase/firestore';
-import { API_VERSION } from '../../function/src/api-contract.js';
-import { WEB_CONFIG } from '../../function/src/web-config.js';
+import {
+  API_VERSION,
+  INCOMPATIBLE_API_VERSION_ERROR,
+  INCOMPATIBLE_API_VERSION_STATUS,
+} from '../../function/src/api-contract.js';
+import { BRIDGE_DATABASE_ID, WEB_CONFIG } from '../../function/src/web-config.js';
 import type { BridgeTarget } from './bridge.js';
 import type { Logger } from './logger.js';
 
@@ -42,7 +46,7 @@ export type LinkOptions = {
   apiVersion?: number;
 };
 type OutboxState = { outbox: Map<string, DocumentData>; onChange: LinkOptions['onChange'] };
-/** The body of the bridge's 409 when the app's and the bridge's API versions differ; `apiVersion` is the bridge's. */
+/** The body of the bridge's INCOMPATIBLE_API_VERSION_STATUS answer; `apiVersion` is the bridge's. */
 type IncompatibleApiVersionBody = { error?: unknown; apiVersion?: unknown };
 
 /** The bridge refused the link because the app's API version is not the bridge's (D04); it names both. */
@@ -58,11 +62,6 @@ export class ApiVersionMismatchError extends Error {
 
 // Items the Mac may still have to act on (D03 outbox statuses).
 const OPEN_STATUSES = ['scheduled', 'queued', 'retry_wait', 'claimed', 'sending'];
-// The database id the bridge's rules and function use (firebase.json firestore[0].database).
-const DATABASE_ID = 'bridge';
-// How /firebase-token refuses an app whose API version is not the bridge's (packages/function/src/index.ts).
-const INCOMPATIBLE_API_VERSION_STATUS = 409;
-const INCOMPATIBLE_API_VERSION_ERROR = 'incompatible_api_version';
 
 /**
  * Opens the link; resolves once the outbox listener has delivered its first snapshot. Rejects with an
@@ -117,7 +116,7 @@ async function tokenRefusal(response: Response, appVersion: number): Promise<Err
 
 function connect(app: FirebaseApp, { emulators }: BridgeTarget): { auth: Auth; db: Firestore } {
   const auth = getAuth(app);
-  const db = getFirestore(app, DATABASE_ID);
+  const db = getFirestore(app, BRIDGE_DATABASE_ID);
   if (emulators) {
     connectAuthEmulator(auth, emulators.authUrl, { disableWarnings: true });
     connectFirestoreEmulator(db, emulators.firestore.host, emulators.firestore.port);

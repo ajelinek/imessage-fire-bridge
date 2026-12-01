@@ -19,7 +19,7 @@ import type { Logger } from './logger.js';
 
 const APP_NAME = 'iMessage Fire Bridge for Mac';
 // A refresh opens no loopback, but the client only stays on the interactive (authorization-code) flow with a
-// redirect address; this one is never listened on, since that flow's browser step is refused (refuseBrowser).
+// redirect address; this one is never listened on, since a refresh fails instead of opening the browser.
 const UNUSED_REDIRECT_URL = 'http://127.0.0.1/callback';
 
 /** What the app keeps in its Keychain item. */
@@ -99,18 +99,26 @@ export async function refreshStoredSession(options: RefreshOptions): Promise<Sto
 // The refreshed tokens are saved to the Keychain by the client (saveTokens). When the bridge refuses the refresh
 // with an OAuth error such as invalid_grant, the client retries once with the same tokens (the provider has no
 // invalidateCredentials) and then rejects with that refusal. A server_error, or any non-OAuth failure such as a
-// token request that gets no answer at all, instead falls back to a new sign-in, whose browser step is refused
-// rather than opened unasked.
-// So that this browser refusal does not hide a missing answer, a failed refresh rejects with the first bridge
-// call's own no-answer error, unchanged, whichever call got none: the caller can then tell an unreachable bridge
-// from a refusal.
+// token request that gets no answer at all, instead falls back to a new sign-in, whose browser step fails rather
+// than opens unasked, naming the status the bridge answered the token request with. So that this fallback does
+// not hide a missing answer, a failed refresh rejects with the first bridge call's own no-answer error,
+// unchanged, whichever call got none: the caller can then tell an unreachable bridge from a refusal.
 async function refreshSession(options: RefreshOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
-  const provider = new KeychainOAuthProvider({ ...options, openBrowser: refuseBrowser, redirectUrl: UNUSED_REDIRECT_URL }, stored);
   const bridgeFetch = options.fetch ?? fetch;
   let unanswered: { error: unknown } | undefined;
+  let refusedStatus: number | undefined;
+  function failInsteadOfOpeningBrowser(): never {
+    throw new Error(
+      refusedStatus === undefined ? 'the stored sign-in could not be refreshed' : `the bridge answered the refresh with HTTP ${refusedStatus}`,
+    );
+  }
+  const provider = new KeychainOAuthProvider({ ...options, openBrowser: failInsteadOfOpeningBrowser, redirectUrl: UNUSED_REDIRECT_URL }, stored);
   async function fetchFn(url: string | URL, init?: RequestInit): Promise<Response> {
     try {
-      return await bridgeFetch(url, init);
+      const response = await bridgeFetch(url, init);
+      // The refresh's only POST is the token request; discovery's 404s are GETs and are not its refusal.
+      if (!response.ok && init?.method === 'POST') refusedStatus ??= response.status;
+      return response;
     } catch (error) {
       unanswered ??= { error };
       throw error;
@@ -125,10 +133,15 @@ async function refreshSession(options: RefreshOptions, stored: StoredCredential)
 }
 
 async function signIn(options: SignInOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
+  async function openLoggedBrowser(authorizationUrl: URL): Promise<void> {
+    // The URL carries the client id and PKCE challenge, so only its origin and path are logged.
+    options.logger.info(`opening the browser for sign-in: ${authorizationUrl.origin}${authorizationUrl.pathname}`);
+    await options.openBrowser(authorizationUrl);
+  }
   const bridge = { serverUrl: options.baseUrl, fetchFn: options.fetch };
   const loopback = await startLoopback(options.signInTimeoutMs);
   try {
-    const provider = new KeychainOAuthProvider({ ...options, redirectUrl: loopback.redirectUrl }, stored);
+    const provider = new KeychainOAuthProvider({ ...options, openBrowser: openLoggedBrowser, redirectUrl: loopback.redirectUrl }, stored);
     if ((await auth(provider, bridge)) === 'REDIRECT') {
       const callback = await loopback.callback;
       await loopback.close();
@@ -176,10 +189,6 @@ function issuedTokens(provider: KeychainOAuthProvider): StoredOAuthTokens {
   return tokens;
 }
 
-function refuseBrowser(): never {
-  throw new Error('the stored sign-in could not be refreshed; signing in again needs the browser');
-}
-
 type ProviderOptions = Omit<SignInOptions, 'signInTimeoutMs'> & { redirectUrl: string };
 
 class KeychainOAuthProvider implements OAuthClientProvider {
@@ -224,8 +233,6 @@ class KeychainOAuthProvider implements OAuthClientProvider {
   }
 
   async redirectToAuthorization(authorizationUrl: URL): Promise<void> {
-    // The URL carries the client id and PKCE challenge, so only its origin and path are logged.
-    this.options.logger.info(`opening the browser for sign-in: ${authorizationUrl.origin}${authorizationUrl.pathname}`);
     await this.options.openBrowser(authorizationUrl);
   }
 

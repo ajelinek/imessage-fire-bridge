@@ -7,7 +7,12 @@ import { createOAuthMetadata, InvalidClientError, mcpAuthRouter, metadataHandler
 import { getAuth } from 'firebase-admin/auth';
 import { onRequest } from 'firebase-functions/https';
 import { defineInt, defineSecret, defineString } from 'firebase-functions/params';
-import { API_VERSION, compareApiVersions } from './api-contract.js';
+import {
+  API_VERSION,
+  compareApiVersions,
+  INCOMPATIBLE_API_VERSION_ERROR,
+  INCOMPATIBLE_API_VERSION_STATUS,
+} from './api-contract.js';
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
@@ -90,7 +95,9 @@ async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
   }
   const verdict = compareApiVersions(apiVersion, API_VERSION);
   if (verdict !== 'compatible') {
-    res.status(409).json({ error: 'incompatible_api_version', update: verdict, apiVersion: API_VERSION });
+    res
+      .status(INCOMPATIBLE_API_VERSION_STATUS)
+      .json({ error: INCOMPATIBLE_API_VERSION_ERROR, update: verdict, apiVersion: API_VERSION });
     return;
   }
   const uid = req.auth?.extra?.['uid'];

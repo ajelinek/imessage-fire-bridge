@@ -39,8 +39,7 @@ function fixedBridge(): BridgeTarget {
   return parseBridgeConfig(readFileSync(join(app.getAppPath(), BRIDGE_CONFIG_FILE), 'utf8'));
 }
 
-// The Tray appears with the first status: a restart from the Keychain publishes none until Linked, or until it
-// finds the network or the bridge down, or the stored credential unusable (a locked keychain, an unreadable item).
+// The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails.
 function showStatus(status: AppStatus, intents: MenuIntents): void {
   const view = menuFor(status, intents);
   const image = iconImage(view.icon);

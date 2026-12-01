@@ -1,7 +1,8 @@
 // The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the
-// browser only when the Keychain holds no credential), open the link, refresh the bridge session before each
-// access token expires (retrying, as a restart does, while the network or the bridge is down, and holding it while the
-// keychain is locked), sign out when the bridge ends the sign-in, quit, and publish the status the menu shows.
+// browser only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link,
+// refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
+// the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
+// quit, and publish the status the menu shows.
 // The status is a latest-value snapshot with listeners (the spike echo app's updateStatus/send); the link's
 // open send requests and their changes are passed through as they arrive.
 import { OAuthError, OAuthErrorCode, type FetchLike, type StoredOAuthTokens } from '@modelcontextprotocol/client';
@@ -65,7 +66,7 @@ export type SendRequestFields = Readonly<Record<string, unknown>>;
 type StatusListener = (status: AppStatus) => void;
 type OutboxListener = (change: OutboxChange) => void;
 type StartOptions = Pick<SignInOptions, 'replaceStored' | 'restartOnly'>;
-/** The status a start publishes when the credential the Keychain holds cannot be used. */
+/** The status a start or refresh publishes when the credential the Keychain holds cannot be used. */
 type UnusableCredentialState = Extract<AppStatus['state'], 'keychainLocked' | 'signedOut'>;
 /** The status a start that failed publishes and stays at, retrying nothing and keeping the Keychain item. */
 type HeldStartStatus = Extract<AppStatus, { state: UnusableCredentialState | 'apiMismatch' }>;
@@ -117,7 +118,7 @@ export class BridgeApp {
     this.keychain = new Keychain({ ...options.keychain, account: options.bridge.baseUrl.host });
   }
 
-  /** The last status published, or undefined until the browser sign-in begins or the link opens. */
+  /** The last status published, or undefined until the first one is published. */
   get status(): AppStatus | undefined {
     return this.latest;
   }
@@ -267,7 +268,7 @@ export class BridgeApp {
       });
     } catch (error) {
       // Only a browser sign-in that opened its page leaves one pending; a failure before the page opens publishes
-      // nothing here (a restart that got no answer, or a stored credential that cannot be used, publishes in start).
+      // nothing here (start publishes the others, as afterFailedStart says).
       if (this.pendingSignInPage !== undefined) this.updateStatus({ state: 'signedOut' });
       throw error;
     } finally {
@@ -380,8 +381,7 @@ export class BridgeApp {
     this.options.logger.info('linked');
   }
 
-  // Only a browser sign-in says "Signing in…": a restart from the Keychain publishes nothing until Linked, or until
-  // it gets no answer from the bridge (an outage).
+  // Only a browser sign-in says "Signing in…": a restart from the Keychain publishes nothing until it links or fails.
   private async openSignInPage(url: URL): Promise<void> {
     this.pendingSignInPage = url;
     this.updateStatus({ state: 'signingIn' });

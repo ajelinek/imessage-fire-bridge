@@ -164,6 +164,9 @@ test('a bridge-session refresh the bridge answers with a server error keeps the 
       // And the app is still signed in to Firebase, and the Keychain still holds the app's registration and tokens.
       expect(app.firebaseUser).not.toBeNull();
       expect(Object.keys((await readAppItem(keychain)) ?? {}).sort()).toEqual(['clientInformation', 'tokens']);
+      // And the log names the status the bridge answered, not a browser sign-in that never happens.
+      expect(launched.logs.some((line) => line.startsWith('refreshing the bridge session failed: ') && line.includes(`HTTP ${SERVER_ERROR_STATUS}`))).toBe(true);
+      expect(launched.logs.filter((line) => line.includes('needs the browser'))).toEqual([]);
       // And the browser has not been opened.
       expect(browser.opened).toHaveLength(opensAfterSignIn);
 
