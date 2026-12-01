@@ -6,11 +6,16 @@
 // straight after the bridge confirms it, with no pause between, so it is still inside the emulator's 5 s lifetime.
 // Revoking this Mac's own row (@TS005) signs the app out as when the bridge ends its sign-in; the access token checked
 // there is the one the app's latest refresh saved just before the revoke starts.
+// F004 TSM003 (@TS006): a revoked app signs in again on the consent page with its existing identity, and the app's next
+// bridge-session refresh (the least gap between list fetches shortened, as in TS003) lists it again.
 import { expect, test, vi } from 'vitest';
 import {
+  approveAuthorization,
   callTool,
   clearClientRecords,
+  clientRecords,
   EMULATOR_OWNER_UID,
+  exchangeForTokens,
   expectInvalidGrant,
   expectInvalidToken,
   expectNotSignedIn,
@@ -18,10 +23,13 @@ import {
   ownerIdToken,
   postMcp,
   PUBLIC_BASE_URL,
+  REDIRECT_URI,
   refresh,
   refreshTokens,
   registerClient,
   requestFirebaseToken,
+  SIGNED_OUT_DESCRIPTION,
+  startAuthorization,
 } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
@@ -40,11 +48,13 @@ import {
   expectSendRequestWithinBudget,
   linkOwner,
   LIST_WAIT_MS,
+  MENU_DATES,
   menuActionsShown,
   menuLinesShown,
   menuShown,
   onlyPageOpenedAfter,
   readAppItem,
+  REFRESH_WAIT_MS,
   registeredClientId,
   signIn,
   storedTokens,
@@ -54,22 +64,31 @@ import {
   waitForNewTokens,
   withLaunchedApp,
   type AlertStandIn,
+  type MenuLine,
 } from './support.js';
 
 const REVOKE_PATH = '/connected-apps/revoke';
 const THIS_MAC_ROW = 'iMessage Fire Bridge for Mac — this Mac';
 const CLAUDE_ROW = 'Claude — used in the last hour';
 const CLAUDE_CODE_ROW = 'Claude Code — used in the last hour';
-// The bridge's sign-in failure for a refresh after the owner signed the app out.
-const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 // The menu drops the revoked row, and the bridge's log line lands, within this long of the bridge's answer.
 const AFTER_REVOKE_WAIT_MS = 2_000;
 // The name this app registers with, as the bridge lists it.
 const THIS_MAC_NAME = 'iMessage Fire Bridge for Mac';
 // "Within one access-token lifetime": the emulator bridge's access-token lifetime.
 const ONE_LIFETIME_MS = EMULATOR_TOKEN_LIFETIME_S * 1_000;
-// Linking, a fresh refresh, the 2 s wait for a send request, and linking again (the suite default is 20 s).
+// Linking, a revoke, then signing in again and waiting for a send request or a bridge-session refresh (the suite
+// default is 20 s).
 const RELINK_TEST_TIMEOUT_MS = 30_000;
+// The least gap between list fetches in TS006: under the emulator's 2.5 s refresh period, so the bridge-session refresh
+// after the new sign-in refetches the list.
+const SHORT_FETCH_GAP_MS = 1_000;
+
+// TS006's examples: each app's name, how it identifies itself, and how it gets the identity it signs in with.
+const RETURNING_APPS = [
+  { name: 'Claude', kind: 'publishes its identity document', identity: async () => CLAUDE_ID },
+  { name: 'Claude Code', kind: 'registered itself', identity: () => registerClient('Claude Code') },
+];
 
 test('revoking another app signs it out everywhere at once while every other app keeps working @TS004 @happyPath', async () => {
   // Given the bridge is running on the emulator suite behind its public address.
@@ -235,6 +254,65 @@ test('revoking this Mac from its own menu signs it out at once, and "Sign In…"
   );
 });
 
+test.each(RETURNING_APPS)(
+  '$name, which $kind, signs in again on the consent page after a revoke and works again, while its old sign-in stays dead @TS006 @happyPath',
+  { timeout: RELINK_TEST_TIMEOUT_MS },
+  async ({ name, identity }) => {
+    // Given the bridge is running on the emulator suite behind its public address.
+    await clearClientRecords();
+    // And the owner's account exists and is enabled.
+    const idToken = await ownerIdToken();
+    // And <name> is connected and holds an access token and a refresh token.
+    const clientId = await identity();
+    const beforeRevoke = await signIn(clientId, idToken);
+    const row = `${name} — used in the last hour`;
+    const alerts = alertStandIn();
+
+    await withLaunchedApp(
+      async (launched) => {
+        const { app } = launched;
+        // And the app is linked as the owner.
+        await linkOwner(launched);
+        await waitForAppRows(app, [row, THIS_MAC_ROW], LIST_WAIT_MS);
+        // And the owner has revoked <name> from the menu.
+        const revoking = chooseFromMenu(app, row, 'Revoke…');
+        await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
+        alerts.choose('Revoke');
+        await revoking;
+        await waitForAppRows(app, [THIS_MAC_ROW], AFTER_REVOKE_WAIT_MS);
+        const registrations = await recordPaths();
+
+        // When <name> starts sign-in again using its published identity URL or its existing registration.
+        const signingIn = await startAuthorization(clientId);
+        // Then the consent page shows the name "<name>" and the host it will return to.
+        expectConsentPageShowsAppName(signingIn.html, name);
+        expect(signingIn.html).toContain(`<code id="host">${new URL(REDIRECT_URI).host}</code>`);
+        // And no new registration is created for <name>.
+        expect(await recordPaths()).toEqual(registrations);
+
+        // When the owner signs in with their Google account and approves <name>.
+        const approval = await approveAuthorization(signingIn, idToken);
+        // And <name> exchanges the sign-in code, with its PKCE verifier, for tokens.
+        const signedInAgain = await exchangeForTokens(clientId, approval);
+        // Then <name>'s tool call with its new access token confirms the caller is the owner.
+        expect(await callTool(signedInAgain.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
+        // And <name>'s refresh with its new refresh token gives it working tokens.
+        const refreshed = await refreshTokens(clientId, signedInAgain.refresh_token);
+        expect(await callTool(refreshed.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
+        // And the refresh token <name> held before the revoke is still refused with a sign-in failure.
+        await expectSignedOutRefresh(clientId, beforeRevoke.refresh_token);
+
+        // When the app's next bridge-session refresh completes, and the owner opens the menu-bar menu.
+        // Then the menu lists "<name> — used in the last hour".
+        await waitForAppRows(app, [row, THIS_MAC_ROW], REFRESH_WAIT_MS);
+        // And its submenu reads "Connected <today's date>", a separator, then "Revoke…".
+        expect(appRowsShown(app)[0]?.submenu).toEqual(connectedTodaySubmenu());
+      },
+      { confirm: alerts.confirm, connectedAppsGapMs: SHORT_FETCH_GAP_MS },
+    );
+  },
+);
+
 /** The revoke's confirmation alert, shown once: this message and detail, with "Revoke" the default and "Cancel" the cancel button. */
 async function expectRevokeAlert(alerts: AlertStandIn, message: string, detail: string): Promise<void> {
   await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
@@ -251,6 +329,17 @@ async function expectSignedOutRefresh(clientId: string, refreshToken: string): P
   const refused = await refresh(clientId, refreshToken);
   await expectInvalidGrant(refused.clone());
   expect(((await refused.json()) as { error_description?: string }).error_description).toBe(SIGNED_OUT_DESCRIPTION);
+}
+
+/** The document paths of every `oauthClients` record: a new registration adds one. */
+async function recordPaths(): Promise<string[]> {
+  return (await clientRecords()).map((record) => record.name);
+}
+
+/** An app row's submenu for an app connected today: "Connected <today's date>" (short month and day), a separator, "Revoke…". */
+function connectedTodaySubmenu(): MenuLine[] {
+  const today = new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric' }).format(Date.now());
+  return [{ line: `Connected ${today}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
 }
 
 /** The id the bridge listed this app under, from the list the menu shows. */

@@ -3,9 +3,11 @@
 // Intended: the genuine token survives a code replay, as stateless tokens cannot be revoked.
 // F003 TSM007: a caller that misuses the bridge's Firebase sign-in exchange (/firebase-token) gets no sign-in token and
 // creates no account, while the Mac app's own access token still gets the owner's sign-in.
+// F004 (overview acceptance): a sign-in code issued before the owner revoked its client is refused at the exchange.
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { SignJWT } from 'jose';
+import { API_VERSION } from '../src/api-contract.js';
 import {
   authorizeWith,
   callTool,
@@ -26,6 +28,7 @@ import {
   randomVerifier,
   requestFirebaseToken,
   restoreEmulatorOwner,
+  SIGNED_OUT_DESCRIPTION,
 } from './support.js';
 
 type ConnectedClient = Connection & { idToken: string };
@@ -125,6 +128,25 @@ test.each(LINK_MISUSES)("a caller that $misuse at the bridge's Firebase sign-in 
   await (await ownerClaimSession(app.tokens.access_token)).close();
 });
 
+test('a client that exchanges a sign-in code issued before the owner revoked it gets a sign-in failure and no tokens @errorPath', async () => {
+  // Given a client has connected for the bridge's base address, as the Mac app does.
+  const idToken = await ownerIdToken();
+  const client = await connectWith(idToken, PUBLIC_BASE_URL);
+  // And the owner has approved a new sign-in for it, whose code it has not exchanged yet.
+  const staleCode = await authorizeWith(client.clientId, idToken, PUBLIC_BASE_URL);
+  // And the owner has then revoked the client, from its own row as the Mac app's menu does.
+  await revokeItself(client.tokens.access_token);
+
+  // When the client exchanges that code.
+  const response = await exchangeCode(client.clientId, staleCode);
+
+  // Then it is refused with a sign-in failure saying the owner signed it out, and no tokens are issued.
+  await expectInvalidGrant(response.clone());
+  const reply = (await response.json()) as Record<string, unknown>;
+  expect(reply['error_description']).toBe(SIGNED_OUT_DESCRIPTION);
+  for (const key of ISSUED_OR_RUN) expect(reply).not.toHaveProperty(key);
+});
+
 /** The owner approves the client again, and the client exchanges that new code with a verifier it never sent. */
 async function exchangeWithWrongVerifier({ clientId, idToken }: ConnectedClient): Promise<Response> {
   const { code } = await authorizeWith(clientId, idToken);
@@ -138,4 +160,18 @@ function forgedAccessToken(clientId: string, audience = MCP_URL): Promise<string
     .setIssuer(PUBLIC_BASE_URL.href)
     .setExpirationTime('5m')
     .sign(randomBytes(32));
+}
+
+/** Revokes the connected app this base-address access token belongs to: lists the apps as the Mac app does and revokes the caller's own. */
+async function revokeItself(accessToken: string): Promise<void> {
+  const authorization = `Bearer ${accessToken}`;
+  const listUrl = new URL(`/connected-apps?apiVersion=${API_VERSION}`, PUBLIC_BASE_URL);
+  const { apps } = (await (await fetch(listUrl, { headers: { authorization } })).json()) as { apps: { id: string; isThisCaller: boolean }[] };
+  const id = apps.find((app) => app.isThisCaller)?.id;
+  const revoked = await fetch(new URL('/connected-apps/revoke', PUBLIC_BASE_URL), {
+    method: 'POST',
+    headers: { authorization, 'content-type': 'application/json' },
+    body: JSON.stringify({ apiVersion: API_VERSION, id }),
+  });
+  expect(revoked.status).toBe(200);
 }

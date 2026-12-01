@@ -71,8 +71,11 @@ export const PUBLIC_BASE_URL = new URL(process.env['PUBLIC_URL'] ?? 'http://127.
 export const MCP_URL = new URL('/mcp', PUBLIC_BASE_URL);
 /** Where an unauthenticated MCP call is pointed: the resource metadata, at the root of the public address. */
 export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oauth-protected-resource/mcp`;
-const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
+/** Where every test client asks to be sent back after sign-in: the address its DCR registration and the Claude fixture declare. */
+export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
+/** The bridge's invalid_grant description for a sign-in code or refresh token once the owner has signed its app out (F004). */
+export const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 
 /** The URL of a fixture the Hosting emulator serves from hosting/emulator-test/. */
 export function emulatorFixture(name: string): string {

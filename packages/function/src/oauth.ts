@@ -5,8 +5,9 @@
 // Any Firebase user who signs in gets a code. The lock is the Auth project: client sign-up is disabled,
 // so the only user is the owner, created in the console. Refresh re-checks that the user still exists
 // and isn't disabled, so deleting or disabling the user cuts every client off within one access-token TTL.
-// Revoking a connected app (F004) bumps its record's tokenVersion: every access and refresh token carries the version
-// it was issued under, and each use reads the record, so a revoked app is cut off at once.
+// Revoking a connected app (F004) bumps its record's tokenVersion: every code, access and refresh token carries the
+// version it was issued under, and each use reads the record, so a revoked app is cut off at once. Only a fresh
+// consent-page sign-in, whose code carries the current version, brings it back.
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { errors as joseErrors, jwtVerify, SignJWT, type JWTPayload } from 'jose';
@@ -18,7 +19,7 @@ import {
   type OAuthServerProvider,
 } from '@modelcontextprotocol/server-legacy/auth';
 import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
-import { FieldValue, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
+import { FieldValue, GrpcStatus, type DocumentSnapshot, type Firestore } from 'firebase-admin/firestore';
 import type { App } from 'firebase-admin/app';
 import { clientRef, expiresAt, FirestoreClientsStore } from './oauth/clients.js';
 import { CONSENT_PAGE_HEADERS, consentPage } from './oauth/consent-page.js';
@@ -30,7 +31,7 @@ export type OAuthConfig = {
 };
 
 type TokenType = 'req' | 'code' | 'at' | 'rt';
-// `ver`: the client record's tokenVersion an access or refresh token was issued under; a token from before F004 has none.
+// `ver`: the client record's tokenVersion a code, access or refresh token was issued under; one from before F004 has none.
 type Claims = JWTPayload & { typ: TokenType; cid: string; ver?: number };
 type PendingRequest = Claims & { ru: string; cc: string; st?: string; res: string };
 type CodeClaims = PendingRequest & { sub: string; jti: string; exp: number };
@@ -108,7 +109,9 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       return;
     }
     const { typ: _typ, iat: _iat, exp: _exp, iss: _iss, jti: _jti, ...request } = pending;
-    const code = await this.sign({ ...request, typ: 'code', sub: uid, jti: randomUUID() }, CODE_TTL_SECONDS);
+    // The code carries the client's current version (a first CIMD sign-in has no record yet), so a revoke before its exchange refuses it.
+    const ver = tokenVersionOf(await clientRef(this.db, pending.cid).get());
+    const code = await this.sign({ ...request, typ: 'code', sub: uid, jti: randomUUID(), ver }, CODE_TTL_SECONDS);
     console.log(`oauth code issued: client=${pending.cid}`);
     // The SDK's metadata claims authorization_response_iss_parameter_supported, and it only appends `iss` to
     // redirects it sends itself; this one comes from the consent step, so `iss` is added here (RFC 9207).
@@ -127,18 +130,25 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     if (resource !== undefined && this.checkResource(resource.href) !== code.res) throw new InvalidGrantError('resource does not match');
     // Single use: the code's jti is claimed once. D02 says codes are not stored; this one write per
     // sign-in is the cheapest way to meet OAuth 2.1's single-use rule on a stateless function.
-    // The same commit keeps the now-approved client (approvedClientRecord): a used registration no longer
-    // expires, and a CIMD client is first recorded. A merge, so it is idempotent. A client past expireAt
-    // that TTL hasn't deleted yet still works.
-    // Tokens are issued under the record's current version (a first CIMD sign-in has no record yet).
-    const version = tokenVersionOf(await clientRef(this.db, client.client_id).get());
-    const batch = this.db.batch();
-    batch.create(this.db.collection('oauthCodes').doc(code.jti), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp + MARKER_GRACE_SECONDS) });
-    batch.set(clientRef(this.db, client.client_id), this.clientsStore.approvedClientRecord(client), { merge: true });
+    // The same transaction keeps the now-approved client (approvedClientRecord): a used registration no longer
+    // expires, a CIMD client is first recorded, and a revoked one is signed in again. A merge, so it is idempotent.
+    // A client past expireAt that TTL hasn't deleted yet still works.
+    // A code issued before a revoke is refused; a missing record (a first CIMD sign-in) is at the first version.
+    const version = versionOf(code);
     try {
-      await batch.commit();
-    } catch {
-      throw new InvalidGrantError('Authorization code already used');
+      await this.db.runTransaction(async (transaction) => {
+        const record = await transaction.get(clientRef(this.db, client.client_id));
+        if (record.exists && tokenVersionOf(record) > version) throw new InvalidGrantError(SIGNED_OUT_DESCRIPTION);
+        transaction.create(this.db.collection('oauthCodes').doc(code.jti), { usedAt: FieldValue.serverTimestamp(), expireAt: expiresAt(code.exp + MARKER_GRACE_SECONDS) });
+        transaction.set(record.ref, this.clientsStore.approvedClientRecord(client, version), { merge: true });
+      });
+    } catch (error) {
+      // Only the marker's create conflict means a replay; a stale code's refusal and any backend failure pass through
+      // (the SDK answers server_error for the latter, which is logged here).
+      const errorCode = (error as { code?: unknown }).code;
+      if (errorCode === GrpcStatus.ALREADY_EXISTS) throw new InvalidGrantError('Authorization code already used');
+      if (!(error instanceof InvalidGrantError)) console.warn(`oauth code exchange failed: client=${client.client_id} (${errorCode ?? 'error'})`);
+      throw error;
     }
     console.log(`oauth token issued (code): client=${client.client_id}`);
     return this.issueTokens(code.sub, client.client_id, code.res, version);

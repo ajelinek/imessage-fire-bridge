@@ -629,9 +629,9 @@ export async function bridgeLogSince(offset = 0): Promise<string> {
   return (await readFile(BRIDGE_LOG)).subarray(offset).toString('utf8');
 }
 
-/** This consent page shows the app's name as the client asking for access. */
-export function expectConsentPageShowsAppName(html: string): void {
-  expect(html).toContain(`<span class="client" id="client">${APP_NAME}</span>`);
+/** This consent page shows the app's name (this Mac app's unless another is given) as the client asking for access. */
+export function expectConsentPageShowsAppName(html: string, name = APP_NAME): void {
+  expect(html).toContain(`<span class="client" id="client">${name}</span>`);
 }
 
 /** The owner signs in with Google and approves on this consent page; the browser follows the redirect back to the app. */

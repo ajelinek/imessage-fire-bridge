@@ -169,7 +169,7 @@ Feature: Connected Apps and Revocation
   # TSM003: Signing a Revoked App In Again
   #---------------------------------------------------------------------------
 
-  @TS006 @happyPath @status_pending
+  @TS006 @happyPath @status_done
   Scenario Outline: <name>, which <kind>, signs in again on the consent page after a revoke and works again, while its old sign-in stays dead
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

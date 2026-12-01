@@ -66,23 +66,29 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
     private readonly baseUrl: URL,
   ) {}
 
+  // A revoked client is still found, so it can sign in again on the consent page (F004): its tokens are refused by version.
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
-    const ref = clientRef(this.db, clientId);
-    const snapshot = await ref.get();
-    if (snapshot.get('revoked') === true) return undefined;
     // A CIMD client is only read here, never recorded: /authorize is unauthenticated (see approvedClientRecord).
     if (isCimdClientId(clientId, this.baseUrl)) return fetchClientMetadataDocument(clientId, { trustedOrigin: emulatorOrigin(this.baseUrl) });
+    const snapshot = await clientRef(this.db, clientId).get();
     return snapshot.exists ? (snapshot.get('client') as OAuthClientInformationFull) : undefined;
   }
 
   /**
    * What every code exchange merges into a client's record, once the owner has approved it: a used
    * self-registration no longer expires, the sign-in is recorded as the client's last consent (lastSeenAt) and
-   * last use, and a CIMD client is recorded only now, so strangers cannot grow the collection by pointing
-   * /authorize at URLs of their own.
+   * last use, a revoked client is signed in again at the token version its code was issued under (never a new
+   * one: only a revoke moves it), and a CIMD client is recorded only now, so strangers cannot grow the collection
+   * by pointing /authorize at URLs of their own.
    */
-  approvedClientRecord(client: OAuthClientInformationFull): Record<string, unknown> {
-    const signedIn = { expireAt: FieldValue.delete(), lastSeenAt: FieldValue.serverTimestamp(), lastUsedAt: FieldValue.serverTimestamp() };
+  approvedClientRecord(client: OAuthClientInformationFull, tokenVersion: number): Record<string, unknown> {
+    const signedIn = {
+      expireAt: FieldValue.delete(),
+      revokedAt: FieldValue.delete(),
+      tokenVersion,
+      lastSeenAt: FieldValue.serverTimestamp(),
+      lastUsedAt: FieldValue.serverTimestamp(),
+    };
     if (!isCimdClientId(client.client_id, this.baseUrl)) return signedIn;
     return { ...signedIn, clientId: client.client_id, via: 'cimd', clientName: client.client_name ?? null };
   }
