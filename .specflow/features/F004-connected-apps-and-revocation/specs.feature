@@ -146,7 +146,7 @@ Feature: Connected Apps and Revocation
     And Claude Code's submenu still reads "Connected <the date Claude Code was connected>"
     And the browser has not been opened
 
-  @TS007 @edgePath @status_pending
+  @TS007 @edgePath @status_done
   Scenario: Registrations still waiting for a sign-in and apps unused for over 30 days are left out of the list until they are used again
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -165,7 +165,7 @@ Feature: Connected Apps and Revocation
     And Old Tool's submenu reads "Connected <the date Old Tool was connected>", a separator, then "Revoke…"
     And Half Tool and the unfinished registration are still not listed
 
-  @TS008 @edgePath @status_pending
+  @TS008 @edgePath @status_done
   Scenario: Apps sharing a name are told apart by their connected date, and revoking one leaves the other working
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -191,7 +191,7 @@ Feature: Connected Apps and Revocation
     And the first Claude Code's next tool call is told to sign in
     And the menu still lists both Cursor rows and the earlier registration of the app, with the same text as before
 
-  @TS009 @edgePath @status_pending
+  @TS009 @edgePath @status_done
   Scenario Outline: An app registered under <registered> shows as "<display>" in its row and its alerts
     Given the bridge is running on the emulator suite behind its public address
     And an app registered under the name <registered> is connected and was last used 20 minutes ago

@@ -102,8 +102,8 @@ const SIGNING_KEY_PREFIX = 'OAUTH_SIGNING_KEY=';
 // The bridge signs its codes and tokens with HS256 (src/oauth.ts).
 const SIGNING_ALG = 'HS256';
 
-/** DCR: registers a public PKCE client and returns its client_id. */
-export async function registerClient(clientName = 'oauth test'): Promise<string> {
+/** DCR: registers a public PKCE client (under no name at all when `clientName` is null) and returns its client_id. */
+export async function registerClient(clientName: string | null = 'oauth test'): Promise<string> {
   const response = await requestRegistration(clientName);
   if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
   return ((await response.json()) as { client_id: string }).client_id;
@@ -117,12 +117,15 @@ export async function registerConfidentialClient(authMethod: ConfidentialAuthMet
   return { clientId: registration.client_id, clientSecret: registration.client_secret, registration };
 }
 
-/** DCR: POST /register for a PKCE client (public unless an auth method is given), returning the bridge's response as is. */
-export function requestRegistration(clientName: string, authMethod: TokenEndpointAuthMethod = 'none'): Promise<Response> {
+/**
+ * DCR: POST /register for a PKCE client (public unless an auth method is given; with no client_name when `clientName`
+ * is null), returning the bridge's response as is.
+ */
+export function requestRegistration(clientName: string | null, authMethod: TokenEndpointAuthMethod = 'none'): Promise<Response> {
   return post(
     '/register',
     {
-      client_name: clientName,
+      ...(clientName === null ? {} : { client_name: clientName }),
       redirect_uris: [REDIRECT_URI],
       token_endpoint_auth_method: authMethod,
       grant_types: ['authorization_code', 'refresh_token'],
@@ -489,9 +492,13 @@ export function randomVerifier(): string {
   return randomBytes(32).toString('base64url');
 }
 
-// A client's record is keyed by its id's SHA-256, so CIMD URLs work as document ids.
+/** The id of a client's `oauthClients` record, as the connected-apps list names it: its client id's SHA-256, so CIMD URLs work as document ids. */
+export function clientRecordId(clientId: string): string {
+  return createHash('sha256').update(clientId).digest('hex');
+}
+
 function clientRecordPath(clientId: string): string {
-  return `oauthClients/${createHash('sha256').update(clientId).digest('hex')}`;
+  return `oauthClients/${clientRecordId(clientId)}`;
 }
 
 // The key the functions emulator signs the bridge's codes and tokens with, encoded as src/oauth.ts does (the string's bytes).

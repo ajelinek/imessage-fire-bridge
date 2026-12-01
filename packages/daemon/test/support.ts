@@ -623,7 +623,8 @@ export function appSubmenu(connectedAt: number, now: number): MenuLine[] {
   return [{ line: `Connected ${shortDate(connectedAt, now)}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
 }
 
-function shortDate(epochMs: number, now: number): string {
+/** A menu date: short month and day, with the year when it isn't `now`'s year, in the menu's pinned locale and time zone. */
+export function shortDate(epochMs: number, now: number): string {
   const year = (ms: number) => new Date(ms).getUTCFullYear();
   const withYear = year(epochMs) === year(now) ? {} : { year: 'numeric' as const };
   return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric', ...withYear }).format(epochMs);
