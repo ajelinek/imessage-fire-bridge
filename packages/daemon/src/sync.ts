@@ -13,6 +13,7 @@ import { ChatDb, type ChatDbRow } from './chat-db.js';
 import { ContactsBook, type ContactNames } from './contacts.js';
 import { ApiVersionMismatchError, BridgeRefusalError } from './link.js';
 import { failureLine, type Logger } from './logger.js';
+import { isOneTimeCode } from './one-time-code.js';
 
 /** Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, which tests set. */
 export type MessageSyncPaths = { messagesDir: string; contactsDir: string; userDataDir: string; pollMs?: number };
@@ -238,6 +239,7 @@ function pushInput(rows: LinkedRow[], chatDb: ChatDb, names: ContactNames): Push
 function syncedMessage(row: LinkedRow, names: ContactNames): SyncedMessage {
   const isFromMe = row.isFromMe !== 0;
   const senderHandle = isFromMe || row.handle === null ? null : storedHandle(row.handle);
+  const text = messageText(row);
   return {
     messageGuid: row.guid,
     chatGuid: row.chatGuid,
@@ -246,8 +248,8 @@ function syncedMessage(row: LinkedRow, names: ContactNames): SyncedMessage {
     senderHandle,
     senderName: senderHandle === null ? null : names.nameFor(senderHandle),
     service: messageService(row),
-    text: messageText(row),
-    isOtp: false,
+    text,
+    isOtp: isOneTimeCode({ senderHandle, text }),
     sentAt: row.sentAt,
     deliveredAt: row.deliveredAt,
     readAt: row.readAt,

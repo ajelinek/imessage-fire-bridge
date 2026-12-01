@@ -180,7 +180,7 @@ Feature: Live Message Sync
   # TSM003: Flagging One-Time Codes
   #---------------------------------------------------------------------------
 
-  @TS005 @happyPath @status_pending
+  @TS005 @happyPath @status_done
   Scenario Outline: A text from <sender> reading "<text>" syncs whole with isOtp <flagged>
     Given the bridge is running on the emulator suite behind its public address
     And the app is linked as the owner
