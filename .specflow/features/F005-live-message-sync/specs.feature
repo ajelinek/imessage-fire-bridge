@@ -229,7 +229,7 @@ Feature: Live Message Sync
   # TSM005: Keeping Message Content Private
   #---------------------------------------------------------------------------
 
-  @TS007 @happyPath @status_pending
+  @TS007 @happyPath @status_done
   Scenario: Syncing leaves no text, handle, name or Messages ID in either log, and the owner's own session still can't read the cloud copy
     Given the bridge is running on the emulator suite behind its public address
     And the Contacts hold a card whose first and last names are sentinels, with a sentinel email address

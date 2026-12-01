@@ -155,6 +155,19 @@ export class FixtureMessages {
     return this.row(chat, from, { ...RENAMED, group_title: name });
   }
 
+  /** Runs these writes in one transaction, so the app's watch sees all their rows at once (or none, if one throws). */
+  transaction<T>(writes: () => T): T {
+    this.db.exec('BEGIN');
+    try {
+      const written = writes();
+      this.db.exec('COMMIT');
+      return written;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   close(): void {
     this.db.close();
   }
