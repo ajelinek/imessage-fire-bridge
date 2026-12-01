@@ -9,10 +9,15 @@ import { ApiVersionMismatchError, bridgeRefusal, BridgeRefusalError, type Bridge
 
 const TRPC_PATH = '/trpc';
 
-/** sync.pushMessages: stores these messages and their chats in the bridge's cloud copy; resolves with how many messages were new. */
-export async function pushMessages(options: BridgeCallOptions, input: PushMessagesInput): Promise<{ stored: number }> {
+/**
+ * sync.pushMessages: stores these messages and their chats in the bridge's cloud copy; resolves with how many messages
+ * were new. The signal cancels the call (its fetch included), and once aborted no call is made, so a call abandoned
+ * during a session renewal is not made again.
+ */
+export async function pushMessages(options: BridgeCallOptions, input: PushMessagesInput, signal?: AbortSignal): Promise<{ stored: number }> {
   try {
-    return await bridgeClient(options).sync.pushMessages.mutate(input);
+    signal?.throwIfAborted();
+    return await bridgeClient(options).sync.pushMessages.mutate(input, { signal });
   } catch (error) {
     // The client wraps the refusal its fetch threw; the app's callers expect the refusal itself.
     const cause = error instanceof TRPCClientError ? (error.cause as unknown) : undefined;

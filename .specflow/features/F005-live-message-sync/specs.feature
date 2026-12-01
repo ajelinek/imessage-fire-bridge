@@ -472,7 +472,7 @@ Feature: Live Message Sync
   # TSM006: When a Sync Call Fails
   #---------------------------------------------------------------------------
 
-  @TS017 @errorPath @status_pending
+  @TS017 @errorPath @status_done
   Scenario: Sync calls that fail with a server error partway through a backlog are retried with growing gaps from the first unstored text, and nothing is lost or stored twice
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -492,7 +492,7 @@ Feature: Live Message Sync
     Then within 10 seconds the cloud copy holds every one of the 451 texts, each exactly once under its Messages ID
     And the test reader never saw a text appear before every earlier-written text was present
 
-  @TS018 @errorPath @status_pending
+  @TS018 @errorPath @status_done
   Scenario: A sync call refused because the app's session expired is made again after a silent session renewal, and the text is stored once
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -505,7 +505,7 @@ Feature: Live Message Sync
     And the menu still shows "Linked"
     And the browser has not been opened
 
-  @TS019 @errorPath @status_pending
+  @TS019 @errorPath @status_done
   Scenario: A sync call refused for another API version holds the app at the API-mismatch status and sends nothing more until the versions match again
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -527,7 +527,7 @@ Feature: Live Message Sync
     And the test reader saw them appear in that order
     And "Before the redeploy" is still stored exactly once, with the same updatedAt as before
 
-  @TS020 @errorPath @status_pending
+  @TS020 @errorPath @status_done
   Scenario: A sync call the bridge never answers is given up after the sync call timeout and made again, and every text arrives once the bridge answers
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"

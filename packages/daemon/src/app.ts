@@ -404,6 +404,8 @@ export class BridgeApp {
     try {
       const tokens = await refreshStoredSession({ baseUrl: bridge.baseUrl, keychain: this.keychain, logger, fetch });
       const receivedAtMs = Date.now();
+      // A sync call refused for another API version meanwhile holds the app at that status.
+      if (this.latest?.state === 'apiMismatch') return;
       if (this.running && !this.link) this.link = await this.openLiveLink(tokens);
       if (!this.running) return;
       this.accessToken = tokens.access_token;
@@ -432,20 +434,16 @@ export class BridgeApp {
     if (unusable === 'keychainLocked') this.holdUntilUnlocked();
     else if (unusable === 'signedOut') await this.endSignIn({ state: 'signedOut' });
     else if (isBridgeRefusal(error)) await this.endSignIn({ state: 'signedOut', reason: 'bridgeEnded' });
-    else if (error instanceof ApiVersionMismatchError) this.holdAtApiMismatch(error);
+    else if (error instanceof ApiVersionMismatchError) await this.holdAtApiMismatch(error);
     else this.retryAfterOutage();
   }
 
-  // Every end of a sign-in while the app runs comes here, and none opens the browser: no refresh or retry stays armed,
-  // the link closes (its listener, then its Firebase sign-in), and the menu shows Signed out. When the bridge ended the
-  // sign-in, the whole Keychain item goes, registration and tokens, so "Sign In…" registers again: a revoked
-  // registration cannot be reused. Once stopped (even mid-refresh), the menu is left as it is.
+  // Every end of a sign-in while the app runs comes here, and none opens the browser: the link closes, and the menu
+  // shows Signed out. When the bridge ended the sign-in, the whole Keychain item goes, registration and tokens, so
+  // "Sign In…" registers again: a revoked registration cannot be reused. Once stopped (even mid-refresh), the menu is
+  // left as it is.
   private async endSignIn(status: SignedOutStatus): Promise<void> {
-    clearTimeout(this.refreshTimer);
-    this.refreshTimer = undefined;
-    const link = this.link;
-    this.link = undefined;
-    await link?.close();
+    await this.closeLink();
     if (status.reason === 'bridgeEnded') await this.forgetCredential();
     if (this.running) this.updateStatus(status);
   }
@@ -471,9 +469,20 @@ export class BridgeApp {
     if (this.running) this.updateStatus({ state: 'keychainLocked' });
   }
 
-  // The bridge refused the link for another API version: publish so, and arm nothing. Once stopped, the menu is left as it is.
-  private holdAtApiMismatch(error: ApiVersionMismatchError): void {
+  // No refresh or retry stays armed, and the link closes (its listener, then its Firebase sign-in).
+  private async closeLink(): Promise<void> {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    const link = this.link;
+    this.link = undefined;
+    await link?.close();
+  }
+
+  // The bridge refused the link or a sync call for another API version: publish so (which stops message sync), and
+  // close any link. Once stopped, the menu is left as it is.
+  private async holdAtApiMismatch(error: ApiVersionMismatchError): Promise<void> {
     if (this.running) this.updateStatus(apiMismatchStatus(error));
+    await this.closeLink();
   }
 
   // The outage is named by whether the Mac has a network, and published only when that changes, so a retry that
@@ -504,7 +513,7 @@ export class BridgeApp {
   private startMessageSync(): void {
     const { messageSync, bridge, logger } = this.options;
     if (messageSync === undefined || this.messageSync !== undefined) return;
-    const sync = new MessageSync({ ...messageSync, bridgeUrl: bridge.baseUrl, logger, push: (input) => this.pushMessages(input) });
+    const sync = new MessageSync({ ...messageSync, bridgeUrl: bridge.baseUrl, logger, push: (input, signal) => this.pushMessages(input, signal) });
     this.messageSync = sync;
     void this.messageSyncStopped.then(() => {
       // Unless it was stopped meanwhile.
@@ -519,10 +528,15 @@ export class BridgeApp {
     await this.messageSyncStopped;
   }
 
-  private async pushMessages(input: PushMessagesInput): Promise<void> {
+  private async pushMessages(input: PushMessagesInput, signal: AbortSignal): Promise<void> {
     const accessToken = this.accessToken;
     if (accessToken === undefined) throw new Error('not linked');
-    await this.withRenewedSession(accessToken, (token) => pushMessages(this.bridgeCall(token), input));
+    await this.withRenewedSession(accessToken, (token) => pushMessages(this.bridgeCall(token), input, signal)).catch((error: unknown) => {
+      if (error instanceof ApiVersionMismatchError) {
+        void this.holdAtApiMismatch(error).catch((closeError: unknown) => this.options.logger.error(failureLine('closing the link', closeError)));
+      }
+      throw error;
+    });
   }
 
   // Shows this alert and resolves with the index of the button the owner chose; while another alert is open, shows
