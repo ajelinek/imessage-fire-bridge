@@ -90,7 +90,7 @@ const FIRESTORE_EMULATOR_API = `http://${FIRESTORE_EMULATOR.host}:${FIRESTORE_EM
 const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/${BRIDGE_DATABASE_ID}/documents`;
 // The emulators' admin credential (bypasses security rules).
 const EMULATOR_OWNER_HEADERS = { authorization: 'Bearer owner' };
-// The suite stores well under this many documents in one collection (client records, outbox); listing them is one page.
+// Documents asked for per page of a listing (the emulator may return fewer, with a token for the next page).
 const RECORD_PAGE_SIZE = 1_000;
 const AUTH_EMULATOR_ADMIN = `${AUTH_EMULATOR_URL}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
 const EMULATOR_OWNER_GOOGLE: GoogleAccount = { sub: 'emulator-owner-google', email: 'owner@bridge.test' };
@@ -581,12 +581,18 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1_000);
 }
 
-/** Every document in this bridge collection, as the Firestore emulator lists it (name, fields and update time). */
+/** Every document in this bridge collection, as the Firestore emulator lists it (name, fields and update time), page by page. */
 export async function collectionDocuments(collection: string): Promise<FirestoreDocument[]> {
-  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${collection}?pageSize=${RECORD_PAGE_SIZE}`, { headers: EMULATOR_OWNER_HEADERS });
-  if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
-  const { documents = [], nextPageToken } = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
-  if (nextPageToken) throw new Error(`more than ${RECORD_PAGE_SIZE} ${collection} documents`);
+  const documents: FirestoreDocument[] = [];
+  let pageToken: string | undefined;
+  do {
+    const query = new URLSearchParams({ pageSize: String(RECORD_PAGE_SIZE), ...(pageToken && { pageToken }) });
+    const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${collection}?${query}`, { headers: EMULATOR_OWNER_HEADERS });
+    if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
+    const page = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
+    documents.push(...(page.documents ?? []));
+    pageToken = page.nextPageToken;
+  } while (pageToken);
   return documents;
 }
 

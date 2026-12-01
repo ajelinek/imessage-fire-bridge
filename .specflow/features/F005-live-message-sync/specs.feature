@@ -202,7 +202,7 @@ Feature: Live Message Sync
   # TSM004: Catching Up After a Pause
   #---------------------------------------------------------------------------
 
-  @TS006 @happyPath @status_pending
+  @TS006 @happyPath @status_done
   Scenario Outline: Texts that arrive while <pause> all reach the cloud copy in order once <resume>, with no gap and no duplicate
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567" and an iMessage group chat named "Hiking Crew"

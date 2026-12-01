@@ -8,9 +8,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { deleteApp, initializeApp } from 'firebase/app';
+import { collection, connectFirestoreEmulator, getFirestore, onSnapshot } from 'firebase/firestore';
 import { expect, vi } from 'vitest';
+import { BRIDGE_DATABASE_ID, WEB_CONFIG } from '../../function/src/web-config.js';
 import { collectionDocuments, deleteDocuments, type FirestoreDocument } from '../../function/test/support.js';
 import type { AppOptions } from '../src/app.js';
+import { bridgeTarget, type BridgeTarget } from '../src/bridge.js';
 
 /** A chat row in the fixture chat.db, with the handles linked to it. */
 export type FixtureChat = { rowid: number; guid: string; service: string; handles: FixtureHandle[] };
@@ -20,12 +24,17 @@ export type WrittenMessage = { rowid: number; guid: string; sentAtMs: number; wr
 export type ContactCard = { first?: string; last?: string; organization?: string; phones?: string[]; emails?: string[] };
 /** A synced document's fields as plain values: timestamps as Dates, integers as numbers. */
 export type SyncedDocument = Record<string, unknown>;
+/**
+ * A test reader watching the cloud copy: an administrator listener on the messages collection, recording the message
+ * IDs present in each snapshot it got, in order, and how many times each message ID was added.
+ */
+export type CloudCopyReader = { snapshots: Set<string>[]; added: Map<string, number>; close(): Promise<void> };
 /** The Mac the app syncs from: its Messages database, Contacts, and the app's own data folder, all in temp folders. */
 export type MacFixture = {
   messages: FixtureMessages;
   contacts: FixtureContacts;
   /** The launch option that points the app at these folders. */
-  appOptions: Pick<AppOptions, 'messageSync'>;
+  appOptions: Required<Pick<AppOptions, 'messageSync'>>;
 };
 /**
  * A message's text column (null when Messages keeps the text only in attributedBody), its attributedBody blob, whether it
@@ -73,6 +82,8 @@ const ADDRESS_BOOK_SCHEMA = `
   CREATE TABLE ZABCDPHONENUMBER (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZFULLNUMBER TEXT);
   CREATE TABLE ZABCDEMAILADDRESS (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZADDRESS TEXT);
 `;
+// The Firestore emulator's administrator token: a listener with it bypasses the security rules.
+const EMULATOR_ADMIN_TOKEN = 'owner';
 // Within this long of a row's write, its message is in the cloud copy (F005).
 const SYNC_BUDGET_MS = 5_000;
 
@@ -232,6 +243,36 @@ export async function withMacFixture(body: (mac: MacFixture) => Promise<void>): 
 /** Deletes every document in the cloud copy (messages and chats), so a test starts from an empty one. */
 export async function clearCloudCopy(): Promise<void> {
   for (const collection of ['messages', 'chats']) await deleteDocuments(await collectionDocuments(collection));
+}
+
+/** Starts a test reader on the cloud copy's messages; resolves once it has its first snapshot. */
+export async function watchCloudCopy(): Promise<CloudCopyReader> {
+  const app = initializeApp(WEB_CONFIG, `test-reader-${randomUUID()}`);
+  const db = getFirestore(app, BRIDGE_DATABASE_ID);
+  const { host, port } = (bridgeTarget('emulator').emulators as NonNullable<BridgeTarget['emulators']>).firestore;
+  connectFirestoreEmulator(db, host, port, { mockUserToken: EMULATOR_ADMIN_TOKEN });
+  const snapshots: Set<string>[] = [];
+  const added = new Map<string, number>();
+  let unsubscribe = (): void => {};
+  await new Promise<void>((resolve, reject) => {
+    unsubscribe = onSnapshot(
+      collection(db, 'messages'),
+      (snapshot) => {
+        for (const { type, doc } of snapshot.docChanges()) if (type === 'added') added.set(doc.id, (added.get(doc.id) ?? 0) + 1);
+        snapshots.push(new Set(snapshot.docs.map(({ id }) => id)));
+        resolve();
+      },
+      reject,
+    );
+  });
+  return {
+    snapshots,
+    added,
+    close: async () => {
+      unsubscribe();
+      await deleteApp(app);
+    },
+  };
 }
 
 /** Every document in this cloud-copy collection, by document id, as plain values. */

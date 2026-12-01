@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { app, dialog, Menu, nativeImage, net, shell, Tray, type NativeImage } from 'electron';
+import { app, dialog, Menu, nativeImage, net, powerMonitor, shell, Tray, type NativeImage } from 'electron';
 import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { consoleLogger, failureLine } from './logger.js';
@@ -27,6 +27,7 @@ async function start(): Promise<void> {
       messagesDir: join(homedir(), 'Library', 'Messages'),
       contactsDir: join(homedir(), 'Library', 'Application Support', 'AddressBook'),
       userDataDir: app.getPath('userData'),
+      power: powerMonitor,
     },
   });
   const intents: MenuIntents = {

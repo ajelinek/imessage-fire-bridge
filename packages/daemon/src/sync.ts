@@ -1,6 +1,6 @@
 // Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's
-// cloud copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, and starting (becoming
-// Linked). One pass runs at a time; a trigger during a pass queues one more. Each pass reads the rows after the
+// cloud copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming
+// Linked) and waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a pass queues one more. Each pass reads the rows after the
 // watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still passes
 // them), and sends the rest with their chats in chunks, one call at a time; the watermark advances, and is saved, only
 // once the bridge has confirmed a call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing
@@ -15,8 +15,16 @@ import { ApiVersionMismatchError, BridgeRefusalError } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { isOneTimeCode } from './one-time-code.js';
 
-/** Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, which tests set. */
-export type MessageSyncPaths = { messagesDir: string; contactsDir: string; userDataDir: string; pollMs?: number };
+/** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
+export type PowerEvents = {
+  on(event: 'suspend' | 'resume', listener: () => void): unknown;
+  removeListener(event: 'suspend' | 'resume', listener: () => void): unknown;
+};
+/**
+ * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, which tests
+ * set; and the system's power notices (no sleep hold when omitted).
+ */
+export type MessageSyncPaths = { messagesDir: string; contactsDir: string; userDataDir: string; pollMs?: number; power?: PowerEvents };
 export type MessageSyncOptions = MessageSyncPaths & {
   /** The bridge the watermark belongs to. */
   bridgeUrl: URL;
@@ -54,6 +62,16 @@ export class MessageSync {
   private passing: Promise<void> | undefined;
   private queued = false;
   private stopped = false;
+  // While the Mac sleeps: triggers are ignored, and a pass in progress stops after its current call.
+  private suspended = false;
+  private readonly suspend = (): void => {
+    this.suspended = true;
+  };
+  // Waking from sleep releases the triggers and starts a pass for the rows written meanwhile.
+  private readonly resume = (): void => {
+    this.suspended = false;
+    this.trigger();
+  };
 
   constructor(private readonly options: MessageSyncOptions) {
     this.contacts = new ContactsBook(options.contactsDir);
@@ -65,23 +83,27 @@ export class MessageSync {
     this.options.logger.info(`message sync started after ROWID ${this.watermark ?? '-'}`);
     this.attempt('watching the Messages folder', () => this.watchMessages());
     this.pollTimer = setInterval(() => this.trigger(), this.options.pollMs ?? SAFETY_POLL_MS);
+    this.options.power?.on('suspend', this.suspend);
+    this.options.power?.on('resume', this.resume);
     // The file watches only take effect once the event loop next polls, so the first pass waits for that: a row
     // written meanwhile is then read by the pass, and any later one fires a watch.
     setImmediate(() => this.trigger());
   }
 
-  /** Stops the watch, the poll and any queued pass, and waits for the pass in progress. */
+  /** Stops the watch, the poll, the power notices and any queued pass, and waits for the pass in progress. */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.options.power?.removeListener('suspend', this.suspend);
+    this.options.power?.removeListener('resume', this.resume);
     for (const watcher of this.watchers.values()) watcher.close();
     clearInterval(this.pollTimer);
     clearTimeout(this.debounceTimer);
     await this.passing;
   }
 
-  /** Runs a pass now, or once the pass in progress ends. */
+  /** Runs a pass now, or once the pass in progress ends; nothing while stopped or asleep. */
   trigger(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.suspended) return;
     if (this.passing) {
       this.queued = true;
       return;
@@ -98,7 +120,7 @@ export class MessageSync {
       } catch (error) {
         this.options.logger.error(syncFailureLine(error));
       }
-    } while (this.queued && !this.stopped);
+    } while (this.queued && !this.stopped && !this.suspended);
   }
 
   private async pass(): Promise<void> {
@@ -109,7 +131,7 @@ export class MessageSync {
       if (chunk.input) await this.sendChunk(chunk, chunk.input);
       this.watermark = chunk.lastRowid;
       this.saveWatermark(chunk.lastRowid);
-      if (!chunk.more || this.stopped) return;
+      if (!chunk.more || this.stopped || this.suspended) return;
     }
   }
 
