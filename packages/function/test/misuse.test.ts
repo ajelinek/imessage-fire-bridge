@@ -3,7 +3,8 @@
 // Intended: the genuine token survives a code replay, as stateless tokens cannot be revoked.
 // F003 TSM007: a caller that misuses the bridge's Firebase sign-in exchange (/firebase-token) gets no sign-in token and
 // creates no account, while the Mac app's own access token still gets the owner's sign-in.
-// F004 (overview acceptance): a sign-in code issued before the owner revoked its client is refused at the exchange.
+// F004 TS012: a sign-in code issued before the owner revoked its client is refused at the exchange, the app's list drops
+// the client, and only a fresh consent with its existing registration brings it back.
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { SignJWT } from 'jose';
@@ -11,11 +12,14 @@ import { API_VERSION } from '../src/api-contract.js';
 import {
   authorizeWith,
   callTool,
+  clientRecordId,
+  clientRecords,
   type Connection,
   connectWith,
   EMULATOR_OWNER_UID,
   emulatorAccountUids,
   exchangeCode,
+  exchangeForTokens,
   expectInvalidGrant,
   expectInvalidToken,
   expectNotSignedIn,
@@ -27,6 +31,8 @@ import {
   postMcp,
   PUBLIC_BASE_URL,
   randomVerifier,
+  refreshTokens,
+  registerClient,
   requestFirebaseToken,
   restoreEmulatorOwner,
 } from './support.js';
@@ -128,22 +134,41 @@ test.each(LINK_MISUSES)("a caller that $misuse at the bridge's Firebase sign-in 
   await (await ownerClaimSession(app.tokens.access_token)).close();
 });
 
-test('a client that exchanges a sign-in code issued before the owner revoked it gets a sign-in failure and no tokens @errorPath', async () => {
-  // Given a client has connected for the bridge's base address, as the Mac app does.
+test('a sign-in code issued before the owner revoked Claude Code is refused at the exchange, and only a fresh consent brings it back @TS012 @errorPath', async () => {
+  // Given the owner's account exists and is enabled, and Claude Code is connected.
+  await restoreEmulatorOwner();
   const idToken = await ownerIdToken();
-  const client = await connectWith(idToken, PUBLIC_BASE_URL);
-  // And the owner has approved a new sign-in for it, whose code it has not exchanged yet.
-  const staleCode = await authorizeWith(client.clientId, idToken, PUBLIC_BASE_URL);
-  // And the owner has then revoked the client, from its own row as the Mac app's menu does.
-  await revokeItself(client.tokens.access_token);
+  const claudeCode = await registerClient('Claude Code');
+  await exchangeForTokens(claudeCode, await authorizeWith(claudeCode, idToken));
+  const claudeCodeId = clientRecordId(claudeCode);
+  // And the owner has approved a new sign-in for Claude Code, which holds its sign-in code without exchanging it.
+  const staleCode = await authorizeWith(claudeCode, idToken);
+  // And the app is linked as the owner, and its list names Claude Code.
+  const app = await connectWith(idToken, PUBLIC_BASE_URL);
+  expect(await listedAppIds(app)).toContain(claudeCodeId);
+  // And the owner has then revoked Claude Code, as the menu does.
+  await revokeListedApp(app, claudeCodeId);
 
-  // When the client exchanges that code.
-  const response = await exchangeCode(client.clientId, staleCode);
+  // When Claude Code exchanges that sign-in code, with its PKCE verifier, for tokens.
+  const response = await exchangeCode(claudeCode, staleCode);
 
-  // Then it is refused with a sign-in failure saying the owner signed it out, and no tokens are issued.
+  // Then it is refused with a sign-in failure saying the owner signed it out, and it is issued no tokens.
   await expectSignedOut(response.clone());
   const reply = (await response.json()) as Record<string, unknown>;
   for (const key of ISSUED_OR_RUN) expect(reply).not.toHaveProperty(key);
+  // And the connected-apps list the bridge gives the app does not name Claude Code.
+  expect(await listedAppIds(app)).not.toContain(claudeCodeId);
+
+  // When Claude Code starts sign-in again using its existing registration (no new one is created), the owner approves
+  // it, and Claude Code exchanges the new sign-in code.
+  const registrations = (await clientRecords()).length;
+  const tokens = await exchangeForTokens(claudeCode, await authorizeWith(claudeCode, idToken));
+  expect(await clientRecords()).toHaveLength(registrations);
+
+  // Then Claude Code's tool call with its new access token confirms the caller is the owner.
+  expect(await callTool(tokens.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId: claudeCode });
+  // And the connected-apps list the bridge gives the app names Claude Code again.
+  expect(await listedAppIds(app)).toContain(claudeCodeId);
 });
 
 /** The owner approves the client again, and the client exchanges that new code with a verifier it never sent. */
@@ -161,16 +186,26 @@ function forgedAccessToken(clientId: string, audience = MCP_URL): Promise<string
     .sign(randomBytes(32));
 }
 
-/** Revokes the connected app this base-address access token belongs to: lists the apps as the Mac app does and revokes the caller's own. */
-async function revokeItself(accessToken: string): Promise<void> {
-  const authorization = `Bearer ${accessToken}`;
-  const listUrl = new URL(`/connected-apps?apiVersion=${API_VERSION}`, PUBLIC_BASE_URL);
-  const { apps } = (await (await fetch(listUrl, { headers: { authorization } })).json()) as { apps: { id: string; isThisCaller: boolean }[] };
-  const id = apps.find((app) => app.isThisCaller)?.id;
-  const revoked = await fetch(new URL('/connected-apps/revoke', PUBLIC_BASE_URL), {
+/** The record ids in the connected-apps list the bridge gives the app, as the Mac app lists them. */
+async function listedAppIds(app: Connection): Promise<string[]> {
+  const response = await fetch(new URL(`/connected-apps?apiVersion=${API_VERSION}`, PUBLIC_BASE_URL), { headers: await appAuthorization(app) });
+  expect(response.status).toBe(200);
+  const { apps } = (await response.json()) as { apps: { id: string }[] };
+  return apps.map(({ id }) => id);
+}
+
+/** The app revokes the connected app with this record id, as the Mac app's menu does. */
+async function revokeListedApp(app: Connection, id: string): Promise<void> {
+  const response = await fetch(new URL('/connected-apps/revoke', PUBLIC_BASE_URL), {
     method: 'POST',
-    headers: { authorization, 'content-type': 'application/json' },
+    headers: { ...(await appAuthorization(app)), 'content-type': 'application/json' },
     body: JSON.stringify({ apiVersion: API_VERSION, id }),
   });
-  expect(revoked.status).toBe(200);
+  expect(response.status).toBe(200);
+}
+
+/** The app's bearer header after it refreshes its tokens, as the emulator's access tokens outlive few steps (5 s). */
+async function appAuthorization(app: Connection): Promise<{ authorization: string }> {
+  app.tokens = await refreshTokens(app.clientId, app.tokens.refresh_token);
+  return { authorization: `Bearer ${app.tokens.access_token}` };
 }

@@ -327,7 +327,7 @@ Feature: Connected Apps and Revocation
       | Claude      | publishes its identity document | its published identity URL  |
       | Claude Code | registered itself               | its existing registration   |
 
-  @TS012 @errorPath @status_pending
+  @TS012 @errorPath @status_done
   Scenario: A sign-in code issued before the owner revoked the app is refused at the exchange, and only a fresh consent brings it back
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
