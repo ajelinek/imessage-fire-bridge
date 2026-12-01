@@ -43,7 +43,7 @@ An AI client adds the bridge's URL as a connector, signs in as the owner, and ca
 
 ---
 
-### 🔵 F003 — Mac App Sign-In and Live Link
+### 🟢 F003 — Mac App Sign-In and Live Link
 
 The owner builds the menu-bar app from source; it starts at login, signs in once, and stays linked to the bridge.
 
