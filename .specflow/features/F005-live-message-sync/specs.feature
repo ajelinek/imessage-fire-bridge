@@ -33,7 +33,8 @@
 # database, as the app sees Contacts it has no access to; "the Contacts can be read again" puts the database back.
 # A card "renamed" or "deleted" in the Contacts is changed in the fixture AddressBook database.
 # "The cloud copy" is the bridge's messages and chats collections on the Firestore emulator, read by the test as an
-# administrator. "Within 5 seconds" is timed from the moment the row is written. A field the step does not name is
+# administrator. "Within 5 seconds" is timed from the moment the row is written. "About N seconds" is no sooner
+# than N seconds and within N+2 seconds (the debounce plus the call's time). A field the step does not name is
 # not checked by that step. "The time the row was written" is the row's sent time to the millisecond.
 # "The Mac sleeps" emits the app's system suspend notice and holds the app's file watch and safety poll, as macOS
 # suspends the process; rows written meanwhile wait. "The Mac wakes" releases them and emits the system resume
@@ -45,7 +46,7 @@
 # output for the scenario. "Sentinel" values are unique strings the test generates and then searches for.
 # "The owner-claim session" is F003's: a Firebase sign-in with the token the bridge mints for the app's access token.
 #
-# Failing sync calls (TSM004, TSM006) go through the test stand-in in front of the Hosting emulator, as in F004, and
+# Failing sync calls (TSM004, TSM006) and TS021's recorded call go through the test stand-in in front of the Hosting emulator, as in F004, and
 # apply only to the app's sync calls (/trpc): every other bridge call keeps reaching the bridge. "The bridge answers
 # the app's sync calls with a server error" answers them with a server error (5xx); "the bridge holds the app's sync
 # calls" accepts them and never answers or forwards them; "the bridge has moved to an API version one above the
@@ -53,8 +54,8 @@
 # bridge's next answer to the app's sync call is a sign-in failure for an expired access token" is given once,
 # without reaching the bridge. The matching "... again" or "back on the app's API version" step ends each. "The Mac
 # has no network" and "the bridge stops answering" are F003's stand-ins and cover every call. "The app's sync calls"
-# are read from the stand-in's record of each sync call the app made or tried: when, its body size in bytes, and the
-# ROWIDs of the messages it carried. "The sync call timeout" is the app's 60 seconds, shortened to 5 seconds for TS020.
+# are read from the stand-in's record of each sync call the app made or tried: when, its body (the bytes as sent) and
+# size in bytes, and the ROWIDs of the messages it carried; TS021 resends a recorded body. "The sync call timeout" is the app's 60 seconds, shortened to 5 seconds for TS020.
 # The safety poll is lengthened in TSM006 and TSM007 too, as in TSM004; the retry backoff (5 seconds, doubling) is
 # not shortened.
 # "The test sends a sync call" (TS015, TS016) is a tRPC sync.pushMessages call the test sends straight to the
@@ -62,7 +63,10 @@
 # message and its chat as the app would build them. "Claude Code" is a test MCP client connected through the F002
 # sign-in, as in F004. "The access token of an app the owner revoked" is an access token for the bridge's public
 # address, minted for the test with the emulator bridge's signing key for a registration that has since been revoked,
-# with a lifetime longer than the scenario. "Contains no part of a sentinel" means no run of 8 or more of its
+# with a lifetime longer than the scenario. "The app's test token" is the same kind of token for the app's own
+# registration (the emulator access token lasts only 5 seconds): minted for the test with the emulator bridge's
+# signing key, with a lifetime longer than the scenario, and used for every call the test sends as the app (TS015,
+# TS016, TS021). "Contains no part of a sentinel" means no run of 8 or more of its
 # characters.
 #
 # Interpretations (not blocking): the owner's own messages carry no sender handle and no sender name, since the
@@ -70,11 +74,12 @@
 # service is not asserted for SMS groups.
 # Round 2: F005 adds no menu status for sync (overview, Out of Scope "Menu changes"), so a sync call failing with a
 # server error, no answer or a timeout leaves the menu as F003's link has it (TS017 asserts "Linked"); only a 409
-# (F003's API-mismatch status) and a refused session refresh (F003's "Signed out") change it. The overview's "when
-# Contacts can't be read, every name is null" applies to the names the app reads: a message synced meanwhile has
-# senderName null, a chat first stored meanwhile has null names, and a chat already in the cloud copy keeps the
-# participant names and displayName stored for it (round-1 advisory 3). A text longer than the bridge's
-# 100,000-character limit is stored with text null (TS008), as a malformed blob's is, so it never stalls sync.
+# (F003's API-mismatch status) and a refused session refresh (F003's "Signed out") change it. Sync stops while the
+# menu is not Linked (overview), and the menu may leave Linked before the first sync attempt, so no scenario asserts
+# that an attempt was made or how many. TS011 follows the overview's "when Contacts can't be read" criterion (round-1 advisory 3). TS011 does not
+# assert a group renamed during the outage; the overview has its displayName still come from chat.db. A text longer
+# than the bridge's 100,000-character limit is stored with text null (TS008), as a malformed blob's is, so it never
+# stalls sync.
 #
 # Coverage: Balanced (round 2). Round 1 (TS001-TS007) covered the happy paths. Round 2 adds the decoder fallback and
 # malformed blobs, the text-length limit, Apple-epoch seconds, Contacts changes and unreadable Contacts, catch-up
@@ -191,15 +196,15 @@ Feature: Live Message Sync
     Then within 5 seconds the cloud copy holds both messages in that chat, each exactly once
     And the first message has text <text>
     And "Next one" has text "Next one"
-    And the app's log holds no text from either message
+    And the app's log holds <logged>, and no text from either message
 
     Examples:
-      | form                                                  | stored                                                                                                       | text                       |
-      | whose attributed body can't be decoded                 | with "Fallback text" in the text column and the malformed reference blob as its attributed body              | "Fallback text"            |
-      | with a malformed attributed body and no text column    | with a NULL text column and the malformed reference blob as its attributed body                              | null                       |
-      | whose attributed body holds no text                    | with a NULL text column and the tiny non-text reference blob as its attributed body                          | null                       |
-      | at the bridge's 100,000-character limit                | of exactly 100,000 characters in the text column                                                             | all 100,000 characters     |
-      | longer than the bridge's 100,000-character limit       | of 100,001 characters in the text column                                                                     | null                       |
+      | form                                                  | stored                                                                                                       | text                       | logged                                                                      |
+      | whose attributed body can't be decoded                 | with "Fallback text" in the text column and the malformed reference blob as its attributed body              | "Fallback text"            | no line counting a message stored without its text                         |
+      | with a malformed attributed body and no text column    | with a NULL text column and the malformed reference blob as its attributed body                              | null                       | a line counting 1 message stored without its text, with its ROWID          |
+      | whose attributed body holds no text                    | with a NULL text column and the tiny non-text reference blob as its attributed body                          | null                       | a line counting 1 message stored without its text, with its ROWID          |
+      | at the bridge's 100,000-character limit                | of exactly 100,000 characters in the text column                                                             | all 100,000 characters     | no line counting a message stored without its text                         |
+      | longer than the bridge's 100,000-character limit       | of 100,001 characters in the text column                                                                     | null                       | a line counting 1 message stored without its text, with its ROWID          |
 
   @TS009 @edgePath @status_pending
   Scenario Outline: A text whose times are written in Apple-epoch <unit> is stored with the right sent, delivered and read times
@@ -351,8 +356,7 @@ Feature: Live Message Sync
     And a test reader is watching the cloud copy
     When <outage>
     And 50 texts arrive in that chat
-    And the app's sync calls for them have failed twice
-    Then none of the 50 texts is in the cloud copy
+    Then after 5 seconds none of the 50 texts is in the cloud copy
     When <recovery>
     Then within 30 seconds the cloud copy holds every one of the 50 texts, each exactly once under its Messages ID
     And the test reader never saw a text appear before every earlier-written text was present
@@ -437,16 +441,17 @@ Feature: Live Message Sync
       | no access token, at the bridge's API version                                                 | not signed in (401)                                                        |
       | Claude Code's access token for the bridge's MCP address, at the bridge's API version         | not signed in (401)                                                        |
       | the access token of an app the owner revoked, at the bridge's API version                    | not signed in (401)                                                        |
-      | the app's access token, at an API version one above the bridge's                             | an API mismatch (409 incompatible_api_version) naming the bridge's version |
-      | the app's access token, at an API version one below the bridge's                             | an API mismatch (409 incompatible_api_version) naming the bridge's version |
-      | the app's access token, with an API version that is not a whole number                       | a bad request (400 invalid_request)                                        |
+      | the app's test token, at an API version one above the bridge's                               | an API mismatch (409 incompatible_api_version) naming the bridge's version |
+      | the app's test token, at an API version one below the bridge's                               | an API mismatch (409 incompatible_api_version) naming the bridge's version |
+      | the app's test token, with an API version that is not a whole number                         | a bad request (400 invalid_request)                                        |
 
   @TS016 @errorPath @status_pending
   Scenario Outline: A sync call with <problem> is refused as <answer>, writes nothing, and neither the answer nor the bridge's log quotes any of it
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
-    And the app holds an access token the bridge issued to it for the bridge's public address
-    When the test sends, with the app's access token at the bridge's API version, a sync call with <problem>, whose texts, handles, names and Messages IDs are sentinels
+    And the app is linked as the owner
+    And the test holds the app's test token for the bridge's public address
+    When the test sends, with the app's test token at the bridge's API version, a sync call with <problem>, whose texts, handles, names and Messages IDs are sentinels
     Then the answer is <answer>
     And the cloud copy holds no messages and no chats
     And the bridge's log holds no "sync pushed" line
@@ -562,7 +567,7 @@ Feature: Live Message Sync
     Examples:
       | replay                                                                                                                                                          |
       | the app's main process is restarted with its watermark set back to before "One", as if it stopped after the bridge stored them but before it saved the watermark |
-      | the app's last sync call is sent to the bridge again, unchanged, with the app's access token                                                                    |
+      | the app's last sync call's body is sent to the bridge again, unchanged, with the app's test token                                                                 |
 
   @TS022 @edgePath @status_pending
   Scenario Outline: A text Messages hasn't filed under a chat yet holds back the texts after it until <resolution>, so nothing arrives out of order
@@ -580,4 +585,4 @@ Feature: Live Message Sync
     Examples:
       | resolution                                                               | stored                                       | afterwards                                                                     |
       | Messages adds "Unfiled"'s chat link                                      | "Unfiled" and "Filed", each exactly once     | the test reader saw "Unfiled" appear before "Filed"                            |
-      | the app's wait for a chat link passes with no link written for "Unfiled" | only "Filed"                                 | the app's log holds a line counting 1 skipped row, with its ROWID and no text |
+      | the app's wait for a chat link passes with no link written for "Unfiled", and "+15551234567" then texts the owner "Later" | "Filed" and "Later", each exactly once, and not "Unfiled" | the app's log holds a line counting 1 skipped row, with its ROWID and no text |
