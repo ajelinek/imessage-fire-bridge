@@ -24,6 +24,10 @@ export const MEDIUM_BLOB = Buffer.from(
 );
 export const MEDIUM_TEXT = 'Ok, np, thanks for trying';
 
+// The iphone plugin's malformed and tiny non-text reference blobs (its tests/test_server.py): neither holds a text.
+export const MALFORMED_BLOB = Buffer.from('deadbeefcafebabe', 'hex');
+export const TINY_BLOB = Buffer.from('040b', 'hex');
+
 // The medium blob around its string run: up to the 0x01 0x2B marker, then the attribute run's header after the
 // string bytes, then everything after the run's length.
 const MARKER = Buffer.from([0x01, 0x2b]);

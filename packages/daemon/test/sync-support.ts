@@ -37,7 +37,8 @@ export type MacFixture = {
 /**
  * A message's text column (null when Messages keeps the text only in attributedBody), its attributedBody blob, whether it
  * has an attachment (cache_has_attachments), its service column when it is not the chat's, and the member who sent it
- * (a handle ID in the chat) when it is not the chat's first.
+ * (a handle ID in the chat) when it is not the chat's first; its delivered and read times, and the unit its times are
+ * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them).
  */
 type MessageOptions = {
   text: string | null;
@@ -47,15 +48,23 @@ type MessageOptions = {
   fromMe?: boolean;
   from?: string;
   sentAtMs?: number;
+  deliveredAtMs?: number;
+  readAtMs?: number;
+  timeUnit?: AppleTimeUnit;
 };
+/** The unit of chat.db's times: Apple-epoch nanoseconds, or seconds in older rows. */
+export type AppleTimeUnit = 'nanoseconds' | 'seconds';
 /** A value node:sqlite binds to a statement parameter or reads from a column. */
 type SqlValue = string | number | bigint | Uint8Array | null;
 /** A message row's own columns, by chat.db's column names. */
 type RowColumns = Record<string, SqlValue>;
+/** A row's sent time (now unless given) and the unit its times are written in. */
+type RowTimes = { sentAtMs?: number; unit?: AppleTimeUnit };
 
-// chat.db's times are nanoseconds from 2001-01-01 (Apple epoch).
+// chat.db's times are nanoseconds (or, in older rows, seconds) from 2001-01-01 (Apple epoch).
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
 const NS_PER_MS = 1_000_000n;
+const MS_PER_SECOND = 1000;
 // chat.style for a one-to-one chat and for a group.
 const ONE_TO_ONE_STYLE = 45;
 const GROUP_STYLE = 43;
@@ -121,9 +130,18 @@ export class FixtureMessages {
    * owner (is_from_me; as on the Mac, its handle_id is still the other person's), on the chat's service unless given.
    * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given.
    */
-  write(chat: FixtureChat, { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs }: MessageOptions): WrittenMessage {
-    const columns = { text, attributedBody: attributedBody ?? null, service, cache_has_attachments: attachment ? 1 : 0, is_from_me: fromMe ? 1 : 0 };
-    return this.row(chat, from, columns, sentAtMs);
+  write(chat: FixtureChat, options: MessageOptions): WrittenMessage {
+    const { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs, deliveredAtMs, readAtMs, timeUnit = 'nanoseconds' } = options;
+    const columns = {
+      text,
+      attributedBody: attributedBody ?? null,
+      service,
+      cache_has_attachments: attachment ? 1 : 0,
+      is_from_me: fromMe ? 1 : 0,
+      date_delivered: appleTime(deliveredAtMs, timeUnit),
+      date_read: appleTime(readAtMs, timeUnit),
+    };
+    return this.row(chat, from, columns, { sentAtMs, unit: timeUnit });
   }
 
   /**
@@ -203,16 +221,17 @@ export class FixtureMessages {
   }
 
   // A row in this chat as Messages writes one: the next ROWID, a new Messages ID, the sender's handle, the chat's
-  // service, the sent time (now unless given) in Apple-epoch nanoseconds, the given columns, and its chat link.
-  private row(chat: FixtureChat, from: string | FixtureHandle | undefined, columns: RowColumns, sentAtMs?: number): WrittenMessage {
+  // service, the sent time (now unless given) in Apple-epoch nanoseconds unless given another unit, the given columns,
+  // and its chat link (dated in nanoseconds).
+  private row(chat: FixtureChat, from: string | FixtureHandle | undefined, columns: RowColumns, { sentAtMs, unit = 'nanoseconds' }: RowTimes = {}): WrittenMessage {
     const writtenAtMs = Date.now();
     const sent = sentAtMs ?? writtenAtMs;
     const guid = randomUUID().toUpperCase();
     const sender = typeof from === 'object' ? from : this.member(chat, from);
-    const values: RowColumns = { guid, handle_id: sender.rowid, service: chat.service, date: appleNanoseconds(sent), ...columns };
+    const values: RowColumns = { guid, handle_id: sender.rowid, service: chat.service, date: appleTime(sent, unit), ...columns };
     const names = Object.keys(values);
     const rowid = this.insert(`INSERT INTO message (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`, ...Object.values(values));
-    this.db.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)').run(chat.rowid, rowid, appleNanoseconds(sent));
+    this.db.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)').run(chat.rowid, rowid, appleTime(sent, 'nanoseconds'));
     return { rowid, guid, sentAtMs: sent, writtenAtMs };
   }
 
@@ -315,9 +334,11 @@ export function remainingBudgetMs(sinceMs: number, budgetMs: number): number {
   return Math.max(0, sinceMs + budgetMs - Date.now());
 }
 
-/** An epoch-ms time as chat.db stores it: Apple-epoch nanoseconds. */
-function appleNanoseconds(epochMs: number): bigint {
-  return BigInt(epochMs - APPLE_EPOCH_MS) * NS_PER_MS;
+/** An epoch-ms time as chat.db stores it, in Apple-epoch nanoseconds or whole seconds; 0 when there is none. */
+function appleTime(epochMs: number | undefined, unit: AppleTimeUnit): bigint {
+  if (epochMs === undefined) return 0n;
+  const sinceEpochMs = epochMs - APPLE_EPOCH_MS;
+  return unit === 'seconds' ? BigInt(Math.floor(sinceEpochMs / MS_PER_SECOND)) : BigInt(sinceEpochMs) * NS_PER_MS;
 }
 
 /** Asserts this value is a stored time within [fromMs, toMs]. */

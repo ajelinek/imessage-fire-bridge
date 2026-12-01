@@ -18,9 +18,10 @@ import {
   waitForMenuLines,
   withLaunchedApp,
   withMacFixture,
+  type AppleTimeUnit,
   type SwitchableBridge,
 } from './support.js';
-import { attributedBody, MEDIUM_BLOB, MEDIUM_TEXT, SHORT_BLOB, SHORT_TEXT, textOfBytes } from './attributed-body-fixtures.js';
+import { attributedBody, MALFORMED_BLOB, MEDIUM_BLOB, MEDIUM_TEXT, SHORT_BLOB, SHORT_TEXT, textOfBytes, TINY_BLOB } from './attributed-body-fixtures.js';
 
 // The owner's reply comes this long after Jane's text (its sent time; the test does not wait).
 const REPLY_AFTER_MS = 30_000;
@@ -35,14 +36,36 @@ const TEXT_70000_BYTES = textOfBytes(70_000);
 const PHOTO = { text: ATTACHMENT_PLACEHOLDER, attachment: true };
 
 // @TS002's Examples: how each message is stored in chat.db (text column, attributedBody) and the text it syncs as.
-const TEXT_FORMS: { form: string; text: string | null; attributedBody?: Buffer; expected: string | null }[] = [
+const TEXT_FORMS: { form: string; text: string | null; attributedBody?: Buffer; attachment?: boolean; expected: string | null }[] = [
   { form: 'in the plain text column', text: 'Running late, 10 min ', expected: 'Running late, 10 min ' },
   { form: 'stored only in the attributed body, short', text: null, attributedBody: SHORT_BLOB, expected: SHORT_TEXT },
   { form: 'stored only in the attributed body, medium', text: null, attributedBody: MEDIUM_BLOB, expected: MEDIUM_TEXT },
   { form: 'with emoji', text: null, attributedBody: attributedBody(EMOJI_TEXT), expected: EMOJI_TEXT },
   { form: 'longer than 127 bytes', text: null, attributedBody: attributedBody(TEXT_200_BYTES), expected: TEXT_200_BYTES },
   { form: 'longer than 65,535 bytes', text: null, attributedBody: attributedBody(TEXT_70000_BYTES), expected: TEXT_70000_BYTES },
-  { form: 'that is only a photo', text: PHOTO.text, expected: null },
+  { form: 'that is only a photo', ...PHOTO, expected: null },
+];
+
+// The bridge's text limit, in characters (UTF-16 code units); the texts are ASCII, so their byte and character lengths agree.
+const TEXT_AT_LIMIT = textOfBytes(100_000);
+const TEXT_OVER_LIMIT = textOfBytes(100_001);
+const NEXT_TEXT = 'Next one';
+// The app's log line counting the messages of a chunk stored without their text, by ROWID.
+const WITHHELD_LINE = /stored (\d+) messages? without (?:its|their) text: rows (.+)$/;
+// @TS008's Examples: how the first message is stored in chat.db, the text it syncs as, and whether it is counted as stored without its text.
+const TEXT_EDGES: { form: string; text: string | null; attributedBody?: Buffer; expected: string | null; withheld: boolean }[] = [
+  { form: "whose attributed body can't be decoded", text: 'Fallback text', attributedBody: MALFORMED_BLOB, expected: 'Fallback text', withheld: false },
+  { form: 'with a malformed attributed body and no text column', text: null, attributedBody: MALFORMED_BLOB, expected: null, withheld: true },
+  { form: 'whose attributed body holds no text', text: null, attributedBody: TINY_BLOB, expected: null, withheld: true },
+  { form: "at the bridge's 100,000-character limit", text: TEXT_AT_LIMIT, expected: TEXT_AT_LIMIT, withheld: false },
+  { form: "longer than the bridge's 100,000-character limit", text: TEXT_OVER_LIMIT, expected: null, withheld: true },
+];
+
+const MINUTE_MS = 60_000;
+// @TS009's Examples: the unit chat.db's times are written in, and the precision (in ms) they are stored to.
+const TIME_UNITS: { unit: AppleTimeUnit; precision: string; precisionMs: number }[] = [
+  { unit: 'nanoseconds', precision: 'millisecond', precisionMs: 1 },
+  { unit: 'seconds', precision: 'second', precisionMs: 1000 },
 ];
 
 // A service chat.db might name that the app does not know.
@@ -132,7 +155,7 @@ test("a text from Jane and the owner's reply each reach the cloud copy within se
   });
 });
 
-test.each(TEXT_FORMS)('a text $form reaches the cloud copy exactly as written @TS002 @happyPath', async ({ text, attributedBody, expected }) => {
+test.each(TEXT_FORMS)('a text $form reaches the cloud copy exactly as written @TS002 @happyPath', async ({ text, attributedBody, attachment, expected }) => {
   // Given the bridge on the emulator suite, with an empty cloud copy.
   await clearCloudCopy();
   await withMacFixture(async (mac) => {
@@ -143,7 +166,7 @@ test.each(TEXT_FORMS)('a text $form reaches the cloud copy exactly as written @T
       await linkOwner(launched);
 
       // When "+15551234567" texts the owner a message stored in this form.
-      const written = mac.messages.write(chat, { text, attributedBody });
+      const written = mac.messages.write(chat, { text, attributedBody, attachment });
 
       // Then within 5 seconds the cloud copy holds that message with its text exactly as written.
       const { document } = await syncedWithinBudget('messages', written.guid, written.writtenAtMs);
@@ -158,6 +181,64 @@ test('the long texts are the byte lengths the length prefixes need @TS002', () =
   expect([TEXT_200_BYTES, TEXT_70000_BYTES].map((text) => Buffer.byteLength(text, 'utf8'))).toEqual([200, 70_000]);
   expect([TEXT_200_BYTES, TEXT_70000_BYTES].map((text) => /^ \S.*\S  $/s.test(text))).toEqual([true, true]);
   expect(attributedBody(MEDIUM_TEXT)).toEqual(MEDIUM_BLOB);
+});
+
+test.each(TEXT_EDGES)('a text $form is stored with the right text, and the text after it still syncs @TS008 @edgePath', async ({ text, attributedBody, expected, withheld }) => {
+  // Given the bridge on the emulator suite, with an empty cloud copy.
+  await clearCloudCopy();
+  await withMacFixture(async (mac) => {
+    // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
+    const chat = mac.messages.oneToOneChat(JANE, 'iMessage');
+    // And the app is linked as the owner.
+    await withLaunchedApp(async (launched) => {
+      await linkOwner(launched);
+
+      // When "+15551234567" texts the owner a message stored in this form, and then texts "Next one".
+      const first = mac.messages.write(chat, { text, attributedBody });
+      const next = mac.messages.write(chat, { text: NEXT_TEXT });
+
+      // Then within 5 seconds the cloud copy holds both messages in that chat, each exactly once.
+      await syncedWithinBudget('messages', next.guid, first.writtenAtMs);
+      const messages = await cloudCopy('messages');
+      expect([...messages.keys()].sort()).toEqual([first.guid, next.guid].sort());
+      expect([first, next].map(({ guid }) => messages.get(guid)?.['chatGuid'])).toEqual([chat.guid, chat.guid]);
+      // And the first message has this text, and "Next one" has text "Next one".
+      expect(messages.get(first.guid)?.['text']).toBe(expected);
+      expect(messages.get(next.guid)?.['text']).toBe(NEXT_TEXT);
+
+      // And the app's log counts the first message, by its ROWID, when it is stored without its text, and holds no text from either message.
+      const counted = launched.logs.flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? []);
+      expect(counted).toEqual(withheld ? ['1', String(first.rowid)] : []);
+      const log = launched.logs.join('\n');
+      expect([text, NEXT_TEXT].filter((written) => written !== null && log.includes(written))).toEqual([]);
+    }, mac.appOptions);
+  });
+});
+
+test.each(TIME_UNITS)('a text whose times are written in Apple-epoch $unit is stored with the right sent, delivered and read times, each to the $precision @TS009 @edgePath', async ({ unit, precisionMs }) => {
+  // Given the bridge on the emulator suite, with an empty cloud copy.
+  await clearCloudCopy();
+  await withMacFixture(async (mac) => {
+    // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
+    const chat = mac.messages.oneToOneChat(JANE, 'iMessage');
+    // And the app is linked as the owner.
+    await withLaunchedApp(async (launched) => {
+      await linkOwner(launched);
+
+      // When the owner sends "Times check" from the owner's iPhone, its times written in this unit: sent 3 minutes ago,
+      // delivered 2 minutes ago and read 1 minute ago.
+      const now = Date.now();
+      const [sentAtMs, deliveredAtMs, readAtMs] = [3, 2, 1].map((minutes) => now - minutes * MINUTE_MS) as [number, number, number];
+      const written = mac.messages.write(chat, { text: 'Times check', fromMe: true, sentAtMs, deliveredAtMs, readAtMs, timeUnit: unit });
+
+      // Then within 5 seconds the cloud copy holds "Times check" with those times, each to this precision.
+      const toPrecision = (ms: number): Date => new Date(Math.floor(ms / precisionMs) * precisionMs);
+      const { document } = await syncedWithinBudget('messages', written.guid, written.writtenAtMs);
+      expect(document).toMatchObject({ text: 'Times check', isFromMe: true, sentAt: toPrecision(sentAtMs), deliveredAt: toPrecision(deliveredAtMs), readAt: toPrecision(readAtMs) });
+      // And the chat's lastMessageAt is that sentAt.
+      expect((await cloudCopy('chats')).get(chat.guid)?.['lastMessageAt']).toEqual(document['sentAt']);
+    }, mac.appOptions);
+  });
 });
 
 test.each(SERVICES)('a $message in $chat is stored with the service "$service" @TS003 @happyPath', async ({ chatService, group, photo, service }) => {

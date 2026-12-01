@@ -5,6 +5,7 @@
 import { initTRPC } from '@trpc/server';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
+import { MAX_TEXT_LENGTH } from './api-contract.js';
 import { db } from './firebase.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
@@ -38,7 +39,7 @@ const message = z.object({
   senderHandle: handle.nullable(),
   senderName: name,
   service,
-  text: z.string().nullable(),
+  text: z.string().max(MAX_TEXT_LENGTH).nullable(),
   isOtp: z.boolean(),
   sentAt: epochMs,
   deliveredAt: epochMs,

@@ -186,7 +186,7 @@ Feature: Live Message Sync
       | a one-to-one SMS chat                                | photo with no text      | MMS      | false |
       | an unnamed SMS group chat that also has +15550001111 | text                    | MMS      | true  |
 
-  @TS008 @edgePath @status_pending
+  @TS008 @edgePath @status_done
   Scenario Outline: A text <form> is stored with text <text>, and the text after it still syncs
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -206,7 +206,7 @@ Feature: Live Message Sync
       | at the bridge's 100,000-character limit                | of exactly 100,000 characters in the text column                                                             | all 100,000 characters     | no line counting a message stored without its text                         |
       | longer than the bridge's 100,000-character limit       | of 100,001 characters in the text column                                                                     | null                       | a line counting 1 message stored without its text, with its ROWID          |
 
-  @TS009 @edgePath @status_pending
+  @TS009 @edgePath @status_done
   Scenario Outline: A text whose times are written in Apple-epoch <unit> is stored with the right sent, delivered and read times
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"

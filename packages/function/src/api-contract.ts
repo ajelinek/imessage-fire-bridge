@@ -6,6 +6,8 @@ export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API version is not the bridge's, and the app recognizes it.
 export const INCOMPATIBLE_API_VERSION_STATUS = 409;
 export const INCOMPATIBLE_API_VERSION_ERROR = 'incompatible_api_version';
+// The longest message text the bridge stores, in UTF-16 code units (String.length); the app stores a longer one with text null.
+export const MAX_TEXT_LENGTH = 100_000;
 
 /** Whether an app on `appVersion` can talk to a bridge on `bridgeVersion`, and if not, which side to update. */
 export type ApiVersionVerdict = 'compatible' | 'update-app' | 'redeploy-bridge';

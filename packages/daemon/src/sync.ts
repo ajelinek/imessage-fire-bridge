@@ -8,6 +8,7 @@
 // durations and error classes only: never text, handles, names or GUIDs.
 import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
+import { MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
 import { ChatDb, type ChatDbRow } from './chat-db.js';
@@ -35,8 +36,13 @@ export type MessageSyncOptions = MessageSyncPaths & {
 };
 /** A message row with its chat link (the only kind sent). */
 type LinkedRow = ChatDbRow & { chatId: number; chatGuid: string };
-/** A linked row with the service it is stored on, for the message and for its chat (resolved once, as it is read). */
-type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] };
+/**
+ * A linked row with the service it is stored on, for the message and for its chat, and the text it is stored with and
+ * whether that text was withheld (resolved once, as it is read).
+ */
+type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] } & MessageText;
+/** A message's stored text, and whether the row held a text that is withheld (stored as null): unreadable or too long. */
+type MessageText = { storedText: string | null; textWithheld: boolean };
 /**
  * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, and the call for its
  * messages.
@@ -161,6 +167,7 @@ export class MessageSync {
       const linked = rows.filter((row): row is LinkedRow => isMessageRow(row) && row.chatId !== null && row.chatGuid !== null);
       const messages = linked.flatMap((row) => sentRow(row) ?? []);
       if (messages.length < linked.length) this.logSkipped(linked.length - messages.length, first.rowid, last.rowid);
+      this.logWithheld(messages);
       const input = messages.length > 0 ? pushInput(messages, chatDb, this.contacts.current()) : undefined;
       return { firstRowid: first.rowid, lastRowid: last.rowid, more: read.length === CHUNK_ROWS && unlinked === -1, input };
     } finally {
@@ -172,6 +179,14 @@ export class MessageSync {
   private logSkipped(count: number, firstRowid: number, lastRowid: number): void {
     const noun = count === 1 ? 'message' : 'messages';
     this.options.logger.info(`message sync skipped ${count} ${noun} with an unknown service in rows ${firstRowid}-${lastRowid}`);
+  }
+
+  // A message whose text is withheld is still sent (with text null), so it never stalls sync; it is counted by ROWID.
+  private logWithheld(rows: SentRow[]): void {
+    const rowids = rows.filter((row) => row.textWithheld).map((row) => row.rowid);
+    if (rowids.length === 0) return;
+    const counted = rowids.length === 1 ? '1 message without its text' : `${rowids.length} messages without their text`;
+    this.options.logger.info(`message sync stored ${counted}: rows ${rowids.join(', ')}`);
   }
 
   // The saved watermark for this bridge, or else chat.db's highest ROWID, saved at once.
@@ -267,7 +282,7 @@ function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames): PushMe
 function syncedMessage(row: SentRow, names: ContactNames): SyncedMessage {
   const isFromMe = row.isFromMe !== 0;
   const senderHandle = isFromMe || row.handle === null ? null : storedHandle(row.handle);
-  const text = messageText(row);
+  const text = row.storedText;
   return {
     messageGuid: row.guid,
     chatGuid: row.chatGuid,
@@ -304,13 +319,17 @@ function sentRow(row: LinkedRow): SentRow | undefined {
   const chatStoredService = storedService(row, true);
   if (service === undefined || chatStoredService === undefined) return undefined;
   const isMms = service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0);
-  return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService };
+  return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService, ...messageText(row) };
 }
 
 // The one place a message's text is derived from its row: the text column, or when that is empty the decoded
-// attributedBody, with attachment placeholders removed and spaces kept; no text left is null.
-function messageText({ text, attributedBody }: ChatDbRow): string | null {
-  return (text || decodeAttributedBody(attributedBody))?.replaceAll(ATTACHMENT_PLACEHOLDER, '') || null;
+// attributedBody, with attachment placeholders removed and spaces kept; no text left is null (a photo, say). The text
+// is withheld (null) when an attributedBody that should hold it does not decode, or when it is over the bridge's limit.
+function messageText({ text, attributedBody }: ChatDbRow): MessageText {
+  const raw = text || decodeAttributedBody(attributedBody);
+  const derived = raw?.replaceAll(ATTACHMENT_PLACEHOLDER, '') || null;
+  const textWithheld = (raw === null && attributedBody !== null) || (derived?.length ?? 0) > MAX_TEXT_LENGTH;
+  return { storedText: textWithheld ? null : derived, textWithheld };
 }
 
 // A group is named by its own name; a one-to-one chat by the other person's Contacts name.
