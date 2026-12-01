@@ -34,7 +34,8 @@ type CodeClaims = PendingRequest & { sub: string; jti: string; exp: number };
 
 const CODE_TTL_SECONDS = 5 * 60;
 const PENDING_TTL_SECONDS = 10 * 60;
-const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
+/** A refresh token's lifetime: an app unused for this long is signed out, and leaves the connected-apps list. */
+export const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
 // A used code's marker outlives the code by this long under the `expireAt` TTL policy
 // (scripts/deploy-policies.mjs) that also deletes unused self-registrations (oauth/clients.ts).
 const MARKER_GRACE_SECONDS = 60;
@@ -141,6 +142,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     // A refresh keeps the audience the sign-in was for, like the code exchange: a connector (/mcp) token
     // must never become a base-URL token, the one /firebase-token accepts.
     if (resource !== undefined && this.checkResource(resource.href) !== claims.aud) throw new InvalidGrantError('resource does not match');
+    await this.recordLastUse(client.client_id);
     console.log(`oauth token issued (refresh): client=${client.client_id}`);
     return this.issueTokens(claims.sub, client.client_id, claims.aud);
   }
@@ -154,6 +156,15 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       throw new OAuthError(OAuthErrorCode.InvalidToken, error instanceof joseErrors.JWTExpired ? 'Token expired' : 'Invalid token');
     }
     return { token, clientId: claims.cid, scopes: [], expiresAt: claims.exp, resource: new URL(claims.aud), extra: { uid: claims.sub } };
+  }
+
+  // An update, so a client with no record gets none; its refresh still goes through (only the record would show the use).
+  private async recordLastUse(clientId: string): Promise<void> {
+    try {
+      await clientRef(this.db, clientId).update({ lastUsedAt: FieldValue.serverTimestamp() });
+    } catch (error) {
+      console.warn(`oauth last use not recorded: client=${clientId} (${(error as { code?: unknown }).code ?? 'error'})`);
+    }
   }
 
   private async userIsActive(uid: string): Promise<boolean> {

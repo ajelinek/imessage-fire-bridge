@@ -54,7 +54,7 @@ Feature: Connected Apps and Revocation
   # TSM001: Seeing Connected Apps in the Menu
   #---------------------------------------------------------------------------
 
-  @TS001 @happyPath @status_pending
+  @TS001 @happyPath @status_done
   Scenario: While the Mac is linked, its menu lists every connected app with its last use, and this Mac last
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -81,7 +81,7 @@ Feature: Connected Apps and Revocation
     And the list the bridge gave the app names, for each app, only its id, name, last-used time, connected date and whether it is this Mac
     And that list contains no client secret, token, return address or identity-document URL
 
-  @TS002 @happyPath @status_pending
+  @TS002 @happyPath @status_done
   Scenario Outline: An app last used <elapsed> ago reads "<text>" in the menu
     Given the bridge is running on the emulator suite behind its public address
     And Claude Code was last used <elapsed> ago
@@ -97,7 +97,7 @@ Feature: Connected Apps and Revocation
       | 30 hours             | used yesterday        |
       | 3 days 4 hours       | used 3 days ago       |
 
-  @TS003 @happyPath @status_pending
+  @TS003 @happyPath @status_done
   Scenario: An app that refreshes its sign-in moves to the top of the list after the app's next session refresh
     Given the bridge is running on the emulator suite behind its public address
     And Claude was last used 5 hours ago

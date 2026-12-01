@@ -98,12 +98,12 @@ async function firebaseToken({ bridge, accessToken, apiVersion = API_VERSION, fe
     headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
     body: JSON.stringify({ apiVersion }),
   });
-  if (!response.ok) throw await tokenRefusal(response, apiVersion);
+  if (!response.ok) throw await bridgeRefusal(response, apiVersion, '/firebase-token');
   return ((await response.json()) as { customToken: string }).customToken;
 }
 
-/** Why /firebase-token refused: an API-version mismatch names the bridge's version; any other refusal, only its HTTP status. */
-async function tokenRefusal(response: Response, appVersion: number): Promise<Error> {
+/** Why the bridge refused the app's call to this path: an API-version mismatch names the bridge's version; any other refusal, only its HTTP status. */
+export async function bridgeRefusal(response: Response, appVersion: number, path: string): Promise<Error> {
   if (response.status === INCOMPATIBLE_API_VERSION_STATUS) {
     // A body that is not JSON is no mismatch; its parse error is dropped, since it would quote the body.
     const body = (await response.json().catch(() => undefined)) as IncompatibleApiVersionBody | undefined;
@@ -111,7 +111,7 @@ async function tokenRefusal(response: Response, appVersion: number): Promise<Err
       return new ApiVersionMismatchError(appVersion, body.apiVersion);
     }
   }
-  return new Error(`/firebase-token refused: HTTP ${response.status}`);
+  return new Error(`${path} refused: HTTP ${response.status}`);
 }
 
 function connect(app: FirebaseApp, { emulators }: BridgeTarget): { auth: Auth; db: Firestore } {

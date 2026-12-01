@@ -12,3 +12,14 @@ export function compareApiVersions(appVersion: number, bridgeVersion: number): A
   if (appVersion === bridgeVersion) return 'compatible';
   return appVersion < bridgeVersion ? 'update-app' : 'redeploy-bridge';
 }
+
+/** One app the owner has connected, as GET /connected-apps lists it (F004): times are epoch milliseconds. */
+export type ConnectedApp = {
+  /** The app's opaque record id: the 64-hex SHA-256 of its client_id. */
+  id: string;
+  name: string | null;
+  lastUsedAt: number;
+  connectedAt: number;
+  /** Whether this is the app that asked for the list. */
+  isThisCaller: boolean;
+};

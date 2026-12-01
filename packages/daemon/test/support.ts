@@ -50,11 +50,13 @@ export type LaunchedApp = {
   exits: number[];
 };
 /**
- * What a test may set for the launch: the sign-in flow timeout and the outage retry delay, shortened,
- * the bridge's fetch, the check for whether the Mac has a network, the app's API version, and the runner the app's
- * `security` calls go through (recorded either way; the real one when omitted).
+ * What a test may set for the launch: the sign-in flow timeout, the outage retry delay and the connected-apps list's
+ * least gap between fetches, shortened, the bridge's fetch, the check for whether the Mac has a network, the app's API
+ * version, and the runner the app's `security` calls go through (recorded either way; the real one when omitted).
  */
-type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'fetch' | 'isOnline' | 'apiVersion'> & { run?: RunProcess };
+type LaunchOptions = Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion'> & {
+  run?: RunProcess;
+};
 /**
  * A runner on which the owner cancels macOS's prompt to unlock the keychain: until unlock() (and again from lock()),
  * every read of a Keychain item gets `security`'s answer for a cancelled unlock prompt, without starting a process, so
@@ -98,6 +100,8 @@ export type SwitchableBridge = {
 };
 /** How the bridge stand-in answers a bridge call it keeps from the bridge. */
 type KeptCallAnswer = (target: URL, init?: RequestInit) => Promise<Response>;
+/** One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen, its shortcut and its submenu. */
+export type MenuLine = { line: string; canBeChosen?: boolean; shortcut?: string; submenu?: MenuLine[] };
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
 /** The bridge token pair the app's Keychain item holds. */
@@ -114,6 +118,8 @@ const APP_ITEM = ['-s', KEYCHAIN_SERVICE, '-a', APP_KEYCHAIN_ACCOUNT];
 const TEST_KEYCHAIN_PASSWORD = 'daemon-test';
 const run = promisify(execFile);
 const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {} };
+/** The menu's dates and times are formatted for en-US in UTC (F004 specs). */
+export const MENU_DATES = { locale: 'en-US', timeZone: 'UTC' } as const;
 /** An open send request reaches the linked app within this long of being created (F003 overview). */
 const REALTIME_BUDGET_MS = 2_000;
 /** The emulator bridge's access-token lifetime: emulator-env.mjs forces ACCESS_TOKEN_TTL_SECONDS to 5 on every run. */
@@ -469,10 +475,26 @@ export function menuIconShown(app: BridgeApp): MenuIcon {
   return currentMenu(app, NO_INTENTS).icon;
 }
 
-/** The labels of the actions the menu offers for the app's current status, between the detail line and the separator before Quit. */
+/** The labels of the actions the menu offers for the app's current status, between the detail line and the first separator. */
 export function menuActionsShown(app: BridgeApp): string[] {
   const { items } = currentMenu(app, NO_INTENTS);
-  return items.slice(2, -2).map((item) => item.label ?? '');
+  return items.slice(2, items.findIndex((item) => item.type === 'separator')).map((item) => item.label ?? '');
+}
+
+/** Every line of the menu for the app's current status, in order, with each submenu (MenuLine). */
+export function menuLinesShown(app: BridgeApp): MenuLine[] {
+  return menuLines(currentMenu(app, NO_INTENTS).items);
+}
+
+/** The menu lines these items show: a separator reads "(separator)"; an item can be chosen unless it is disabled. */
+export function menuLines(items: MenuItemConstructorOptions[]): MenuLine[] {
+  return items.map((item): MenuLine => {
+    if (item.type === 'separator') return { line: '(separator)' };
+    const line: MenuLine = { line: item.label ?? '', canBeChosen: item.enabled !== false };
+    if (item.accelerator !== undefined) line.shortcut = String(item.accelerator);
+    if (Array.isArray(item.submenu)) line.submenu = menuLines(item.submenu);
+    return line;
+  });
 }
 
 /** Clicks this menu item as the owner would; throws when there is no item or it has no click handler. */
@@ -544,7 +566,7 @@ export async function filesContaining(dir: string, values: string[]): Promise<st
 
 function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
   if (app.status === undefined) throw new Error('the app has published no status yet');
-  return menuFor(app.status, intents);
+  return menuFor(app.status, intents, { view: app.connectedApps, nowMs: Date.now(), ...MENU_DATES });
 }
 
 /** A loopback port nothing listens on: the OS assigns a free one, and it is closed again at once. */

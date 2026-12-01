@@ -1,10 +1,10 @@
 // Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu
-// follows the core's status. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement,
+// follows the core's status and, while linked, its connected-apps view. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement,
 // set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, Menu, nativeImage, net, shell, Tray, type NativeImage } from 'electron';
-import { BridgeApp, type AppStatus } from './app.js';
+import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { consoleLogger, failureLine } from './logger.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from './menu.js';
@@ -28,7 +28,9 @@ async function start(): Promise<void> {
     reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
     unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
   };
-  core.onStatus((status) => showStatus(status, intents));
+  const show = () => showMenu(core, intents);
+  core.onStatus(show);
+  core.onConnectedApps(show);
   await core.start().catch(logFailure('start'));
 }
 
@@ -39,13 +41,18 @@ function fixedBridge(): BridgeTarget {
   return parseBridgeConfig(readFileSync(join(app.getAppPath(), BRIDGE_CONFIG_FILE), 'utf8'));
 }
 
-// The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails.
-function showStatus(status: AppStatus, intents: MenuIntents): void {
-  const view = menuFor(status, intents);
+// The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails. The
+// menu is rebuilt on every status or connected-apps change, its dates in the system's locale and time zone, and each
+// time it opens asks the core to refetch the connected apps (which the core skips within a minute of the last fetch).
+function showMenu(core: BridgeApp, intents: MenuIntents): void {
+  if (core.status === undefined) return;
+  const view = menuFor(core.status, intents, { view: core.connectedApps, nowMs: Date.now() });
   const image = iconImage(view.icon);
   if (tray) tray.setImage(image);
   else tray = new Tray(image);
-  tray.setContextMenu(Menu.buildFromTemplate(view.items));
+  const menu = Menu.buildFromTemplate(view.items);
+  menu.on('menu-will-show', () => core.refreshConnectedApps());
+  tray.setContextMenu(menu);
   tray.setToolTip(view.tooltip);
 }
 

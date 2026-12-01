@@ -62,8 +62,8 @@ type FirestoreFields = Record<string, unknown>;
 /** A Firestore REST document: its full resource name, field values and last update time. */
 export type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
 type RecordedMessage = { headers: Headers; body: unknown };
-/** One HTTP request an MCP client made, and the response once it arrived. */
-export type HttpExchange = RecordedMessage & { method: string; response?: RecordedMessage & { status: number } };
+/** One HTTP request a client made, to this address, and the response once it arrived. */
+export type HttpExchange = RecordedMessage & { method: string; url: URL; response?: RecordedMessage & { status: number } };
 
 /** Fixed owner UID in the Auth emulator. */
 export const EMULATOR_OWNER_UID = 'emulator-owner';
@@ -302,14 +302,15 @@ export async function connectMcp(accessToken: string, { era = 'legacy', fetch }:
   return client;
 }
 
-/** A fetch that records each HTTP exchange in the order it was sent, with JSON bodies parsed. */
+/** A fetch that records each HTTP exchange in the order it was sent, with JSON bodies parsed (a GET's reply only when it is JSON). */
 export function recordingFetch(): { fetch: FetchLike; exchanges: HttpExchange[] } {
   const exchanges: HttpExchange[] = [];
   async function recordedFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
-    const exchange: HttpExchange = { method: init.method ?? 'GET', headers: new Headers(init.headers), body: parseJson(init.body) };
+    const exchange: HttpExchange = { method: init.method ?? 'GET', url: new URL(url), headers: new Headers(init.headers), body: parseJson(init.body) };
     exchanges.push(exchange);
     const response = await fetch(url, init);
-    const body = exchange.method === 'POST' ? await rpcBody(response) : undefined;
+    const readsReply = exchange.method === 'POST' || response.headers.get('content-type')?.includes('application/json');
+    const body = readsReply ? await rpcBody(response) : undefined;
     exchange.response = { status: response.status, headers: response.headers, body };
     return response;
   }
@@ -428,6 +429,16 @@ export async function writeFirestoreDocument(path: string, fields: FirestoreFiel
     body: JSON.stringify({ fields }),
   });
   if (!response.ok) throw new Error(`firestore emulator write failed: ${response.status}`);
+}
+
+/** Writes these fields (Firestore REST field values) into a client's `oauthClients` record as the Admin SDK would; its other fields are kept. */
+export function writeClientRecord(clientId: string, fields: FirestoreFields): Promise<void> {
+  return writeFirestoreDocument(clientRecordPath(clientId), fields);
+}
+
+/** Deletes every `oauthClients` record, approved or waiting, so a test starts with no connected apps. */
+export async function clearClientRecords(): Promise<void> {
+  await deleteDocuments(await clientRecords());
 }
 
 /** Deletes every self-registration still waiting for its first sign-in (expireAt in the future). */

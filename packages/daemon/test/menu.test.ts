@@ -7,12 +7,15 @@ import { expect, test } from 'vitest';
 import type { AppStatus } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
-import { clickMenuItem } from './support.js';
+import type { ConnectedAppsView } from '../src/connected-apps.js';
+import { clickMenuItem, MENU_DATES, menuLines } from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
 // The template icon's canvas is 18pt: 18 px at @1x, 36 px at @2x.
 const ICON_CANVAS_PT = 18;
+// The emulator build's bridge host, which the Linked menu names.
+const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 
 test.each([
   {
@@ -67,9 +70,10 @@ test('the menu for the "Linked" state names the bridge and offers no action besi
   // Then the first line reads "Linked" and the second names the bridge, and neither can be chosen.
   expect(items[0]).toMatchObject({ label: 'Linked', enabled: false });
   expect(items[1]).toMatchObject({ label: `Bridge: ${bridgeHost}`, enabled: false });
-  // And the menu offers no action other than Quit with the shortcut ⌘Q, after a separator.
-  expectSeparatorThenQuit(items.slice(2));
-  clickMenuItem(items[3]);
+  // And the menu offers no action other than Quit with the shortcut ⌘Q, after a separator (the Connected Apps
+  // section, F004, sits between them).
+  expectSeparatorThenQuit(items.slice(-2));
+  clickMenuItem(items.at(-1));
   expect(chosen).toEqual(['quit']);
   // And the menu-bar tooltip reads "iMessage Fire Bridge: Linked".
   expect(tooltip).toBe('iMessage Fire Bridge: Linked');
@@ -162,6 +166,67 @@ test.each([
   // And the menu-bar icon is the state's envelope.
   expect(icon).toBe(expectedIcon);
   await expectTemplateIcon(expectedIcon);
+});
+
+test.each([
+  { state: 'the first fetch is not back yet', view: { kind: 'loading' }, rows: ['Loading…'] },
+  { state: 'the list is empty', view: { kind: 'loaded', apps: [] }, rows: ['No connected apps'] },
+  { state: 'the first fetch failed', view: { kind: 'failed' }, rows: ['Couldn’t load connected apps'] },
+] satisfies { state: string; view: ConnectedAppsView; rows: string[] }[])(
+  'the Linked menu\'s Connected Apps section shows one line that cannot be chosen when $state @TS001',
+  ({ view, rows }) => {
+    // Given the app is linked and its connected-apps list is in this state; when the owner opens the menu.
+    const { intents } = recordingIntents();
+    const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, intents, { view, nowMs: Date.now(), ...MENU_DATES });
+
+    // Then after the status and detail lines and a separator comes the "Connected Apps" label, then the state's line, then Quit.
+    expect(menuLines(items)).toEqual([
+      { line: 'Linked', canBeChosen: false },
+      { line: `Bridge: ${LINKED_HOST}`, canBeChosen: false },
+      { line: '(separator)' },
+      { line: 'Connected Apps', canBeChosen: false },
+      ...rows.map((line) => ({ line, canBeChosen: false })),
+      { line: '(separator)' },
+      { line: 'Quit iMessage Fire Bridge', canBeChosen: true, shortcut: 'Command+Q' },
+    ]);
+  },
+);
+
+test('a refresh that fails keeps the listed apps, then says it couldn\'t refresh @TS001', () => {
+  // Given the app is linked, listed one app used 3 hours ago, and its latest refresh of the list failed.
+  const nowMs = Date.UTC(2026, 10, 30, 12);
+  const app = { id: 'a'.repeat(64), name: 'Claude', lastUsedAt: nowMs - 3 * 60 * 60 * 1_000, connectedAt: Date.UTC(2025, 10, 3), isThisCaller: false };
+  const view: ConnectedAppsView = { kind: 'loaded', apps: [app], refreshFailed: true };
+
+  // When the owner opens the menu.
+  const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, recordingIntents().intents, { view, nowMs, ...MENU_DATES });
+
+  // Then the app's row is still there, with its submenu, and a line that cannot be chosen says the refresh failed.
+  expect(menuLines(items).slice(3, -2)).toEqual([
+    { line: 'Connected Apps', canBeChosen: false },
+    {
+      line: 'Claude — used 3 hours ago',
+      canBeChosen: true,
+      submenu: [{ line: 'Connected Nov 3, 2025', canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }],
+    },
+    { line: 'Couldn’t refresh connected apps', canBeChosen: false },
+  ]);
+});
+
+test.each([
+  { status: { state: 'signedOut' } },
+  { status: { state: 'signingIn' } },
+  { status: { state: 'networkDown' } },
+  { status: { state: 'apiMismatch', appVersion: 1, bridgeVersion: 2 } },
+] satisfies { status: AppStatus }[])('outside Linked the menu for $status.state is exactly F003\'s, with no Connected Apps section @TS001', ({ status }) => {
+  // Given the app is not linked, whatever list it last held; when the owner opens the menu.
+  const { intents } = recordingIntents();
+  const view: ConnectedAppsView = { kind: 'loaded', apps: [] };
+  const withSection = menuFor(status, intents, { view, nowMs: Date.now(), ...MENU_DATES });
+
+  // Then it reads exactly as the F003 menu for that state.
+  expect(menuLines(withSection.items)).toEqual(menuLines(menuFor(status, intents).items));
+  expect([withSection.tooltip, withSection.icon]).toEqual([menuFor(status, intents).tooltip, menuFor(status, intents).icon]);
 });
 
 /** Intents that record which one the owner chose, by name. */

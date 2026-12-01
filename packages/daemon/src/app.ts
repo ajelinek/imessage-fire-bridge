@@ -2,13 +2,14 @@
 // browser only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link,
 // refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
 // the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
-// quit, and publish the status the menu shows.
-// The status is a latest-value snapshot with listeners (the spike echo app's updateStatus/send); the link's
-// open send requests and their changes are passed through as they arrive.
+// quit, and publish the status the menu shows, and while linked, the owner's connected apps (F004).
+// The status and the connected-apps view are latest-value snapshots with listeners (the spike echo app's
+// updateStatus/send); the link's open send requests and their changes are passed through as they arrive.
 import { OAuthError, OAuthErrorCode, type FetchLike, type StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { NoStoredSessionError, refreshStoredSession, startSession, UnreadableCredentialError, type SignInOptions } from './bridge-auth.js';
 import type { BridgeTarget } from './bridge.js';
+import { failedView, fetchConnectedApps, type ConnectedAppsView } from './connected-apps.js';
 import { Keychain, KeychainLockedError, type KeychainOptions } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type Link, type OutboxChange } from './link.js';
 import { failureLine, type Logger } from './logger.js';
@@ -53,6 +54,11 @@ export type AppOptions = {
   signInTimeoutMs?: number;
   /** How long after a restart or a refresh that could not reach the bridge the app tries again; tests shorten it. */
   retryDelayMs?: number;
+  /**
+   * The least time between the starts of a connected-apps fetch and one a bridge-session refresh or a menu open
+   * would start; tests shorten it.
+   */
+  connectedAppsGapMs?: number;
   /** The fetch for every call to the bridge's public address (not Firebase's traffic); the global fetch when omitted. */
   fetch?: FetchLike;
   /**
@@ -66,6 +72,7 @@ export type AppOptions = {
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;
 type StatusListener = (status: AppStatus) => void;
+type ConnectedAppsListener = (view: ConnectedAppsView) => void;
 type OutboxListener = (change: OutboxChange) => void;
 type StartOptions = Pick<SignInOptions, 'replaceStored' | 'restartOnly'>;
 /** The status a start or refresh publishes when the credential the Keychain holds cannot be used. */
@@ -84,6 +91,9 @@ const REFRESH_AT_LIFETIME_FRACTION = 1 / 2;
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1_000;
 // How long the app waits to try the bridge again after an outage (no design doc fixes a value).
 const OUTAGE_RETRY_DELAY_MS = 30 * 1_000;
+// A bridge-session refresh or a menu open refetches the connected apps only this long after the last fetch started
+// (F004): so the emulator's 5 s tokens do not fetch every 2.5 s.
+const CONNECTED_APPS_GAP_MS = 60 * 1_000;
 // The OAuth errors with which the bridge refuses a refresh for good: it no longer accepts the refresh token
 // (invalid_grant: the owner's account is disabled or deleted, or the token expired) or the registration
 // (invalid_client, unauthorized_client: it was revoked). The client has retried once by then.
@@ -98,7 +108,16 @@ export class BridgeApp {
   private readonly keychain: Keychain;
   private readonly listeners = new Set<StatusListener>();
   private readonly outboxListeners = new Set<OutboxListener>();
+  private readonly connectedAppsListeners = new Set<ConnectedAppsListener>();
   private latest: AppStatus | undefined;
+  // While linked only: the latest bridge access token (memory only, never logged), the connected-apps view, and how
+  // many list fetches have started (only the newest one's result is shown), how many have not settled yet, and when
+  // the last one started.
+  private accessToken: string | undefined;
+  private connectedAppsView: ConnectedAppsView | undefined;
+  private connectedAppsFetches = 0;
+  private connectedAppsInFlight = 0;
+  private connectedAppsStartedAtMs = Number.NEGATIVE_INFINITY;
   private link: Link | undefined;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
@@ -126,6 +145,11 @@ export class BridgeApp {
     return this.link?.auth.currentUser ?? null;
   }
 
+  /** What the menu's Connected Apps section shows while linked; undefined while not linked. */
+  get connectedApps(): ConnectedAppsView | undefined {
+    return this.connectedAppsView;
+  }
+
   /** The open send requests the link holds, by requestId; empty while unlinked. */
   get openSendRequests(): ReadonlyMap<string, SendRequestFields> {
     return this.link?.outbox ?? NO_SEND_REQUESTS;
@@ -134,6 +158,12 @@ export class BridgeApp {
   onStatus(listener: StatusListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** Each change to the connected-apps view while linked (a fetch's result); a status change publishes the rest. */
+  onConnectedApps(listener: ConnectedAppsListener): () => void {
+    this.connectedAppsListeners.add(listener);
+    return () => this.connectedAppsListeners.delete(listener);
   }
 
   /** Each change to the open send requests, in the order it happened, while linked. */
@@ -175,6 +205,7 @@ export class BridgeApp {
         return;
       }
       this.link = link;
+      this.accessToken = tokens.access_token;
       this.publishLinked();
       this.scheduleRefresh(tokens, receivedAtMs);
     } catch (error) {
@@ -207,6 +238,16 @@ export class BridgeApp {
     }
   }
 
+  /**
+   * The menu opened (and, from refreshSession, a bridge-session refresh succeeded): while linked, fetches the connected
+   * apps again, unless a fetch is in flight or the last one started less than the least gap ago.
+   */
+  refreshConnectedApps(): void {
+    const { connectedAppsGapMs = CONNECTED_APPS_GAP_MS } = this.options;
+    if (this.connectedAppsInFlight > 0 || Date.now() - this.connectedAppsStartedAtMs < connectedAppsGapMs) return;
+    this.loadConnectedApps();
+  }
+
   /** While signing in, opens the same sign-in page once more; finishing on either page completes the sign-in. */
   async reopenSignIn(): Promise<void> {
     if (this.pendingSignInPage === undefined) return;
@@ -224,6 +265,8 @@ export class BridgeApp {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     await this.refreshing;
+    // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
+    this.accessToken = undefined;
     const link = this.link;
     this.link = undefined;
     await link?.close();
@@ -302,7 +345,8 @@ export class BridgeApp {
   }
 
   // The first refresh that succeeds makes the app Linked; a restart that got no answer has no link yet, so the retry
-  // that succeeds opens it. A failed refresh ends as afterFailedRefresh says.
+  // that succeeds opens it. Any other that succeeds refetches the connected apps, as refreshConnectedApps allows. A
+  // failed refresh ends as afterFailedRefresh says.
   private async refreshSession(): Promise<void> {
     const { bridge, logger, fetch } = this.options;
     try {
@@ -310,7 +354,9 @@ export class BridgeApp {
       const receivedAtMs = Date.now();
       if (this.running && !this.link) this.link = await this.openLiveLink(tokens);
       if (!this.running) return;
+      this.accessToken = tokens.access_token;
       if (this.latest?.state !== 'linked') this.publishLinked();
+      else this.refreshConnectedApps();
       this.scheduleRefresh(tokens, receivedAtMs);
     } catch (error) {
       logger.error(failureLine('refreshing the bridge session', error));
@@ -386,9 +432,39 @@ export class BridgeApp {
     return openLink({ bridge, accessToken: access_token, logger, fetch, apiVersion, onChange: (change) => this.publishOutboxChange(change) });
   }
 
+  // Becoming Linked (the first link, or a relink) shows the list loading and fetches it.
   private publishLinked(): void {
+    this.connectedAppsView = { kind: 'loading' };
     this.updateStatus({ state: 'linked', host: this.options.bridge.baseUrl.host });
     this.options.logger.info('linked');
+    this.loadConnectedApps();
+  }
+
+  // Fetches the list while linked (the access token is kept only then). A failure is logged (the refusal's HTTP status
+  // or both API versions, never the token) and shown in the menu.
+  private loadConnectedApps(): void {
+    const { bridge, fetch, apiVersion, logger } = this.options;
+    const accessToken = this.accessToken;
+    if (accessToken === undefined) return;
+    const fetchNumber = ++this.connectedAppsFetches;
+    this.connectedAppsInFlight++;
+    this.connectedAppsStartedAtMs = Date.now();
+    void fetchConnectedApps({ bridge, accessToken, fetch, apiVersion })
+      .then(
+        (apps) => this.showConnectedApps(fetchNumber, { kind: 'loaded', apps }),
+        (error: unknown) => {
+          logger.error(failureLine('loading the connected apps', error));
+          this.showConnectedApps(fetchNumber, failedView(this.connectedAppsView));
+        },
+      )
+      .finally(() => this.connectedAppsInFlight--);
+  }
+
+  // Only the newest fetch's result is shown, and only while the app still runs and is linked.
+  private showConnectedApps(fetchNumber: number, view: ConnectedAppsView): void {
+    if (fetchNumber !== this.connectedAppsFetches || !this.running || this.latest?.state !== 'linked') return;
+    this.connectedAppsView = view;
+    for (const listener of this.connectedAppsListeners) listener(view);
   }
 
   // Only a browser sign-in says "Signing in…": a restart from the Keychain publishes nothing until it links or fails.
@@ -398,7 +474,12 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
+  // Leaving Linked drops the connected-apps view and the access token kept for it.
   private updateStatus(status: AppStatus): void {
+    if (status.state !== 'linked') {
+      this.connectedAppsView = undefined;
+      this.accessToken = undefined;
+    }
     this.latest = status;
     for (const listener of this.listeners) listener(status);
   }

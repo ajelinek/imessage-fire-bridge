@@ -1,5 +1,5 @@
 // The `api` function: Express wiring for OAuth discovery, the authorization server, the MCP endpoint and the
-// Mac app's /firebase-token exchange.
+// Mac app's calls: the /firebase-token exchange and the connected-apps list.
 // Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
@@ -13,6 +13,7 @@ import {
   INCOMPATIBLE_API_VERSION_ERROR,
   INCOMPATIBLE_API_VERSION_STATUS,
 } from './api-contract.js';
+import { connectedApps } from './connected-apps.js';
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
@@ -78,6 +79,7 @@ function buildServer(): Express {
   // Stateless: legacy GET/DELETE get 405 from the handler. Firebase has already parsed the JSON body.
   server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
   server.post('/firebase-token', express.json(), appBearer, mintFirebaseToken);
+  server.get('/connected-apps', appBearer, listConnectedApps);
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
@@ -88,23 +90,35 @@ function buildServer(): Express {
 // token's own UID only, for its read-only outbox listener. The app and the bridge must share one API version.
 async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
   res.setHeader('Cache-Control', 'no-store');
-  const apiVersion = (req.body as { apiVersion?: unknown } | undefined)?.apiVersion;
-  if (typeof apiVersion !== 'number' || !Number.isInteger(apiVersion)) {
-    res.status(400).json({ error: 'invalid_request', error_description: 'apiVersion must be an integer' });
-    return;
-  }
-  const verdict = compareApiVersions(apiVersion, API_VERSION);
-  if (verdict !== 'compatible') {
-    res
-      .status(INCOMPATIBLE_API_VERSION_STATUS)
-      .json({ error: INCOMPATIBLE_API_VERSION_ERROR, update: verdict, apiVersion: API_VERSION });
-    return;
-  }
+  if (!acceptsApiVersion(res, (req.body as { apiVersion?: unknown } | undefined)?.apiVersion)) return;
   const uid = req.auth?.extra?.['uid'];
   if (typeof uid !== 'string') throw new Error('verified access token has no uid');
   const customToken = await getAuth(adminApp).createCustomToken(uid, { owner: true });
   console.log(`firebase token issued: client=${req.auth?.clientId ?? '-'}`);
   res.json({ customToken, apiVersion: API_VERSION });
+}
+
+// F004: the owner's connected apps for the Mac app's menu, the caller marked. apiVersion is a query parameter here.
+async function listConnectedApps(req: Request, res: Response): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  const apiVersion = req.query['apiVersion'];
+  if (!acceptsApiVersion(res, typeof apiVersion === 'string' && /^-?\d+$/.test(apiVersion) ? Number(apiVersion) : apiVersion)) return;
+  const clientId = req.auth?.clientId;
+  if (clientId === undefined) throw new Error('verified access token has no client id');
+  res.json({ apiVersion: API_VERSION, apps: await connectedApps(db, clientId) });
+}
+
+// The Mac app and the bridge must share one API version (D04): a non-integer gets 400, another version 409 naming
+// the side to update and the bridge's version. Answers the refusal itself and returns false.
+function acceptsApiVersion(res: Response, apiVersion: unknown): boolean {
+  if (typeof apiVersion !== 'number' || !Number.isInteger(apiVersion)) {
+    res.status(400).json({ error: 'invalid_request', error_description: 'apiVersion must be an integer' });
+    return false;
+  }
+  const verdict = compareApiVersions(apiVersion, API_VERSION);
+  if (verdict === 'compatible') return true;
+  res.status(INCOMPATIBLE_API_VERSION_STATUS).json({ error: INCOMPATIBLE_API_VERSION_ERROR, update: verdict, apiVersion: API_VERSION });
+  return false;
 }
 
 // The SDK's token endpoint only reads client_secret_post; accept client_secret_basic too.
