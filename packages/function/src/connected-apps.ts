@@ -21,15 +21,15 @@ export async function connectedApps(db: Firestore, callerClientId: string, nowMs
 /**
  * Revokes the app listed under this id: one update moves its record to the next token version, so every token it holds
  * is refused from now on, and stamps revokedAt, which drops it from the list. Revoking a revoked app revokes it again.
- * Never creates a record: undefined when there is none. Gives the revoked registration's client_id.
+ * Never creates a record: undefined when there is none. Gives the revoked registration's client_id (absent when the record holds none).
  */
-export async function revokeConnectedApp(db: Firestore, id: string): Promise<{ clientId: string } | undefined> {
+export async function revokeConnectedApp(db: Firestore, id: string): Promise<{ clientId: string | undefined } | undefined> {
   const ref = clientsCollection(db).doc(id);
   return db.runTransaction(async (transaction) => {
     const record = await transaction.get(ref);
     if (!record.exists) return undefined;
     transaction.update(ref, { tokenVersion: tokenVersionOf(record) + 1, revokedAt: FieldValue.serverTimestamp() });
-    return { clientId: String(record.get('clientId') ?? '-') };
+    return { clientId: record.get('clientId') as string | undefined };
   });
 }
 

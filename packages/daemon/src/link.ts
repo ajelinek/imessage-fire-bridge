@@ -1,7 +1,8 @@
 // The live, read-only link (adapted from the spike's oauth-daemon, listen.ts and echo-app listen()): trade the
 // bridge access token at /firebase-token for a custom token carrying the owner claim, sign in to Firebase with
 // it, keep the open outbox items in memory as they change, and report each change in order. Outbox `to` and
-// `text` are never logged.
+// `text` are never logged. callBridge is also the app's bridge-call seam (GET with the apiVersion query, POST with
+// a JSON body); its refusals are ApiVersionMismatchError and BridgeRefusalError.
 import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
@@ -108,12 +109,15 @@ async function firebaseToken(options: LinkOptions): Promise<string> {
   return ((await response.json()) as { customToken: string }).customToken;
 }
 
+/** The LinkOptions a bridge call takes. */
+export type BridgeCallOptions = Pick<LinkOptions, 'bridge' | 'accessToken' | 'fetch' | 'apiVersion'>;
+
 /**
  * Calls the bridge at this path with the app's access token and API version: a GET carries the version in its query,
  * and a call with fields is a POST carrying them and the version as JSON. Rejects with the bridge's refusal.
  */
 export async function callBridge(
-  { bridge, accessToken, fetch: bridgeFetch = fetch, apiVersion = API_VERSION }: Pick<LinkOptions, 'bridge' | 'accessToken' | 'fetch' | 'apiVersion'>,
+  { bridge, accessToken, fetch: bridgeFetch = fetch, apiVersion = API_VERSION }: BridgeCallOptions,
   path: string,
   fields?: Record<string, unknown>,
 ): Promise<Response> {

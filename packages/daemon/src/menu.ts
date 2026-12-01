@@ -173,7 +173,7 @@ function apiMismatchCopy({ appVersion, bridgeVersion }: Extract<AppStatus, { sta
 /** The Connected Apps section: a separator, the disabled label, then the app rows or the view's line. */
 function sectionItems(section: ConnectedAppsSection | undefined, intents: MenuIntents): MenuItemConstructorOptions[] {
   if (section?.view === undefined) return [];
-  return [{ type: 'separator' }, { label: SECTION_LABEL, enabled: false }, ...viewItems(section.view, section, intents)];
+  return [{ type: 'separator' }, disabledLine(SECTION_LABEL), ...viewItems(section.view, section, intents)];
 }
 
 function viewItems(view: ConnectedAppsView, section: ConnectedAppsSection, intents: MenuIntents): MenuItemConstructorOptions[] {

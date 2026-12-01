@@ -136,6 +136,11 @@ export function clientRef(db: Firestore, clientId: string) {
   return clientsCollection(db).doc(sha256Hex(clientId));
 }
 
+/** Whether this is the form of a `clientRef` record id (a SHA-256 in hex). */
+export function isClientRecordId(id: string): boolean {
+  return /^[0-9a-f]{64}$/.test(id);
+}
+
 /** The form a self-registered client's secret is stored and compared in: its SHA-256, never the secret itself. */
 export function hashClientSecret(clientSecret: string): string {
   return sha256Hex(clientSecret);

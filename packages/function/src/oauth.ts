@@ -145,7 +145,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     } catch (error) {
       // Only the marker's create conflict means a replay; a stale code's refusal and any backend failure pass through
       // (the SDK answers server_error for the latter, which is logged here).
-      const errorCode = (error as { code?: unknown }).code;
+      const errorCode = codeOf(error);
       if (errorCode === GrpcStatus.ALREADY_EXISTS) throw new InvalidGrantError('Authorization code already used');
       if (!(error instanceof InvalidGrantError)) console.warn(`oauth code exchange failed: client=${client.client_id} (${errorCode ?? 'error'})`);
       throw error;
@@ -196,7 +196,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     try {
       await clientRef(this.db, clientId).update({ lastUsedAt: FieldValue.serverTimestamp() });
     } catch (error) {
-      console.warn(`oauth last use not recorded: client=${clientId} (${(error as { code?: unknown }).code ?? 'error'})`);
+      console.warn(`oauth last use not recorded: client=${clientId} (${codeOf(error) ?? 'error'})`);
     }
   }
 
@@ -254,6 +254,11 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     if (payload['typ'] !== typ) throw new Error(`expected ${typ} token`);
     return payload as T;
   }
+}
+
+// The gRPC or Node error code a failure carries, for the logs (never its message, which may quote data).
+function codeOf(error: unknown): unknown {
+  return (error as { code?: unknown }).code;
 }
 
 function versionOf(claims: Claims): number {

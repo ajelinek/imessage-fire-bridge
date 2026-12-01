@@ -1,6 +1,6 @@
 // Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu
-// follows the core's status and, while linked, its connected-apps view. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement,
-// set when scripts/build-app.mjs packages the app.
+// follows the core's status and, while linked, its connected-apps view. No window, preload or renderer in F003;
+// the Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, dialog, Menu, nativeImage, net, shell, Tray, type NativeImage } from 'electron';

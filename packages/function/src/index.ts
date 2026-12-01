@@ -17,13 +17,11 @@ import { connectedApps, revokeConnectedApp } from './connected-apps.js';
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
-import { hashClientSecret } from './oauth/clients.js';
+import { hashClientSecret, isClientRecordId } from './oauth/clients.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
 const signingKey = defineSecret('OAUTH_SIGNING_KEY');
-// A connected app's id: its oauthClients record id, a SHA-256 in hex (oauth/clients.ts clientRef).
-const CONNECTED_APP_ID = /^[0-9a-f]{64}$/;
 
 // Params and secrets only resolve at request time, so the app is built on the first request.
 let server: Express | undefined;
@@ -81,19 +79,24 @@ function buildServer(): Express {
 
   // Stateless: legacy GET/DELETE get 405 from the handler. Firebase has already parsed the JSON body.
   server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
-  server.post('/firebase-token', express.json(), appBearer, mintFirebaseToken);
-  server.get('/connected-apps', appBearer, listConnectedApps);
-  server.post('/connected-apps/revoke', express.json(), appBearer, revokeApp);
+  server.post('/firebase-token', noStore, express.json(), appBearer, mintFirebaseToken);
+  server.get('/connected-apps', noStore, appBearer, listConnectedApps);
+  server.post('/connected-apps/revoke', noStore, express.json(), appBearer, revokeApp);
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
   return server;
 }
 
+// The Mac app's calls carry and mint tokens, so none of their answers is cached.
+function noStore(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+}
+
 // D02: the Mac app trades its access token for a custom token carrying the owner claim, minted for the
 // token's own UID only, for its read-only outbox listener. The app and the bridge must share one API version.
 async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
-  res.setHeader('Cache-Control', 'no-store');
   if (!acceptsApiVersion(res, (req.body as { apiVersion?: unknown } | undefined)?.apiVersion)) return;
   const uid = req.auth?.extra?.['uid'];
   if (typeof uid !== 'string') throw new Error('verified access token has no uid');
@@ -104,7 +107,6 @@ async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
 
 // F004: the owner's connected apps for the Mac app's menu, the caller marked. apiVersion is a query parameter here.
 async function listConnectedApps(req: Request, res: Response): Promise<void> {
-  res.setHeader('Cache-Control', 'no-store');
   const apiVersion = req.query['apiVersion'];
   if (!acceptsApiVersion(res, typeof apiVersion === 'string' && /^-?\d+$/.test(apiVersion) ? Number(apiVersion) : apiVersion)) return;
   const clientId = req.auth?.clientId;
@@ -114,11 +116,10 @@ async function listConnectedApps(req: Request, res: Response): Promise<void> {
 
 // F004: the owner revokes a connected app from the Mac app's menu. apiVersion is a JSON body field, as at /firebase-token.
 async function revokeApp(req: Request, res: Response): Promise<void> {
-  res.setHeader('Cache-Control', 'no-store');
   const body = req.body as { apiVersion?: unknown; id?: unknown } | undefined;
   if (!acceptsApiVersion(res, body?.apiVersion)) return;
   const id = body?.id;
-  if (typeof id !== 'string' || !CONNECTED_APP_ID.test(id)) {
+  if (typeof id !== 'string' || !isClientRecordId(id)) {
     res.status(400).json({ error: 'invalid_request', error_description: 'id must be a connected app id' });
     return;
   }
@@ -127,7 +128,7 @@ async function revokeApp(req: Request, res: Response): Promise<void> {
     res.status(404).json({ error: 'not_found' });
     return;
   }
-  console.log(`connected app revoked: client=${revoked.clientId} record=${id} by=${req.auth?.clientId ?? '-'}`);
+  console.log(`connected app revoked: client=${revoked.clientId ?? '-'} record=${id} by=${req.auth?.clientId ?? '-'}`);
   res.json({ revoked: id });
 }
 

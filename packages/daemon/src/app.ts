@@ -12,7 +12,7 @@ import { NoStoredSessionError, refreshStoredSession, startSession, UnreadableCre
 import type { BridgeTarget } from './bridge.js';
 import { failedView, fetchConnectedApps, revokeConnectedApp, type ConnectedApp, type ConnectedAppsView } from './connected-apps.js';
 import { Keychain, KeychainLockedError, type KeychainOptions } from './keychain.js';
-import { ApiVersionMismatchError, BridgeRefusalError, openLink, type Link, type OutboxChange } from './link.js';
+import { ApiVersionMismatchError, BridgeRefusalError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { revokeAlert, revokeFailedAlert, type ConfirmAlert } from './menu.js';
 
@@ -532,13 +532,12 @@ export class BridgeApp {
   // Only the bridge's revoke call (made again once if the session had expired) can fail the revoke; a failure is logged.
   // A bridge that holds no registration under this id (404) has none to revoke: the app is gone either way.
   private async revokedOnBridge(app: ConnectedApp, accessToken: string): Promise<RevokeFailure | undefined> {
-    const { bridge, fetch, apiVersion, logger } = this.options;
     try {
-      await this.withRenewedSession(accessToken, (token) => revokeConnectedApp({ bridge, accessToken: token, fetch, apiVersion }, app.id));
+      await this.withRenewedSession(accessToken, (token) => revokeConnectedApp(this.bridgeCall(token), app.id));
       return undefined;
     } catch (error) {
       if (error instanceof BridgeRefusalError && error.status === NOT_FOUND_STATUS) return undefined;
-      logger.error(failureLine('revoking a connected app', error));
+      this.options.logger.error(failureLine('revoking a connected app', error));
       return { error };
     }
   }
@@ -560,6 +559,12 @@ export class BridgeApp {
     }
   }
 
+  // The options of a call to the bridge made with this access token.
+  private bridgeCall(accessToken: string): BridgeCallOptions {
+    const { bridge, fetch, apiVersion } = this.options;
+    return { bridge, accessToken, fetch, apiVersion };
+  }
+
   // The access token is kept only while linked.
   private isRunningLinked(): boolean {
     return this.running && this.accessToken !== undefined;
@@ -568,13 +573,13 @@ export class BridgeApp {
   // Fetches the list while linked (the access token is kept only then). A failure is logged (the refusal's HTTP status
   // or both API versions, never the token) and shown in the menu.
   private loadConnectedApps(): void {
-    const { bridge, fetch, apiVersion, logger } = this.options;
+    const { logger } = this.options;
     const accessToken = this.accessToken;
     if (accessToken === undefined) return;
     const fetchNumber = ++this.connectedAppsFetches;
     this.connectedAppsInFlight++;
     this.connectedAppsStartedAtMs = Date.now();
-    void this.withRenewedSession(accessToken, (token) => fetchConnectedApps({ bridge, accessToken: token, fetch, apiVersion }))
+    void this.withRenewedSession(accessToken, (token) => fetchConnectedApps(this.bridgeCall(token)))
       .then(
         (apps) => this.showConnectedApps(fetchNumber, { kind: 'loaded', apps }),
         (error: unknown) => {
