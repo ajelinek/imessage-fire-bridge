@@ -152,7 +152,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds an iMessage group chat named "Hiking Crew" with "+15551234567" and "bob@example.com"
     And the app is linked as the owner
-    When, in one transaction, Bob texts "Trailhead at 8?" in "Hiking Crew" and "+15551234567" loves it with a tapback, so the app's watch sees both rows in one sync pass
+    When, in one transaction, "bob@example.com" texts "Trailhead at 8?" in "Hiking Crew" and "+15551234567" loves it with a tapback, so the app's watch sees both rows in one sync pass
     Then within 5 seconds the cloud copy holds "Trailhead at 8?" with reactions holding exactly one entry: from "+15551234567", type "love", at the love's sent time
     And the cloud copy holds exactly 1 message
     And the test notes the chat in the cloud copy as it is now
@@ -262,4 +262,4 @@ Feature: Edits, Unsends, Reactions and Receipts
     And the bridge's log holds a line for each of those calls with counts only
     And each answer to those sync calls, as the test stand-in records it, holds only the counts stored, updated, reacted and dropped
     And neither the app's log, the bridge's log nor any recorded answer contains any sentinel text (old or new), the sentinel emoji, the sentinel email address, or either message's or the chat's Messages ID
-    And the owner-claim session is denied a read of either message and a query of the messages collection
+    And the owner-claim session is denied a read of either message and of the chat, and a query of the messages collection and of the chats collection
