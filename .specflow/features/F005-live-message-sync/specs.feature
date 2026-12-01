@@ -11,8 +11,9 @@
 # link and any handle and chat rows it needs into the fixture chat.db as Messages would (also touching chat.db-wal),
 # with the next ROWID, a new Messages ID, and the current time as its sent time in Apple-epoch nanoseconds. A text
 # "sent from the owner's iPhone" is the same row with is_from_me set, as Messages writes it on the Mac. A tapback, a
-# group rename or a group photo change is the row Messages writes for it (associated_message_type or item_type set);
-# a rename also changes the chat's display name.
+# group rename, a group photo change or a member joining or leaving is the row Messages writes for it
+# (associated_message_type or item_type set); a rename also changes the chat's display name, and a join or leave
+# also adds or removes that handle's chat link.
 # Text "stored only in the attributed body" has a NULL text column and the attributedBody blob Messages writes:
 # the short, medium and emoji rows are the iphone plugin's reference blobs; the 200-byte and 70,000-byte rows are
 # built by the test in the same form, so they need the two-byte (0x81) and four-byte (0x82) length prefixes.
@@ -155,6 +156,8 @@ Feature: Live Message Sync
       | Bob          | texts "Trailhead at 8?"                  |
       | Jane         | loves Bob's message with a tapback       |
       | Jane         | changes the group photo                  |
+      | Bob          | adds +15550002222 to the group           |
+      | +15550002222 | leaves the group                         |
       | Bob          | renames the group "Trail Crew"           |
       | +15550001111 | texts "I'll bring snacks"                |
       | Jane         | texts "See you there"                    |
@@ -163,7 +166,7 @@ Feature: Live Message Sync
       | Trailhead at 8?   | bob@example.com | Bob Smith  |
       | I'll bring snacks | +15550001111    | null       |
       | See you there     | +15551234567    | Jane Doe   |
-    And no message in the cloud copy is the tapback, the photo change or the rename
+    And no message in the cloud copy is the tapback, the photo change, the member joining, the member leaving or the rename
     And the chat in the cloud copy has isGroup true, displayName "Trail Crew" and lastMessageAt equal to Jane's text's sentAt
     And its participants, in any order, are:
       | handle          | name        |
@@ -210,7 +213,7 @@ Feature: Live Message Sync
     And 450 texts arrive across both chats, alternating between them, including tapbacks on some of them
     And <resume>
     Then within 15 seconds the cloud copy holds every one of the 450 texts, each exactly once under its Messages ID, and none of the tapbacks
-    And the test reader saw the texts appear in the order they were written, never one before every earlier text was present
+    And the test reader never saw a text appear before every earlier-written text was present
     And "Before the pause" is still stored exactly once, with the same updatedAt as before the pause
     And each chat's lastMessageAt is the sentAt of its own newest text
     When "+15551234567" texts the owner "After the pause"
@@ -220,7 +223,7 @@ Feature: Live Message Sync
     Examples:
       | pause                         | resume                     |
       | the Mac sleeps                | the Mac wakes              |
-      | the app is quit               | the app is started again   |
+      | the app's main process is stopped | the app's main process is started again |
 
   #---------------------------------------------------------------------------
   # TSM005: Keeping Message Content Private
@@ -232,7 +235,7 @@ Feature: Live Message Sync
     And the Contacts hold a card whose first and last names are sentinels, with a sentinel email address
     And the Mac's Messages database holds an iMessage group chat whose name is a sentinel, with that sentinel email address and a sentinel phone number
     And the app is linked as the owner
-    When the sentinel email address texts the owner a sentinel text, and then the sentinel phone number texts the owner a sentinel text stored only in the attributed body
+    When the test writes, in one transaction, a sentinel text from the sentinel email address and then a sentinel text stored only in the attributed body from the sentinel phone number, so the app's watch sees both rows in one sync pass
     Then within 5 seconds the cloud copy holds both messages, with the sentinel texts and the sentinel names
     And the app's log holds a line for the sync pass with its message count, ROWID range and duration
     And the bridge's log holds a line reading "sync pushed: messages=2 chats=1 client=<the app's client id>"
