@@ -1,7 +1,7 @@
 ---
 feature: edits-unsends-reactions-and-receipts
 fid: F006
-status: todo
+status: implementing
 ---
 
 # Edits, Unsends, Reactions and Receipts (F006) — High-Level Design

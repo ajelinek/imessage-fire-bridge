@@ -1,7 +1,8 @@
 // The Mac's Messages database (chat.db), read-only with the built-in node:sqlite, as the spike's chatdb-probe reads it:
-// the highest ROWID, the message rows after a ROWID in ROWID order with their chat and sender handle, and each chat's
-// participants. Times become epoch milliseconds here. Nothing here logs: a node:sqlite error message can quote row
-// data, so callers log only its class.
+// the highest ROWID, the message rows after a ROWID in ROWID order with their chat and sender handle, each chat's
+// participants, and (F006) the message rows changed (edited or unsent) since a time, in change-time order, and the
+// newest change time. Times become epoch milliseconds here. Nothing here logs: a node:sqlite error message can quote
+// row data, so callers log only its class.
 import { DatabaseSync } from 'node:sqlite';
 
 /** One message row, joined to its chat (null fields when it has no chat link yet) and its handle. */
@@ -20,6 +21,10 @@ export type ChatDbRow = {
   sentAt: number | null;
   deliveredAt: number | null;
   readAt: number | null;
+  /** When the message was last edited (message.date_edited); null when it never was. */
+  editedAt: number | null;
+  /** When the message was unsent with a retract time (message.date_retracted); null when it has none. */
+  retractedAt: number | null;
   error: number;
   /** Non-zero for system rows (renames, member changes, group photos). */
   itemType: number;
@@ -31,6 +36,10 @@ export type ChatDbRow = {
   chatService: string | null;
   chatName: string | null;
 };
+/** A message row read for a change (F006), with its change time: the newest of its change columns (epoch ms). */
+export type ChangedRow = ChatDbRow & { changedAt: number };
+/** Where a change scan has read up to: the change time and ROWID of the last row read (rows after it come next). */
+export type ChangePosition = { changedAt: number; rowid: number };
 
 // chat.db's dates: nanoseconds from 2001-01-01, or seconds in older rows (values below 10^12); 0 is unset.
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
@@ -43,16 +52,28 @@ function epochMs(column: string): string {
     ELSE ${column} / ${NS_PER_MS} + ${APPLE_EPOCH_MS} END`;
 }
 
-// A message linked to several chats is filed under the first.
-const ROWS_AFTER = `
-  SELECT m.ROWID AS rowid, m.guid AS guid, m.text AS text, m.attributedBody AS attributedBody, m.is_from_me AS isFromMe, h.id AS handle, m.service AS service, m.cache_has_attachments AS hasAttachments,
-    ${epochMs('m.date')} AS sentAt, ${epochMs('m.date_delivered')} AS deliveredAt, ${epochMs('m.date_read')} AS readAt,
-    m.error AS error, m.item_type AS itemType, m.associated_message_type AS associatedMessageType,
-    c.ROWID AS chatId, c.guid AS chatGuid, c.style AS chatStyle, c.service_name AS chatService, c.display_name AS chatName
+// A message row as ChatDbRow reads it; a message linked to several chats is filed under the first.
+const ROW_COLUMNS = `
+  m.ROWID AS rowid, m.guid AS guid, m.text AS text, m.attributedBody AS attributedBody, m.is_from_me AS isFromMe, h.id AS handle, m.service AS service, m.cache_has_attachments AS hasAttachments,
+    ${epochMs('m.date')} AS sentAt, ${epochMs('m.date_delivered')} AS deliveredAt, ${epochMs('m.date_read')} AS readAt, ${epochMs('m.date_edited')} AS editedAt,
+    ${epochMs('m.date_retracted')} AS retractedAt, m.error AS error, m.item_type AS itemType, m.associated_message_type AS associatedMessageType,
+    c.ROWID AS chatId, c.guid AS chatGuid, c.style AS chatStyle, c.service_name AS chatService, c.display_name AS chatName`;
+const ROW_FROM = `
   FROM message m
   LEFT JOIN handle h ON h.ROWID = m.handle_id
-  LEFT JOIN chat c ON c.ROWID = (SELECT j.chat_id FROM chat_message_join j WHERE j.message_id = m.ROWID ORDER BY j.chat_id LIMIT 1)
-  WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`;
+  LEFT JOIN chat c ON c.ROWID = (SELECT j.chat_id FROM chat_message_join j WHERE j.message_id = m.ROWID ORDER BY j.chat_id LIMIT 1)`;
+const ROWS_AFTER = `SELECT ${ROW_COLUMNS} ${ROW_FROM} WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`;
+// The columns whose time marks a change to a message row already read (F006).
+const CHANGE_COLUMNS = ['m.date_edited', 'm.date_retracted'];
+// A row's change time: the newest of its change columns, 0 when none is set (the scalar MAX of two or more values;
+// COALESCE, because the scalar MAX of any NULL is NULL).
+const CHANGED_AT = `MAX(0, ${CHANGE_COLUMNS.map((column) => `COALESCE(${epochMs(column)}, 0)`).join(', ')})`;
+// The real messages (no system rows or tapbacks) at or below the watermark changed after a position, in change-time
+// order, ties by ROWID.
+const CHANGED_ROWS = `SELECT ${ROW_COLUMNS}, ${CHANGED_AT} AS changedAt ${ROW_FROM}
+  WHERE m.ROWID <= ? AND m.item_type = 0 AND m.associated_message_type = 0 AND (${CHANGED_AT} > ? OR (${CHANGED_AT} = ? AND m.ROWID > ?))
+  ORDER BY changedAt, m.ROWID LIMIT ?`;
+const MAX_CHANGED_AT = `SELECT MAX(${CHANGED_AT}) AS changedAt FROM message m`;
 const PARTICIPANTS = 'SELECT h.id AS handle FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = ? ORDER BY h.ROWID';
 
 /** chat.db opened read-only; close it after each pass. */
@@ -72,6 +93,20 @@ export class ChatDb {
   /** Up to `limit` message rows with ROWID above `watermark`, in ROWID order. */
   rowsAfter(watermark: number, limit: number): ChatDbRow[] {
     return this.db.prepare(ROWS_AFTER).all(watermark, limit) as ChatDbRow[];
+  }
+
+  /**
+   * Up to `limit` real messages with ROWID at or below `watermark` changed after this position (a later change time,
+   * or the same one and a higher ROWID), in change-time order, ties by ROWID.
+   */
+  changedRows(after: ChangePosition, watermark: number, limit: number): ChangedRow[] {
+    return this.db.prepare(CHANGED_ROWS).all(watermark, after.changedAt, after.changedAt, after.rowid, limit) as ChangedRow[];
+  }
+
+  /** The newest change time of any message, or null when none has changed. */
+  maxChangedAt(): number | null {
+    const row = this.db.prepare(MAX_CHANGED_AT).get() as { changedAt: number | null };
+    return row.changedAt || null;
   }
 
   /** The handles (handle.id) linked to this chat, in handle order. */

@@ -1,6 +1,6 @@
 // The API contract the Mac app and the bridge share (D04 versioning). A dependency-free leaf module: the
 // daemon compiles it into its own build, so it must import nothing. The REST calls and /trpc share the check.
-export const API_VERSION = 2;
+export const API_VERSION = 3;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API

@@ -54,6 +54,8 @@ type MessageOptions = {
   timeUnit?: AppleTimeUnit;
   chatLink?: boolean;
 };
+/** An edit's new body (its text column and attributedBody blob) and its edit time (epoch ms). */
+type EditOptions = { text?: string | null; attributedBody?: Uint8Array | null; editedAtMs?: number };
 /** The unit of chat.db's times: Apple-epoch nanoseconds, or seconds in older rows. */
 export type AppleTimeUnit = 'nanoseconds' | 'seconds';
 /** A value node:sqlite binds to a statement parameter or reads from a column. */
@@ -87,7 +89,8 @@ const CHAT_DB_SCHEMA = `
   CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0,
     service TEXT, cache_has_attachments INTEGER DEFAULT 0, is_from_me INTEGER DEFAULT 0, date INTEGER DEFAULT 0, date_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0,
     error INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, associated_message_guid TEXT,
-    group_title TEXT, group_action_type INTEGER DEFAULT 0, other_handle INTEGER DEFAULT 0);
+    group_title TEXT, group_action_type INTEGER DEFAULT 0, other_handle INTEGER DEFAULT 0, date_edited INTEGER DEFAULT 0, date_retracted INTEGER DEFAULT 0,
+    associated_message_emoji TEXT, thread_originator_guid TEXT, reply_to_guid TEXT);
   CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
   CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER, UNIQUE (chat_id, handle_id));
 `;
@@ -145,6 +148,28 @@ export class FixtureMessages {
       date_read: appleTime(readAtMs, timeUnit),
     };
     return this.row(chat, from, columns, { sentAtMs, unit: timeUnit, chatLink });
+  }
+
+  /**
+   * This message is edited (on the owner's iPhone, say), as Messages records an edit: the row's text and attributedBody
+   * become the new body (each null unless given), and date_edited is set to the edit time, now unless given, in
+   * Apple-epoch nanoseconds. Returns the edit time (epoch ms).
+   */
+  edit({ rowid }: WrittenMessage, { text = null, attributedBody = null, editedAtMs = Date.now() }: EditOptions): number {
+    this.db.prepare('UPDATE message SET text = ?, attributedBody = ?, date_edited = ? WHERE ROWID = ?').run(text, attributedBody, appleTime(editedAtMs, 'nanoseconds'), rowid);
+    return editedAtMs;
+  }
+
+  /**
+   * The owner unsends this message (from their iPhone, say): the row's text and attributedBody are emptied, and the
+   * unsend time, now, is set in date_edited as this macOS writes an unsend, or with retractTime in date_retracted, in
+   * Apple-epoch nanoseconds. Returns the unsend time (epoch ms).
+   */
+  unsend({ rowid }: WrittenMessage, { retractTime = false }: { retractTime?: boolean } = {}): number {
+    const unsentAtMs = Date.now();
+    const column = retractTime ? 'date_retracted' : 'date_edited';
+    this.db.prepare(`UPDATE message SET text = NULL, attributedBody = NULL, ${column} = ? WHERE ROWID = ?`).run(appleTime(unsentAtMs, 'nanoseconds'), rowid);
+    return unsentAtMs;
   }
 
   /** Messages adds this message's chat link (its chat_message_join row), as for one written with no chat link yet. */

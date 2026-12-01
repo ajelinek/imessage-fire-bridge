@@ -62,7 +62,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM001: Edits and Unsends Reach the Stored Message
   #---------------------------------------------------------------------------
 
-  @TS001 @happyPath @status_pending
+  @TS001 @happyPath @status_done
   Scenario: The owner fixes a typo from their iPhone, and the stored message shows the new text once and stays that way across later passes and a restart
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -84,7 +84,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     Then 10 seconds after the menu shows "Linked" again, "Dinner at 7?" still has the same text, editedAt and updatedAt as after its edit
     And the cloud copy holds exactly 2 messages
 
-  @TS002 @happyPath @status_pending
+  @TS002 @happyPath @status_done
   Scenario Outline: An edit to "<edited>" <form> is stored with that text and isOtp <flagged>
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -100,7 +100,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | the owner, from the owner's iPhone      | Running late        | false  | Running late, 10 min | stored only in the attributed body   | false   |
       | "+15551234567"                          | Code: 482913        | true   | Never mind           | in the text column                   | false   |
 
-  @TS003 @happyPath @status_pending
+  @TS003 @happyPath @status_done
   Scenario Outline: An unsent message, <shape>, keeps its place, its tapbacks and its attachments but loses its text
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
