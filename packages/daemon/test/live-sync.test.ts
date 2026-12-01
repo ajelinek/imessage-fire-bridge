@@ -4,6 +4,7 @@
 // is read as an administrator on the Firestore emulator.
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, test } from 'vitest';
+import { MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import {
   clearCloudCopy,
   cloudCopy,
@@ -12,6 +13,7 @@ import {
   JANE,
   linkOwner,
   menuShown,
+  MINUTE_MS,
   OUTAGE_RETRY_MS,
   switchableBridge,
   syncedWithinBudget,
@@ -21,11 +23,11 @@ import {
   type AppleTimeUnit,
   type SwitchableBridge,
 } from './support.js';
+import { SYNC_CALL_PATH } from './sync-call-record.js';
 import { attributedBody, MALFORMED_BLOB, MEDIUM_BLOB, MEDIUM_TEXT, SHORT_BLOB, SHORT_TEXT, textOfBytes, TINY_BLOB } from './attributed-body-fixtures.js';
 
 // The owner's reply comes this long after Jane's text (its sent time; the test does not wait).
 const REPLY_AFTER_MS = 30_000;
-const PUSH_PATH = '/trpc/sync.pushMessages';
 const SYNC_STARTED_LINE = 'message sync started';
 // Messages' object-replacement placeholder for an attachment, in the text of a photo-only message.
 const ATTACHMENT_PLACEHOLDER = '\uFFFC';
@@ -46,13 +48,15 @@ const TEXT_FORMS: { form: string; text: string | null; attributedBody?: Buffer; 
   { form: 'that is only a photo', ...PHOTO, expected: null },
 ];
 
-// The bridge's text limit, in characters (UTF-16 code units); the texts are ASCII, so their byte and character lengths agree.
-const TEXT_AT_LIMIT = textOfBytes(100_000);
-const TEXT_OVER_LIMIT = textOfBytes(100_001);
+// The bridge's text limit, in characters (UTF-16 code units); the texts are ASCII, so their byte and character lengths
+// agree.
+const TEXT_AT_LIMIT = textOfBytes(MAX_TEXT_LENGTH);
+const TEXT_OVER_LIMIT = textOfBytes(MAX_TEXT_LENGTH + 1);
 const NEXT_TEXT = 'Next one';
 // The app's log line counting the messages of a chunk stored without their text, by ROWID.
 const WITHHELD_LINE = /stored (\d+) messages? without (?:its|their) text: rows (.+)$/;
-// @TS008's Examples: how the first message is stored in chat.db, the text it syncs as, and whether it is counted as stored without its text.
+// @TS008's Examples: how the first message is stored in chat.db, the text it syncs as, and whether it is counted as
+// stored without its text.
 const TEXT_EDGES: { form: string; text: string | null; attributedBody?: Buffer; expected: string | null; withheld: boolean }[] = [
   { form: "whose attributed body can't be decoded", text: 'Fallback text', attributedBody: MALFORMED_BLOB, expected: 'Fallback text', withheld: false },
   { form: 'with a malformed attributed body and no text column', text: null, attributedBody: MALFORMED_BLOB, expected: null, withheld: true },
@@ -61,7 +65,6 @@ const TEXT_EDGES: { form: string; text: string | null; attributedBody?: Buffer; 
   { form: "longer than the bridge's 100,000-character limit", text: TEXT_OVER_LIMIT, expected: null, withheld: true },
 ];
 
-const MINUTE_MS = 60_000;
 // @TS009's Examples: the unit chat.db's times are written in, and the precision (in ms) they are stored to.
 const TIME_UNITS: { unit: AppleTimeUnit; precision: string; precisionMs: number }[] = [
   { unit: 'nanoseconds', precision: 'millisecond', precisionMs: 1 },
@@ -70,7 +73,8 @@ const TIME_UNITS: { unit: AppleTimeUnit; precision: string; precisionMs: number 
 
 // A service chat.db might name that the app does not know.
 const UNKNOWN_SERVICE = 'NotAService';
-// @TS003's Examples: the chat (its service, and whether it is a group with GROUP_MEMBER too), the message, and the service it syncs with.
+// @TS003's Examples: the chat (its service, and whether it is a group with GROUP_MEMBER too), the message, and the
+// service it syncs with.
 const SERVICES: { chat: string; chatService: string; group: boolean; message: string; photo: boolean; service: string }[] = [
   { chat: 'a one-to-one iMessage chat', chatService: 'iMessage', group: false, message: 'text', photo: false, service: 'iMessage' },
   { chat: 'a one-to-one RCS chat', chatService: 'RCS', group: false, message: 'text', photo: false, service: 'RCS' },
@@ -206,7 +210,8 @@ test.each(TEXT_EDGES)('a text $form is stored with the right text, and the text 
       expect(messages.get(first.guid)?.['text']).toBe(expected);
       expect(messages.get(next.guid)?.['text']).toBe(NEXT_TEXT);
 
-      // And the app's log counts the first message, by its ROWID, when it is stored without its text, and holds no text from either message.
+      // And the app's log counts the first message, by its ROWID, when it is stored without its text, and holds no text
+      // from either message.
       const counted = launched.logs.flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? []);
       expect(counted).toEqual(withheld ? ['1', String(first.rowid)] : []);
       const log = launched.logs.join('\n');
@@ -289,7 +294,8 @@ test('a message with no service column takes its chat\'s, and one on a service t
 });
 
 test('leaving Linked while a push is in flight and linking again never runs two sync passes at once @TS001', async () => {
-  // Given an empty cloud copy, a chat with Jane, and the app linked as the owner through a bridge the test can switch off.
+  // Given an empty cloud copy, a chat with Jane, and the app linked as the owner through a bridge the test can switch
+  // off.
   await clearCloudCopy();
   const bridge = await switchableBridge();
   const pushes = countingPushes(bridge);
@@ -302,7 +308,7 @@ test('leaving Linked while a push is in flight and linking again never runs two 
         const syncStarts = (): number => logs.filter((line) => line.includes(SYNC_STARTED_LINE)).length;
 
         // When Jane texts, and the bridge stores the message but its answer is held.
-        const held = bridge.holdAnswers(PUSH_PATH);
+        const held = bridge.holdAnswers(SYNC_CALL_PATH);
         const first = mac.messages.write(chat, { text: 'Dinner at 7?' });
         await held.answered;
         // And the bridge stops answering, so the next bridge-session refresh fails and the app leaves Linked.
@@ -338,7 +344,7 @@ function countingPushes(bridge: SwitchableBridge): { fetch: FetchLike; calls: ()
   let inFlight = 0;
   let most = 0;
   const fetch: FetchLike = async (url, init) => {
-    if (new URL(url).pathname !== PUSH_PATH) return bridge.fetch(url, init);
+    if (new URL(url).pathname !== SYNC_CALL_PATH) return bridge.fetch(url, init);
     calls += 1;
     inFlight += 1;
     most = Math.max(most, inFlight);

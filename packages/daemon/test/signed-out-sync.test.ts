@@ -15,16 +15,17 @@ import {
   chooseFromMenu,
   cloudCopy,
   EMULATOR_TOKEN_LIFETIME_S,
+  expectEachStoredOnceInOrder,
+  expectStillStoredOnce,
   menuActionsShown,
   menuShown,
   onlyPageOpenedAfter,
   readAppItem,
   registeredClientId,
-  snapshotsWithAGap,
   syncedWithinBudget,
   UNFINISHED_SIGN_IN_TIMEOUT_MS,
   waitForMenuLines,
-  watchCloudCopy,
+  withCloudCopyReader,
 } from './support.js';
 import { withRecordedLinkedApp } from './sync-call-record.js';
 
@@ -36,7 +37,8 @@ const SIGNED_OUT_TEXT_COUNT = 20;
 const SIGNED_OUT_CHECK_MS = 10_000;
 // From the new sign-in, every text written since the revoke is in the cloud copy within this long.
 const CATCH_UP_BUDGET_MS = 15_000;
-// Linking, one access-token lifetime, the signed-out check, the new sign-in and the catch-up budget, with room to spare.
+// Linking, one access-token lifetime, the signed-out check, the new sign-in and the catch-up budget, with room to
+// spare.
 const SIGNED_OUT_TEST_TIMEOUT_MS = 60_000;
 
 test(
@@ -55,8 +57,7 @@ test(
       const before = mac.messages.write(jane, { text: 'Before the sign-out' });
       const { document: beforeStored } = await syncedWithinBudget('messages', before.guid, before.writtenAtMs);
       // And a test reader is watching the cloud copy.
-      const reader = await watchCloudCopy();
-      try {
+      await withCloudCopyReader(async (reader) => {
         // When the app's registration is revoked at the bridge.
         const signedOut = whenSignedOut(app);
         const revokedAtMs = Date.now();
@@ -93,16 +94,11 @@ test(
         // And within 15 seconds the cloud copy holds all 21 texts written since the revoke, each exactly once under
         // its Messages ID.
         const messages = await caughtUp(reader, texts, linkedAtMs, CATCH_UP_BUDGET_MS);
-        expect([...messages.keys()].sort()).toEqual([before, ...texts].map(({ guid }) => guid).sort());
-        expect(texts.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
-        // And the test reader never saw a text appear before every earlier-written text was present.
-        expect(snapshotsWithAGap(reader, [before, ...texts])).toEqual([]);
+        // (And the test reader never saw a text appear before every earlier-written text was present.)
+        expectEachStoredOnceInOrder(reader, messages, texts, [before]);
         // And "Before the sign-out" is still stored exactly once, with the same updatedAt as before the revoke.
-        expect(reader.added.get(before.guid)).toBe(1);
-        expect(messages.get(before.guid)?.['updatedAt']).toEqual(beforeStored['updatedAt']);
-      } finally {
-        await reader.close();
-      }
+        expectStillStoredOnce(reader, messages, before, beforeStored);
+      });
     });
   },
 );

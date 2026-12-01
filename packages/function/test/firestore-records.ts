@@ -1,0 +1,132 @@
+// The Firestore emulator's REST API as the Admin SDK would use it: the bridge's client records (`oauthClients`),
+// outbox and single-use code markers, and plain document writes, listings and deletes.
+import { createHash } from 'node:crypto';
+import { BRIDGE_DATABASE_ID, PROJECT_ID } from '../src/web-config.js';
+import { jwtPayload } from './token-copies.js';
+
+export type FirestoreFields = Record<string, unknown>;
+/** A Firestore REST document: its full resource name, field values and last update time. */
+export type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
+
+export const FIRESTORE_EMULATOR = { host: '127.0.0.1', port: 8080 };
+const FIRESTORE_EMULATOR_API = `http://${FIRESTORE_EMULATOR.host}:${FIRESTORE_EMULATOR.port}/v1`;
+const FIRESTORE_EMULATOR_DOCUMENTS = `${FIRESTORE_EMULATOR_API}/projects/${PROJECT_ID}/databases/${BRIDGE_DATABASE_ID}/documents`;
+// The emulators' admin credential (bypasses security rules): sent as a bearer token to the REST API, and as the mock
+// user token of a client Firestore (emulatorApp).
+export const EMULATOR_OWNER_TOKEN = 'owner';
+export const EMULATOR_OWNER_HEADERS = { authorization: `Bearer ${EMULATOR_OWNER_TOKEN}` };
+// Documents asked for per page of a listing (the emulator may return fewer, with a token for the next page).
+const RECORD_PAGE_SIZE = 1_000;
+
+/** The bridge's `oauthClients` record for a client id (Firestore REST field values), or undefined if none. */
+export function clientRecord(clientId: string): Promise<FirestoreFields | undefined> {
+  return firestoreRecord(clientRecordPath(clientId));
+}
+
+/** Revokes a client at the bridge: deletes its `oauthClients` record, so the bridge no longer knows the client id. */
+export function deleteClientRecord(clientId: string): Promise<void> {
+  return deleteFirestoreDocument(`${FIRESTORE_EMULATOR_DOCUMENTS}/${clientRecordPath(clientId)}`);
+}
+
+/** Removes an outbox send request a test seeded, so later tests do not see it. */
+export function deleteOutboxDocument(id: string): Promise<void> {
+  return deleteFirestoreDocument(`${FIRESTORE_EMULATOR_DOCUMENTS}/outbox/${id}`);
+}
+
+/** Every `oauthClients` record, as the Firestore emulator lists it (name, fields and update time). */
+export function clientRecords(): Promise<FirestoreDocument[]> {
+  return collectionDocuments('oauthClients');
+}
+
+/** Every document in the bridge's outbox, as the Firestore emulator lists it (name, fields and update time). */
+export function outboxDocuments(): Promise<FirestoreDocument[]> {
+  return collectionDocuments('outbox');
+}
+
+/** Deletes every document in the bridge's outbox, as the Admin SDK would. */
+export async function clearOutbox(): Promise<void> {
+  await deleteDocuments(await outboxDocuments());
+}
+
+/** Writes these fields (Firestore REST field values) into a document as the Admin SDK would, creating it if absent; its other fields are kept. */
+export async function writeFirestoreDocument(path: string, fields: FirestoreFields): Promise<void> {
+  const mask = Object.keys(fields).map((field) => `updateMask.fieldPaths=${encodeURIComponent(field)}`);
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}?${mask.join('&')}`, {
+    method: 'PATCH',
+    headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  });
+  if (!response.ok) throw new Error(`firestore emulator write failed: ${response.status}`);
+}
+
+/** Writes these fields (Firestore REST field values) into a client's `oauthClients` record as the Admin SDK would; its other fields are kept. */
+export function writeClientRecord(clientId: string, fields: FirestoreFields): Promise<void> {
+  return writeFirestoreDocument(clientRecordPath(clientId), fields);
+}
+
+/** Deletes every `oauthClients` record, approved or waiting, so a test starts with no connected apps. */
+export async function clearClientRecords(): Promise<void> {
+  await deleteDocuments(await clientRecords());
+}
+
+/** Deletes every self-registration still waiting for its first sign-in (expireAt in the future). */
+export async function deletePendingRegistrations(): Promise<void> {
+  const now = Date.now();
+  await deleteDocuments((await clientRecords()).filter((record) => (timestampMillis(record.fields, 'expireAt') ?? 0) > now));
+}
+
+/** The bridge's single-use marker for an authorization code (Firestore REST field values), or undefined if none. */
+export function codeMarker(code: string): Promise<FirestoreFields | undefined> {
+  return firestoreRecord(`oauthCodes/${jwtPayload(code)['jti']}`);
+}
+
+/** A Firestore REST timestamp field as epoch milliseconds, or undefined if the field is absent. */
+export function timestampMillis(fields: FirestoreFields | undefined, name: string): number | undefined {
+  const value = (fields?.[name] as { timestampValue?: string } | undefined)?.timestampValue;
+  return value === undefined ? undefined : Date.parse(value);
+}
+
+
+/** The id of a client's `oauthClients` record, as the connected-apps list names it: its client id's SHA-256, so CIMD URLs work as document ids. */
+export function clientRecordId(clientId: string): string {
+  return createHash('sha256').update(clientId).digest('hex');
+}
+
+function clientRecordPath(clientId: string): string {
+  return `oauthClients/${clientRecordId(clientId)}`;
+}
+
+/**
+ * Every document in this bridge collection, as the Firestore emulator lists it (name, fields and update time), page by
+ * page.
+ */
+export async function collectionDocuments(collection: string): Promise<FirestoreDocument[]> {
+  const documents: FirestoreDocument[] = [];
+  let pageToken: string | undefined;
+  do {
+    const query = new URLSearchParams({ pageSize: String(RECORD_PAGE_SIZE), ...(pageToken && { pageToken }) });
+    const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${collection}?${query}`, { headers: EMULATOR_OWNER_HEADERS });
+    if (!response.ok) throw new Error(`firestore emulator list failed: ${response.status}`);
+    const page = (await response.json()) as { documents?: FirestoreDocument[]; nextPageToken?: string };
+    documents.push(...(page.documents ?? []));
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return documents;
+}
+
+/** Deletes these documents as the Admin SDK would. */
+export async function deleteDocuments(documents: FirestoreDocument[]): Promise<void> {
+  for (const { name } of documents) await deleteFirestoreDocument(`${FIRESTORE_EMULATOR_API}/${name}`);
+}
+
+async function deleteFirestoreDocument(url: string): Promise<void> {
+  const response = await fetch(url, { method: 'DELETE', headers: EMULATOR_OWNER_HEADERS });
+  if (!response.ok) throw new Error(`firestore emulator delete failed: ${response.status}`);
+}
+
+async function firestoreRecord(path: string): Promise<FirestoreFields | undefined> {
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}`, { headers: EMULATOR_OWNER_HEADERS });
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`firestore emulator read failed: ${response.status}`);
+  return ((await response.json()) as { fields?: FirestoreFields }).fields ?? {};
+}

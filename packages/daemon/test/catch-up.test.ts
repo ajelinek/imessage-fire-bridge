@@ -8,23 +8,24 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from 'vitest';
+import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import {
   bridgeLogLinesWithin,
   bridgeLogSize,
   caughtUp,
   clearCloudCopy,
-  CLOUD_COPY_POLL_MS,
   cloudCopy,
+  expectEachStoredOnceInOrder,
+  expectStillStoredOnce,
   GROUP_MEMBER,
   JANE,
   linkOwner,
   OUTAGE_RETRY_MS,
-  snapshotsWithAGap,
   switchableBridge,
   SYNC_PUSHED_PREFIX,
   syncedWithinBudget,
-  watchCloudCopy,
+  withCloudCopyReader,
   withLaunchedApp,
   withMacFixture,
   withRestartedApp,
@@ -51,8 +52,6 @@ const OUTAGE_CHECK_MS = 5_000;
 const OUTAGE_CATCH_UP_BUDGET_MS = 30_000;
 // Linking, the outage check, the catch-up budget and the text after it, with room to spare.
 const OUTAGE_TEST_TIMEOUT_MS = 60_000;
-// The bridge takes at most this many messages per sync call.
-const MAX_MESSAGES_PER_CALL = 200;
 // The bridge's line for a sync call, with its message count.
 const SYNC_PUSHED_LINE = new RegExp(`${SYNC_PUSHED_PREFIX} messages=(\\d+) `);
 // @TS013's backlog: this many long texts of this many bytes each, then this many short texts; from the restart, all of
@@ -123,9 +122,8 @@ test.each(PAUSES)(
         const before = mac.messages.write(jane, { text: 'Before the pause' });
         const { document: beforeStored } = await syncedWithinBudget('messages', before.guid, before.writtenAtMs);
         // And a test reader is watching the cloud copy.
-        const reader = await watchCloudCopy();
         let writes: PauseWrites = { texts: [], tapbacks: [], newest: new Map() };
-        try {
+        await withCloudCopyReader(async (reader) => {
           // When <pause>.
           await run(
             { launched, keychain, options, power },
@@ -143,14 +141,11 @@ test.each(PAUSES)(
                 // Then within 15 seconds the cloud copy holds every one of the 450 texts, each exactly once under its
                 // Messages ID, and none of the tapbacks.
                 const messages = await caughtUp(reader, texts, resumedAtMs, CATCH_UP_BUDGET_MS);
-                expect([...messages.keys()].sort()).toEqual([before, ...texts].map(({ guid }) => guid).sort());
                 expect(tapbacks.filter(({ guid }) => messages.has(guid))).toEqual([]);
-                expect(texts.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
-                // And the test reader never saw a text appear before every earlier-written text was present.
-                expect(snapshotsWithAGap(reader, [before, ...texts])).toEqual([]);
+                // (And the test reader never saw a text appear before every earlier-written text was present.)
+                expectEachStoredOnceInOrder(reader, messages, texts, [before]);
                 // And "Before the pause" is still stored exactly once, with the same updatedAt as before the pause.
-                expect(reader.added.get(before.guid)).toBe(1);
-                expect(messages.get(before.guid)?.['updatedAt']).toEqual(beforeStored['updatedAt']);
+                expectStillStoredOnce(reader, messages, before, beforeStored);
                 // And each chat's lastMessageAt is the sentAt of its own newest text.
                 const chats = await cloudCopy('chats');
                 for (const { guid } of [jane, crew]) {
@@ -168,9 +163,7 @@ test.each(PAUSES)(
               },
             },
           );
-        } finally {
-          await reader.close();
-        }
+        });
       }, options);
     });
   },
@@ -196,7 +189,8 @@ test.each(OUTAGES)(
   'texts that arrive while $outage all reach the cloud copy in order once $recovery, with no gap and no duplicate @TS012 @errorPath',
   { timeout: OUTAGE_TEST_TIMEOUT_MS },
   async ({ fail, recover }) => {
-    // Given the bridge on the emulator suite behind its public address (through the test's stand-in), with an empty cloud copy.
+    // Given the bridge on the emulator suite behind its public address (through the test's stand-in), with an empty
+    // cloud copy.
     await clearCloudCopy();
     const bridge = await switchableBridge();
     await withMacFixture(async (mac) => {
@@ -215,8 +209,7 @@ test.each(OUTAGES)(
         const before = mac.messages.write(jane, { text: 'Before the outage' });
         const { document: beforeStored } = await syncedWithinBudget('messages', before.guid, before.writtenAtMs);
         // And a test reader is watching the cloud copy.
-        const reader = await watchCloudCopy();
-        try {
+        await withCloudCopyReader(async (reader) => {
           // When <outage>.
           fail(bridge);
           // And 50 texts arrive in that chat.
@@ -230,24 +223,21 @@ test.each(OUTAGES)(
           // When <recovery>.
           const recoveredAtMs = Date.now();
           recover(bridge);
-          // Then within 30 seconds the cloud copy holds every one of the 50 texts, each exactly once under its Messages ID.
+          // Then within 30 seconds the cloud copy holds every one of the 50 texts, each exactly once under its Messages
+          // ID.
           const messages = await caughtUp(reader, texts, recoveredAtMs, OUTAGE_CATCH_UP_BUDGET_MS);
-          expect([...messages.keys()].sort()).toEqual([before, ...texts].map(({ guid }) => guid).sort());
-          expect(texts.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
-          // And the test reader never saw a text appear before every earlier-written text was present.
-          expect(snapshotsWithAGap(reader, [before, ...texts])).toEqual([]);
+          // (And the test reader never saw a text appear before every earlier-written text was present.)
+          expectEachStoredOnceInOrder(reader, messages, texts, [before]);
           // And "Before the outage" is still stored exactly once, with the same updatedAt as before the outage.
-          expect(reader.added.get(before.guid)).toBe(1);
-          expect(messages.get(before.guid)?.['updatedAt']).toEqual(beforeStored['updatedAt']);
+          expectStillStoredOnce(reader, messages, before, beforeStored);
 
           // When "+15551234567" texts the owner "After the outage".
           const after = mac.messages.write(jane, { text: 'After the outage' });
-          // Then within 5 seconds the cloud copy holds "After the outage", and the cloud copy holds exactly 52 messages.
+          // Then within 5 seconds the cloud copy holds "After the outage", and the cloud copy holds exactly 52
+          // messages.
           await syncedWithinBudget('messages', after.guid, after.writtenAtMs);
           expect((await cloudCopy('messages')).size).toBe(OUTAGE_TEXT_COUNT + 2);
-        } finally {
-          await reader.close();
-        }
+        });
       }, options);
     });
   },
@@ -263,9 +253,8 @@ test(
     // And the app is linked as the owner.
     await withRecordedLinkedApp(async ({ mac, jane, syncCalls, launched, keychain, options }) => {
       // And a test reader is watching the cloud copy.
-      const reader = await watchCloudCopy();
       let backlog: Backlog = { texts: [], longTexts: new Map() };
-      try {
+      await withCloudCopyReader(async (reader) => {
         // When the app's main process is stopped.
         await stopAndStart(
           { launched, keychain, options },
@@ -280,13 +269,11 @@ test(
               const { texts, longTexts } = backlog;
               // Then within 60 seconds the cloud copy holds all 220 texts, each exactly once under its Messages ID.
               const messages = await caughtUp(reader, texts, resumedAtMs, BACKLOG_BUDGET_MS);
-              expect([...messages.keys()].sort()).toEqual(texts.map(({ guid }) => guid).sort());
-              expect(texts.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
+              // (And the test reader never saw a text appear before every earlier-written text was present.)
+              expectEachStoredOnceInOrder(reader, messages, texts);
               // And each of the 200 long texts has all 70,000 bytes, exactly as written.
               const altered = [...longTexts].filter(([guid, text]) => messages.get(guid)?.['text'] !== text);
               expect(altered.map(([guid]) => guid)).toEqual([]);
-              // And the test reader never saw a text appear before every earlier-written text was present.
-              expect(snapshotsWithAGap(reader, texts)).toEqual([]);
               // And every one of the app's sync calls had a body of at most 1 MiB (1,048,576 bytes), carried at most
               // 200 messages and was answered with a success (and between them they carried every text).
               const outside = syncCalls.calls.filter(overLimitOrFailed);
@@ -295,9 +282,7 @@ test(
             },
           },
         );
-      } finally {
-        await reader.close();
-      }
+      });
     });
   },
 );

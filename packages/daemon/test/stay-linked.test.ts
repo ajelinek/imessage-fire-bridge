@@ -49,6 +49,7 @@ import {
   withLaunchedApp,
   withRestartedApp,
 } from './support.js';
+import { runsFoundIn } from './sentinels.js';
 
 /** One row of @TS013's examples: the outage a start meets, how it ends, and the menu lines shown meanwhile. */
 type StartOutage = {
@@ -249,7 +250,7 @@ test.each(UNUSABLE_CREDENTIALS)(
           // And the app's Keychain item is left as it was.
           expect(await appItem(keychain).read()).toBe(storedValue);
           // And no log the app wrote contains any part of the item's value.
-          expect(secrets.flatMap((secret) => tokenFragmentsIn(restarted.logs, secret))).toEqual([]);
+          expect(restarted.logs.filter((line) => runsFoundIn(line, secrets, TOKEN_FRAGMENT_LENGTH).length > 0)).toEqual([]);
         },
         { run },
       );
@@ -664,10 +665,4 @@ function expectKeychainLockedMenu(app: BridgeApp): void {
 
 function expiresAtMs({ access_token }: TokenPair): number {
   return Number(jwtPayload(access_token)['exp']) * 1_000;
-}
-
-/** The lines holding any run of TOKEN_FRAGMENT_LENGTH characters from `token`. */
-function tokenFragmentsIn(lines: string[], token: string): string[] {
-  const fragments = Array.from({ length: token.length - TOKEN_FRAGMENT_LENGTH + 1 }, (_, start) => token.slice(start, start + TOKEN_FRAGMENT_LENGTH));
-  return lines.filter((line) => fragments.some((fragment) => line.includes(fragment)));
 }

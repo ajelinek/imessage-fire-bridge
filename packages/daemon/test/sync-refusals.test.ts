@@ -12,9 +12,13 @@ import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_S
 import type { PushMessagesInput } from '../../function/src/router.js';
 import { clientRecordId, connectWith, expectNotSignedIn, jwtPayload, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestRevoke } from '../../function/test/support.js';
 import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
-import { appTestToken, sendSyncCall, SYNC_CALL_PATH, TEST_TOKEN_LIFETIME_S, withRecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
+import { appTestCredential, appTestToken, sendSyncCall, SYNC_CALL_PATH, TEST_TOKEN_LIFETIME_S, withRecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
+import { randomPhone, runsFoundIn, sentinel, SENTINEL_LENGTH } from './sentinels.js';
 
-/** The access tokens a row picks its credential from: the app's test token and Claude Code's (for the bridge's MCP address). */
+/**
+ * The access tokens a row picks its credential from: the app's test token and Claude Code's (for the bridge's MCP
+ * address).
+ */
 type HeldTokens = { app: string; claudeCode: string };
 /** One row of @TS015's examples: the credential the test's sync call carries, and the answer the bridge gives it. */
 type Refusal = {
@@ -117,15 +121,15 @@ test.each(REFUSALS)('a sync call made with $credential is refused as $answer and
   });
 });
 
-// @TS016: a refused call's content is sentinels, random strings each searched for by its every run of SENTINEL_RUN characters.
-const SENTINEL_LENGTH = 24;
+// @TS016: a refused call's content is sentinels, random strings each searched for by its every run of SENTINEL_RUN
+// characters.
 const SENTINEL_RUN = 8;
-const SENTINEL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
 // The bridge refuses a body over 1,200 KiB as too large, whatever it holds.
 const BODY_LIMIT_BYTES = 1_200 * 1_024;
 const OVERSIZED_MESSAGES = 13;
 const TEXT_FIELD = '"text":"';
-// A body that is not JSON is refused by the Functions runtime's own body parser, which logs the parse error, not the bridge.
+// A body that is not JSON is refused by the Functions runtime's own body parser, which logs the parse error, not the
+// bridge.
 const RUNTIME_PARSE_ERROR_LINE = 'SyntaxError: ';
 
 /** The sentinels one sync call is made of, each kept as the text whose runs are searched for. */
@@ -134,33 +138,30 @@ class Sentinels {
 
   /** A new sentinel. */
   next(): string {
-    const value = randomSentinel();
+    const value = sentinel();
     this.#searched.push(value);
     return value;
   }
 
-  /** A text of this length repeating a new sentinel: its runs are those of one cycle of the sentinel, wrapping round. */
+  /**
+   * A text of this length repeating a new sentinel: its runs are those of one cycle of the sentinel, wrapping round.
+   */
   text(length: number): string {
-    const unit = randomSentinel();
+    const unit = sentinel();
     this.#searched.push(unit + unit.slice(0, SENTINEL_RUN - 1));
     return unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
   }
 
   /** The runs of SENTINEL_RUN characters from any sentinel that this text holds. */
   runsIn(text: string): string[] {
-    const runs = new Set(this.#searched.flatMap((value) => Array.from({ length: value.length - SENTINEL_RUN + 1 }, (_, start) => value.slice(start, start + SENTINEL_RUN))));
-    const found = new Set<string>();
-    for (let start = 0; start + SENTINEL_RUN <= text.length; start += 1) {
-      const run = text.slice(start, start + SENTINEL_RUN);
-      if (runs.has(run)) found.add(run);
-    }
-    return [...found];
+    return runsFoundIn(text, this.#searched, SENTINEL_RUN);
   }
 }
 
 /**
- * One row of @TS016's examples: the problem with the test's sync call, the body that carries it, the answer's status, and
- * the line the refused call leaves in the bridge's log when not the bridge's request line (`http POST <path> <status> `).
+ * One row of @TS016's examples: the problem with the test's sync call, the body that carries it, the answer's status,
+ * and the line the refused call leaves in the bridge's log when not the bridge's request line
+ * (`http POST <path> <status> `).
  */
 type Problem = { problem: string; status: number; body: (sentinels: Sentinels) => string; refusedLogLine?: string };
 
@@ -180,9 +181,10 @@ test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes not
   // And the app is linked as the owner.
   await withRecordedLinkedApp(async ({ keychain }) => {
     // And the test holds the app's test token for the bridge's public address.
-    const credential = { accessToken: await appTestToken(keychain), apiVersion: BRIDGE_VERSION };
+    const credential = await appTestCredential(keychain);
 
-    // When the test sends, with the app's test token at the bridge's API version, the row's sync call, made of sentinels.
+    // When the test sends, with the app's test token at the bridge's API version, the row's sync call, made of
+    // sentinels.
     const sentinels = new Sentinels();
     const logOffset = await bridgeLogSize();
     const response = await sendSyncCall(credential, body(sentinels));
@@ -194,15 +196,15 @@ test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes not
     expect([...(await cloudCopy('messages')).keys()]).toEqual([]);
     expect([...(await cloudCopy('chats')).keys()]).toEqual([]);
 
-    // And a well-formed sync call of one message whose text is exactly 100,000 characters, sent next with the same token,
-    // is stored with all 100,000 characters.
+    // And a well-formed sync call of one message whose text is exactly 100,000 characters, sent next with the same
+    // token, is stored with all 100,000 characters.
     const longText = new Sentinels().text(MAX_TEXT_LENGTH);
     expect(longText).toHaveLength(MAX_TEXT_LENGTH);
     expect((await sendSyncCall(credential, JSON.stringify(wellFormedSyncCall(longText)))).status).toBe(200);
     expect([...(await cloudCopy('messages')).values()].map(({ text }) => text)).toEqual([longText]);
 
-    // And the bridge's log holds no "sync pushed" line for the refused call: its only one is the next call's, read once it
-    // holds the refused call's line and the next call's request line follows that pushed line.
+    // And the bridge's log holds no "sync pushed" line for the refused call: its only one is the next call's, read once
+    // it holds the refused call's line and the next call's request line follows that pushed line.
     const bridgeLog = await bridgeLogLinesWithin(logOffset, (lines) => {
       expect(lines).toContainEqual(expect.stringContaining(refusedLogLine));
       const pushedAt = lines.findIndex((line) => line.includes(SYNC_PUSHED_PREFIX));
@@ -216,12 +218,10 @@ test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes not
   });
 });
 
-/** A new random string of SENTINEL_LENGTH characters. */
-function randomSentinel(): string {
-  return Array.from({ length: SENTINEL_LENGTH }, () => SENTINEL_ALPHABET.charAt(randomInt(SENTINEL_ALPHABET.length))).join('');
-}
-
-/** The well-formed sync call's shape with sentinel texts, handles, names and Messages IDs: its message repeated `messages` times, varied as given. */
+/**
+ * The well-formed sync call's shape with sentinel texts, handles, names and Messages IDs: its message repeated
+ * `messages` times, varied as given.
+ */
 function sentinelSyncCall(
   s: Sentinels,
   { messages = 1, textLength = SENTINEL_LENGTH, service = 'iMessage', messageGuid = () => s.next() }: { messages?: number; textLength?: number; service?: string; messageGuid?: () => string } = {},
@@ -243,7 +243,10 @@ function cutOffBody(s: Sentinels): string {
   return json.slice(0, json.indexOf(TEXT_FIELD) + TEXT_FIELD.length + SENTINEL_LENGTH / 2);
 }
 
-/** A sentinel sync call of OVERSIZED_MESSAGES messages of 100,000 characters each, otherwise valid: a body over 1,200 KiB. */
+/**
+ * A sentinel sync call of OVERSIZED_MESSAGES messages of 100,000 characters each, otherwise valid: a body over 1,200
+ * KiB.
+ */
 function oversizedBody(s: Sentinels): string {
   const body = JSON.stringify(sentinelSyncCall(s, { messages: OVERSIZED_MESSAGES, textLength: MAX_TEXT_LENGTH }));
   expect(Buffer.byteLength(body)).toBeGreaterThan(BODY_LIMIT_BYTES);
@@ -252,7 +255,8 @@ function oversizedBody(s: Sentinels): string {
 
 /**
  * The access token of an app the owner revoked: another app signs in for the bridge's public address, its access token
- * is re-signed to outlast the scenario, and the owner revokes it as the Mac app's menu does (with the app's test token).
+ * is re-signed to outlast the scenario, and the owner revokes it as the Mac app's menu does (with the app's test
+ * token).
  */
 async function revokedAppToken(appToken: string): Promise<string> {
   const other = await connectWith(await ownerIdToken(), PUBLIC_BASE_URL);
@@ -261,9 +265,11 @@ async function revokedAppToken(appToken: string): Promise<string> {
   return token;
 }
 
-/** A sync call of one new message (with this text) in a new one-to-one chat, as the app builds them from chat.db's rows. */
+/**
+ * A sync call of one new message (with this text) in a new one-to-one chat, as the app builds them from chat.db's rows.
+ */
 function wellFormedSyncCall(text = 'A refused text'): PushMessagesInput {
-  const handle = `+1555${String(randomInt(10_000_000)).padStart(7, '0')}`;
+  const handle = randomPhone();
   const chatGuid = `iMessage;-;${handle}`;
   const sentAt = Date.now();
   return {

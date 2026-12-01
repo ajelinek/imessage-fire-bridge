@@ -15,7 +15,8 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
   // Given the bridge on the emulator suite, with an empty cloud copy.
   await clearCloudCopy();
   await withMacFixture(async (mac) => {
-    // And the Contacts hold a person card for Jane, an email card for Bob, and an organization-only card for Acme Dental.
+    // And the Contacts hold a person card for Jane, an email card for Bob, and an organization-only card for Acme
+    // Dental.
     mac.contacts.addCard({ first: 'Jane', last: 'Doe', phones: ['(555) 123-4567'] });
     mac.contacts.addCard({ first: 'Bob', last: 'Smith', emails: ['Bob@Example.com'] });
     mac.contacts.addCard({ organization: 'Acme Dental', phones: ['+1 555-987-6543'] });
@@ -38,7 +39,8 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
       const snacks = mac.messages.write(chat, { from: GROUP_MEMBER, text: "I'll bring snacks" });
       const seeYou = mac.messages.write(chat, { from: JANE, text: 'See you there' });
 
-      // Then within 5 seconds of Jane's text the cloud copy holds exactly 3 messages for that chat, all with isOtp false.
+      // Then within 5 seconds of Jane's text the cloud copy holds exactly 3 messages for that chat, all with isOtp
+      // false.
       await syncedWithinBudget('messages', seeYou.guid, seeYou.writtenAtMs);
       const messages = await cloudCopy('messages');
       const inChat = [...messages].filter(([, message]) => message['chatGuid'] === chat.guid);
@@ -47,7 +49,8 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
       expect(messages.get(snacks.guid)).toMatchObject({ text: "I'll bring snacks", senderHandle: GROUP_MEMBER, senderName: null, isOtp: false });
       expect(messages.get(seeYou.guid)).toMatchObject({ text: 'See you there', senderHandle: JANE, senderName: 'Jane Doe', isOtp: false });
 
-      // And no message in the cloud copy is the tapback, the photo change, the member joining, the member leaving or the rename.
+      // And no message in the cloud copy is the tapback, the photo change, the member joining, the member leaving or
+      // the rename.
       expect(events.filter(({ guid }) => messages.has(guid))).toEqual([]);
 
       // And the chat has isGroup true, displayName "Trail Crew" and lastMessageAt equal to Jane's text's sentAt.
@@ -117,7 +120,8 @@ test("after a Contacts change, each chat's names update with its next message, w
       expect(trailheadBefore).toMatchObject({ senderName: 'Jane Doe' });
       expect((await cloudCopy('messages')).get(hi.guid)).toMatchObject({ senderName: 'Jane Doe' });
 
-      // When Jane's card is renamed "Jane Smith" and Bob's card is deleted, and Bob texts "Running late" in "Hiking Crew".
+      // When Jane's card is renamed "Jane Smith" and Bob's card is deleted, and Bob texts "Running late" in "Hiking
+      // Crew".
       mac.contacts.renameCard(janeCard, { first: 'Jane', last: 'Smith' });
       mac.contacts.deleteCard(bobCard);
       const late = mac.messages.write(group, { from: BOB, text: 'Running late' });
@@ -140,7 +144,8 @@ test("after a Contacts change, each chat's names update with its next message, w
       // When Jane texts the owner "Got it" in the one-to-one chat.
       const gotIt = mac.messages.write(direct, { text: 'Got it' });
 
-      // Then within 5 seconds the cloud copy holds "Got it" as "Jane Smith", and the one-to-one chat is now "Jane Smith".
+      // Then within 5 seconds the cloud copy holds "Got it" as "Jane Smith", and the one-to-one chat is now "Jane
+      // Smith".
       const { document: gotItStored } = await syncedWithinBudget('messages', gotIt.guid, gotIt.writtenAtMs);
       expect(gotItStored).toMatchObject({ text: 'Got it', senderName: 'Jane Smith' });
       const directAfter = (await cloudCopy('chats')).get(direct.guid);
@@ -157,7 +162,8 @@ test("while the Contacts can't be read, texts still sync and each chat keeps the
   await withMacFixture(async (mac) => {
     // And the Contacts hold a card for Jane with her phone number.
     mac.contacts.addCard({ first: 'Jane', last: 'Doe', phones: ['(555) 123-4567'] });
-    // And the Mac's Messages database holds a one-to-one chat with Jane and the group "Hiking Crew" with Jane and a member with no card.
+    // And the Mac's Messages database holds a one-to-one chat with Jane and the group "Hiking Crew" with Jane and a
+    // member with no card.
     const direct = mac.messages.oneToOneChat(JANE, 'iMessage');
     const group = mac.messages.groupChat([JANE, GROUP_MEMBER], 'iMessage', 'Hiking Crew');
 
@@ -173,7 +179,8 @@ test("while the Contacts can't be read, texts still sync and each chat keeps the
         expect(document).toMatchObject({ senderName: 'Jane Doe' });
       }
 
-      // When the Contacts can't be read, and Jane texts "During" and "Group during", and a new number texts in a new chat.
+      // When the Contacts can't be read, and Jane texts "During" and "Group during", and a new number texts in a new
+      // chat.
       mac.contacts.makeUnreadable();
       const during = mac.messages.write(direct, { text: 'During' });
       const groupDuring = mac.messages.write(group, { from: JANE, text: 'Group during' });

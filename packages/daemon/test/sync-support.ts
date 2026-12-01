@@ -35,9 +35,9 @@ export type MacFixture = {
   appOptions: Required<Pick<AppOptions, 'messageSync'>>;
 };
 /**
- * A message's text column (null when Messages keeps the text only in attributedBody), its attributedBody blob, whether it
- * has an attachment (cache_has_attachments), its service column when it is not the chat's, and the member who sent it
- * (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
+ * A message's text column (null when Messages keeps the text only in attributedBody), its attributedBody blob, whether
+ * it has an attachment (cache_has_attachments), its service column when it is not the chat's, and the member who sent
+ * it (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
  * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them), and chatLink false to write the
  * row with no chat link yet (no chat_message_join row; addChatLink writes it).
  */
@@ -60,7 +60,10 @@ export type AppleTimeUnit = 'nanoseconds' | 'seconds';
 type SqlValue = string | number | bigint | Uint8Array | null;
 /** A message row's own columns, by chat.db's column names. */
 type RowColumns = Record<string, SqlValue>;
-/** A row's sent time (now unless given), the unit its times are written in, and whether its chat link is written (yes unless false). */
+/**
+ * A row's sent time (now unless given), the unit its times are written in, and whether its chat link is written (yes
+ * unless false).
+ */
 type RowTimes = { sentAtMs?: number; unit?: AppleTimeUnit; chatLink?: boolean };
 
 // chat.db's times are nanoseconds (or, in older rows, seconds) from 2001-01-01 (Apple epoch).
@@ -117,7 +120,10 @@ export class FixtureMessages {
     return this.chat(ONE_TO_ONE_STYLE, service, [handleId]);
   }
 
-  /** A group chat with these handles on this service, unnamed unless given a name, as Messages files it; its messages come from the first. */
+  /**
+   * A group chat with these handles on this service, unnamed unless given a name, as Messages files it; its messages
+   * come from the first.
+   */
   groupChat(handleIds: string[], service = 'iMessage', name = ''): FixtureChat {
     return this.chat(GROUP_STYLE, service, handleIds, name);
   }
@@ -249,7 +255,10 @@ export class FixtureMessages {
   }
 }
 
-/** Runs the body on a fresh fixture Mac (Messages, Contacts and app data in temp folders) and deletes it however the body ends. */
+/**
+ * Runs the body on a fresh fixture Mac (Messages, Contacts and app data in temp folders) and deletes it however the
+ * body ends.
+ */
 export async function withMacFixture(body: (mac: MacFixture) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'daemon-mac-'));
   const [messagesDir, contactsDir, userDataDir] = ['Messages', 'AddressBook', 'userData'].map((name) => join(root, name)) as [string, string, string];
@@ -271,7 +280,7 @@ export async function clearCloudCopy(): Promise<void> {
 }
 
 /** Starts a test reader on the cloud copy's messages; resolves once it has its first snapshot. */
-export async function watchCloudCopy(): Promise<CloudCopyReader> {
+async function watchCloudCopy(): Promise<CloudCopyReader> {
   const { app, db } = emulatorApp(EMULATOR_OWNER_TOKEN);
   const snapshots: Set<string>[] = [];
   const added = new Map<string, number>();
@@ -297,13 +306,26 @@ export async function watchCloudCopy(): Promise<CloudCopyReader> {
   };
 }
 
+/** Runs the body with a test reader on the cloud copy's messages, and closes the reader however the body ends. */
+export async function withCloudCopyReader<T>(body: (reader: CloudCopyReader) => Promise<T>): Promise<T> {
+  const reader = await watchCloudCopy();
+  try {
+    return await body(reader);
+  } finally {
+    await reader.close();
+  }
+}
+
 /** Every document in this cloud-copy collection, by document id, as plain values. */
 export async function cloudCopy(collection: 'messages' | 'chats'): Promise<Map<string, SyncedDocument>> {
   const documents = await collectionDocuments(collection);
   return new Map(documents.map((document) => [documentId(document), plainFields(document.fields ?? {})]));
 }
 
-/** Resolves with this document of the cloud copy once it is there, failing if it is not within the sync budget of `sinceMs`. */
+/**
+ * Resolves with this document of the cloud copy once it is there, failing if it is not within the sync budget of
+ * `sinceMs`.
+ */
 export async function syncedWithinBudget(collection: 'messages' | 'chats', id: string, sinceMs: number): Promise<{ document: SyncedDocument; foundAtMs: number }> {
   const document = await vi.waitFor(
     async () => {
@@ -337,12 +359,39 @@ export function caughtUp(reader: CloudCopyReader, texts: WrittenMessage[], since
 }
 
 /** The index of every snapshot the reader got in which some text was present while an earlier-written one was not. */
-export function snapshotsWithAGap(reader: CloudCopyReader, written: WrittenMessage[]): number[] {
+function snapshotsWithAGap(reader: CloudCopyReader, written: WrittenMessage[]): number[] {
   const order = written.map(({ guid }) => guid);
   return reader.snapshots.flatMap((present, index) => {
     const seen = order.filter((guid) => present.has(guid));
     return seen.every((guid, position) => guid === order[position]) ? [] : [index];
   });
+}
+
+/**
+ * Asserts the cloud copy's messages are exactly the earlier texts and these written ones (each of these added exactly
+ * once to the test reader's view), and the reader never saw a text appear before every earlier-written one was present.
+ */
+export function expectEachStoredOnceInOrder(
+  reader: CloudCopyReader,
+  messages: Map<string, SyncedDocument>,
+  written: WrittenMessage[],
+  earlier: WrittenMessage[] = [],
+): void {
+  const all = [...earlier, ...written];
+  expect([...messages.keys()].sort()).toEqual(all.map(({ guid }) => guid).sort());
+  expect(written.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
+  expect(snapshotsWithAGap(reader, all)).toEqual([]);
+}
+
+/** Asserts this earlier text is still stored exactly once, with the same updatedAt as when it was recorded. */
+export function expectStillStoredOnce(
+  reader: CloudCopyReader,
+  messages: Map<string, SyncedDocument>,
+  { guid }: WrittenMessage,
+  stored: SyncedDocument,
+): void {
+  expect(reader.added.get(guid)).toBe(1);
+  expect(messages.get(guid)?.['updatedAt']).toEqual(stored['updatedAt']);
 }
 
 /** An epoch-ms time as chat.db stores it, in Apple-epoch nanoseconds or whole seconds; 0 when there is none. */

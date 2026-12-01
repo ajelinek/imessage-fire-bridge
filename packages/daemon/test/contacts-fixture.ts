@@ -47,7 +47,10 @@ export class FixtureContacts {
     this.db.prepare('DELETE FROM ZABCDRECORD WHERE Z_PK = ?').run(card);
   }
 
-  /** The Contacts can't be read: the source database is set aside and a file that is not a SQLite database takes its place. */
+  /**
+   * The Contacts can't be read: the source database is set aside and a file that is not a SQLite database takes its
+   * place.
+   */
   makeUnreadable(): void {
     renameSync(this.path, `${this.path}${SET_ASIDE}`);
     writeFileSync(this.path, 'not a SQLite database');

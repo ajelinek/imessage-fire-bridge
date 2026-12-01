@@ -1,28 +1,30 @@
-// F005 TSM006, when a sync call fails: the app retries a failed sync call with growing gaps (5 seconds, doubling),
-// from the earliest-written text not yet in the cloud copy, logs each failed call by its ROWID range and the error
-// alone, keeps the menu as it was, and retries at once on a new text, so nothing is lost or stored twice (TS017); a
-// sync call refused because the app's session expired is made again, once, after a silent session renewal
+// F005 TSM006, when a sync call fails: the app retries a failed sync call with growing gaps (5 seconds, doubling), from
+// the earliest-written text not yet in the cloud copy, logs each failed call by its ROWID range and the error alone,
+// keeps the menu as it was, and retries at once on a new text, so nothing is lost or stored twice (TS017); a sync call
+// refused because the app's session expired is made again, once, after a silent session renewal
 // (App.withRenewedSession, as F004's calls are: TS018); a sync call refused for another API version holds the app at
 // F003's API-mismatch status and sends nothing more until the app is restarted on the bridge's version (TS019); a sync
-// call the bridge never answers is given up after the sync call timeout (shortened by a test option) and made again,
-// so every text arrives once the bridge answers (TS020). The
-// Mac is a fixture and the app's calls go through F003's stand-in in front of the bridge, which records each sync call
-// and answers them as the step scripts (sync-call-record's withRecordedLinkedApp, with the safety poll lengthened
-// beyond the scenario, as in TSM004). The cloud copy is read as an administrator.
+// call the bridge never answers is given up after the sync call timeout (shortened by a test option) and made again, so
+// every text arrives once the bridge answers (TS020). The Mac is a fixture and the app's calls go through F003's
+// stand-in in front of the bridge, which records each sync call and answers them as the step scripts
+// (sync-call-record's withRecordedLinkedApp, with the safety poll lengthened beyond the scenario, as in TSM004). The
+// cloud copy is read as an administrator.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { API_VERSION } from '../../function/src/api-contract.js';
 import {
   caughtUp,
   cloudCopy,
+  EXPIRED_SESSION_STATUS,
+  expectEachStoredOnceInOrder,
+  expectStillStoredOnce,
   menuShown,
   SERVER_ERROR_STATUS,
-  snapshotsWithAGap,
   storedTokens,
   syncedWithinBudget,
   tokenRequestCount,
   waitForMenuLines,
-  watchCloudCopy,
+  withCloudCopyReader,
   withRestartedApp,
 } from './support.js';
 import { HELD, SYNC_CALL_PATH, withRecordedLinkedApp, type SyncCall } from './sync-call-record.js';
@@ -31,7 +33,7 @@ const TEXT_COUNT = 450;
 // Each text's words, so the test can search the app's log for any of them.
 const TEXT_PREFIX = 'Server error text';
 // From the restart (and from the text after the errors), the cloud copy holds what the step names within this long.
-const SYNC_BUDGET_MS = 10_000;
+const RECOVERY_BUDGET_MS = 10_000;
 // "About N seconds": no sooner than N seconds and within N+2 seconds.
 const ABOUT_SLACK_MS = 2_000;
 const FIRST_RETRY_MS = 5_000;
@@ -44,7 +46,6 @@ const WATCHED_CALL_COUNT = 4;
 const FAILURES_TEST_TIMEOUT_MS = 90_000;
 // From the text, the cloud copy holds it within this long, the session renewal included.
 const RENEWAL_BUDGET_MS = 5_000;
-const EXPIRED_SESSION_STATUS = 401;
 const ANSWERED_STATUS = 200;
 // The bridge after a redeploy one API version above the app's (which speaks API_VERSION, the emulator bridge's own).
 const REDEPLOYED_VERSION = API_VERSION + 1;
@@ -69,10 +70,9 @@ test(
     // app's sync calls), with an empty cloud copy.
     // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
     // And the app is linked as the owner.
-    await withRecordedLinkedApp(async ({ mac, jane, syncCalls, bridge, launched, keychain, options }) => {
+    await withRecordedLinkedApp(async ({ mac, jane, syncCalls, launched, keychain, options }) => {
       // And a test reader is watching the cloud copy.
-      const reader = await watchCloudCopy();
-      try {
+      await withCloudCopyReader(async (reader) => {
         // And the app's main process is stopped.
         await launched.app.stop();
         // And 450 texts arrive in that chat.
@@ -93,22 +93,23 @@ test(
                 expect(calls[0]?.status).toBeDefined();
                 return calls[0] as SyncCall;
               },
-              { timeout: SYNC_BUDGET_MS },
+              { timeout: RECOVERY_BUDGET_MS },
             );
             const firstTexts = texts.slice(0, first.rowids.length);
             expect(first.rowids).toEqual(firstTexts.map(({ rowid }) => rowid));
-            await caughtUp(reader, firstTexts, startedAtMs, SYNC_BUDGET_MS);
+            await caughtUp(reader, firstTexts, startedAtMs, RECOVERY_BUDGET_MS);
             const watched = await vi.waitFor(
               () => {
                 expect(calls.length).toBeGreaterThanOrEqual(WATCHED_CALL_COUNT);
                 return calls.slice(0, WATCHED_CALL_COUNT);
               },
-              { timeout: FIRST_RETRY_MS + SECOND_RETRY_MS + 2 * ABOUT_SLACK_MS + SYNC_BUDGET_MS },
+              { timeout: FIRST_RETRY_MS + SECOND_RETRY_MS + 2 * ABOUT_SLACK_MS + RECOVERY_BUDGET_MS },
             );
             expect([...(await cloudCopy('messages')).keys()].sort()).toEqual(firstTexts.map(({ guid }) => guid).sort());
-            // And the app tried again about 5 seconds after its first failed call, then about 10 seconds after its second.
+            // And the app tried again about 5 seconds after its first failed call, then about 10 seconds after its
+            // second.
             const [, failed, firstRetry, secondRetry] = watched as [SyncCall, SyncCall, SyncCall, SyncCall];
-            expect(watched.map(({ status }) => status)).toEqual([200, SERVER_ERROR_STATUS, SERVER_ERROR_STATUS, SERVER_ERROR_STATUS]);
+            expect(watched.map(({ status }) => status)).toEqual([ANSWERED_STATUS, SERVER_ERROR_STATUS, SERVER_ERROR_STATUS, SERVER_ERROR_STATUS]);
             expectAbout(firstRetry.atMs - failed.atMs, FIRST_RETRY_MS);
             expectAbout(secondRetry.atMs - firstRetry.atMs, SECOND_RETRY_MS);
             // And each of the app's sync calls after the first started with the earliest-written text not yet in the
@@ -117,7 +118,9 @@ test(
             expect(calls.slice(1).map(({ rowids }) => rowids[0])).toEqual(calls.slice(1).map(() => unstored));
             // And the app's log records each failed call with its ROWID range and the server error, and holds no text.
             const failedCalls = calls.filter(({ status }) => status === SERVER_ERROR_STATUS);
-            await vi.waitFor(() => expect(failedCallLines(restarted.logs, failedCalls[0] as SyncCall)).toHaveLength(failedCalls.length));
+            await vi.waitFor(() =>
+              expect(failedCallLines(restarted.logs, failedCalls[0] as SyncCall, String(SERVER_ERROR_STATUS))).toHaveLength(failedCalls.length),
+            );
             expect(restarted.logs.filter((line) => line.includes(TEXT_PREFIX))).toEqual([]);
             // And the menu still shows "Linked".
             expect(menuShown(restarted.app).lines[0]).toBe('Linked');
@@ -130,19 +133,16 @@ test(
             const all = [...texts, after];
             // Then within 10 seconds the cloud copy holds every one of the 451 texts, each exactly once under its
             // Messages ID.
-            const messages = await caughtUp(reader, all, after.writtenAtMs, SYNC_BUDGET_MS);
-            // (The new text made the app try again early: its next call came before the retry after the second was due.)
+            const messages = await caughtUp(reader, all, after.writtenAtMs, RECOVERY_BUDGET_MS);
+            // (The new text made the app try again early: its next call came before the retry after the second was
+            // due.)
             expect(calls[callsBeforeAfter]?.atMs).toBeLessThan(secondRetry.atMs + NEXT_RETRY_MS);
-            expect([...messages.keys()].sort()).toEqual(all.map(({ guid }) => guid).sort());
-            expect(all.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
-            // And the test reader never saw a text appear before every earlier-written text was present.
-            expect(snapshotsWithAGap(reader, all)).toEqual([]);
+            // (And the test reader never saw a text appear before every earlier-written text was present.)
+            expectEachStoredOnceInOrder(reader, messages, all);
           },
           options,
         );
-      } finally {
-        await reader.close();
-      }
+      });
     });
   },
 );
@@ -154,8 +154,7 @@ test("a sync call refused because the app's session expired is made again after 
   // And the app is linked as the owner.
   await withRecordedLinkedApp(async ({ mac, jane, syncCalls, bridge, launched, keychain }) => {
     const { app, browser } = launched;
-    const reader = await watchCloudCopy();
-    try {
+    await withCloudCopyReader(async (reader) => {
       const opensBefore = browser.opened.length;
       const pairBefore = await storedTokens(keychain);
       const tokenRequestsBefore = tokenRequestCount(bridge);
@@ -185,9 +184,7 @@ test("a sync call refused because the app's session expired is made again after 
       expect(menuShown(app).lines[0]).toBe('Linked');
       // And the browser has not been opened.
       expect(browser.opened).toHaveLength(opensBefore);
-    } finally {
-      await reader.close();
-    }
+    });
   });
 });
 
@@ -205,8 +202,7 @@ test(
       const before = mac.messages.write(jane, { text: 'Before the redeploy' });
       const { document: beforeStored } = await syncedWithinBudget('messages', before.guid, before.writtenAtMs);
       // And a test reader is watching the cloud copy.
-      const reader = await watchCloudCopy();
-      try {
+      await withCloudCopyReader(async (reader) => {
         // When the bridge has moved to an API version one above the app's.
         bridge.answerAsApiVersion(REDEPLOYED_VERSION, SYNC_CALL_PATH);
         // And "+15551234567" texts the owner "During 1", then "During 2".
@@ -239,20 +235,15 @@ test(
             // Then the menu shows "Linked".
             expect(menuShown(restarted.app).lines[0]).toBe('Linked');
             // And within 10 seconds the cloud copy holds "During 1", "During 2" and "During 3", each exactly once.
-            const messages = await caughtUp(reader, during, startedAtMs, SYNC_BUDGET_MS);
-            expect([...messages.keys()].sort()).toEqual([before, ...during].map(({ guid }) => guid).sort());
-            expect(during.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
-            // And the test reader saw them appear in that order.
-            expect(snapshotsWithAGap(reader, [before, ...during])).toEqual([]);
+            const messages = await caughtUp(reader, during, startedAtMs, RECOVERY_BUDGET_MS);
+            // (And the test reader saw them appear in that order.)
+            expectEachStoredOnceInOrder(reader, messages, during, [before]);
             // And "Before the redeploy" is still stored exactly once, with the same updatedAt as before.
-            expect(reader.added.get(before.guid)).toBe(1);
-            expect(messages.get(before.guid)?.['updatedAt']).toEqual(beforeStored['updatedAt']);
+            expectStillStoredOnce(reader, messages, before, beforeStored);
           },
           options,
         );
-      } finally {
-        await reader.close();
-      }
+      });
     });
   },
 );
@@ -270,19 +261,18 @@ test(
         const { logs } = launched;
         const calls = syncCalls.calls;
         // And a test reader is watching the cloud copy.
-        const reader = await watchCloudCopy();
-        try {
+        await withCloudCopyReader(async (reader) => {
           // And the bridge holds the app's sync calls.
           syncCalls.answerWith(() => HELD);
           // When "+15551234567" texts the owner "Held 1", then "Held 2".
           const held = [mac.messages.write(jane, { text: 'Held 1' }), mac.messages.write(jane, { text: 'Held 2' })];
           // Then the app gives up its first sync call once the sync call timeout passes, and tries again starting with
           // "Held 1".
-          const first = await vi.waitFor(() => madeCall(calls, 0), { timeout: SYNC_BUDGET_MS });
+          const first = await vi.waitFor(() => madeCall(calls, 0), { timeout: RECOVERY_BUDGET_MS });
           expect(first.rowids[0]).toBe(held[0]?.rowid);
           const givenUpAtMs = await vi.waitFor(
             () => {
-              expect(timedOutLines(logs, first)).not.toEqual([]);
+              expect(failedCallLines(logs, first, TIMED_OUT_CLASS)).not.toEqual([]);
               return Date.now();
             },
             { timeout: CALL_TIMEOUT_MS + ABOUT_SLACK_MS },
@@ -291,7 +281,7 @@ test(
           const retry = await vi.waitFor(() => madeCall(calls, 1), { timeout: FIRST_RETRY_MS + ABOUT_SLACK_MS });
           expect(retry.rowids[0]).toBe(held[0]?.rowid);
           // And the app's log records the timed-out call with its ROWID range, and holds no text.
-          expect(timedOutLines(logs, first)).toHaveLength(1);
+          expect(failedCallLines(logs, first, TIMED_OUT_CLASS)).toHaveLength(1);
           expect(logs.filter((line) => line.includes('Held'))).toEqual([]);
           // And neither text is in the cloud copy.
           expect([...(await cloudCopy('messages')).keys()]).toEqual([]);
@@ -302,14 +292,10 @@ test(
           const after = mac.messages.write(jane, { text: 'After the hold' });
           const all = [...held, after];
           // Then within 10 seconds the cloud copy holds "Held 1", "Held 2" and "After the hold", each exactly once.
-          const messages = await caughtUp(reader, all, after.writtenAtMs, SYNC_BUDGET_MS);
-          expect([...messages.keys()].sort()).toEqual(all.map(({ guid }) => guid).sort());
-          expect(all.filter(({ guid }) => reader.added.get(guid) !== 1)).toEqual([]);
-          // And the test reader saw them appear in that order.
-          expect(snapshotsWithAGap(reader, all)).toEqual([]);
-        } finally {
-          await reader.close();
-        }
+          const messages = await caughtUp(reader, all, after.writtenAtMs, RECOVERY_BUDGET_MS);
+          // (And the test reader saw them appear in that order.)
+          expectEachStoredOnceInOrder(reader, messages, all);
+        });
       },
       { callTimeoutMs: CALL_TIMEOUT_MS },
     );
@@ -322,16 +308,11 @@ function expectAbout(gapMs: number, aboutMs: number): void {
   expect(gapMs).toBeLessThanOrEqual(aboutMs + ABOUT_SLACK_MS);
 }
 
-// The app's log lines for a failed sync call over this call's ROWID range, naming the server error's status.
-function failedCallLines(logs: string[], { rowids }: SyncCall): string[] {
+// The app's log lines for a failed sync call over this call's ROWID range, naming the error (the server error's status
+// or the timeout's error class).
+function failedCallLines(logs: string[], { rowids }: SyncCall, errorMark: string): string[] {
   const range = `rows ${rowids[0]}-${rowids.at(-1)}`;
-  return logs.filter((line) => line.includes(range) && line.includes('failed') && line.includes(String(SERVER_ERROR_STATUS)));
-}
-
-// The app's log lines for a sync call given up over this call's ROWID range, naming the timeout's error class.
-function timedOutLines(logs: string[], { rowids }: SyncCall): string[] {
-  const range = `rows ${rowids[0]}-${rowids.at(-1)}`;
-  return logs.filter((line) => line.includes(range) && line.includes('failed') && line.includes(TIMED_OUT_CLASS));
+  return logs.filter((line) => line.includes(range) && line.includes('failed') && line.includes(errorMark));
 }
 
 // The app's sync call at this place among them; throws until it has been made.

@@ -1,12 +1,11 @@
-// F005 decoder unit tests (round-1 advisory), with no emulator: decodeAttributedBody reads the reference blobs' texts,
+// F005 decoder unit tests with no emulator: decodeAttributedBody reads the reference blobs' texts,
 // falls back to the length prefix after "NSString" when the 0x01 0x2B marker is missing, and gives null, never
 // throwing, for the iphone plugin's malformed and tiny non-text reference blobs (@TS008).
 import { expect, test } from 'vitest';
 import { decodeAttributedBody } from '../src/attributed-body.js';
-import { MALFORMED_BLOB, MEDIUM_BLOB, MEDIUM_TEXT, SHORT_BLOB, SHORT_TEXT, TINY_BLOB } from './attributed-body-fixtures.js';
+import { MALFORMED_BLOB, MARKER, MEDIUM_BLOB, MEDIUM_TEXT, SHORT_BLOB, SHORT_TEXT, TINY_BLOB } from './attributed-body-fixtures.js';
 
 // The medium blob with its 0x01 0x2B marker zeroed: only the fallback past "NSString" can find its string run.
-const MARKER = Buffer.from([0x01, 0x2b]);
 const WITHOUT_MARKER = Buffer.from(MEDIUM_BLOB);
 WITHOUT_MARKER.fill(0, MEDIUM_BLOB.indexOf(MARKER), MEDIUM_BLOB.indexOf(MARKER) + MARKER.length);
 

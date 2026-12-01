@@ -2,9 +2,12 @@
 // bridge stand-in (support's switchableBridge), with when each was made, its body as sent and that body's size in
 // bytes, the ROWIDs of the messages it carried, the Authorization header it carried (kept in memory, never logged), and
 // how it was answered; a test may script how each of the app's next sync calls is answered (answerWith: with an HTTP
-// error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup for a scenario that reads that record (withRecordedLinkedApp), and the sync calls a test sends straight to the bridge as the app (appTestToken, sendSyncCall).
+// error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g.
+// answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup
+// for a scenario that reads that record (withRecordedLinkedApp), and the sync calls a test sends straight to the bridge
+// as the app (appTestToken, appTestCredential, sendSyncCall).
 import type { FetchLike } from '@modelcontextprotocol/client';
-import { API_VERSION_HEADER } from '../../function/src/api-contract.js';
+import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import {
@@ -27,10 +30,14 @@ const TRPC_PATH_PREFIX = '/trpc/';
 export const SYNC_CALL_PATH = `${TRPC_PATH_PREFIX}sync.pushMessages`;
 /** The safety poll, lengthened beyond the scenario (TSM004), so only the scenario's own steps start a sync pass. */
 export const POLL_BEYOND_SCENARIO_MS = 10 * 60 * 1_000;
-/** "A lifetime longer than the scenario" for a test's minted tokens: the emulator's own access tokens last 5 seconds. */
+/**
+ * "A lifetime longer than the scenario" for a test's minted tokens: the emulator's own access tokens last 5 seconds.
+ */
 export const TEST_TOKEN_LIFETIME_S = 10 * 60;
 
-/** The credential a test's sync call is sent with: a bearer token (none when absent) and the API version header's text. */
+/**
+ * The credential a test's sync call is sent with: a bearer token (none when absent) and the API version header's text.
+ */
 export type SyncCredential = { accessToken?: string; apiVersion: string };
 
 /**
@@ -61,9 +68,9 @@ export type SyncCallScript = (index: number) => number | typeof HELD | undefined
 export type SyncCallRecord = { fetch: FetchLike; calls: SyncCall[]; answerWith(script: SyncCallScript): void };
 
 /**
- * TSM004's recorded setup: the Mac fixture with its one-to-one iMessage chat with "+15551234567" (`jane`), the stand-in's
- * record of the app's sync calls, the stand-in itself (`bridge`), and the app launched with them (`options`) and linked
- * as the owner.
+ * TSM004's recorded setup: the Mac fixture with its one-to-one iMessage chat with "+15551234567" (`jane`), the
+ * stand-in's record of the app's sync calls, the stand-in itself (`bridge`), and the app launched with them
+ * (`options`) and linked as the owner.
  */
 export type RecordedLinkedApp = {
   mac: MacFixture;
@@ -99,7 +106,7 @@ export async function withRecordedLinkedApp(
 }
 
 /** Records each sync call the app makes through this stand-in, in order. */
-export function recordSyncCalls(bridge: SwitchableBridge): SyncCallRecord {
+function recordSyncCalls(bridge: SwitchableBridge): SyncCallRecord {
   const calls: SyncCall[] = [];
   let script: SyncCallScript = () => undefined;
   let scriptedFrom = 0;
@@ -133,12 +140,23 @@ function carriedRowids(body: string): number[] {
   return (input.messages ?? []).map(({ rowid }) => Number(rowid));
 }
 
-/** The app's test token: its access token from the Keychain item (read while still live), re-signed to outlast the scenario. */
+/**
+ * The app's test token: its access token from the Keychain item (read while still live), re-signed to outlast the
+ * scenario.
+ */
 export async function appTestToken(keychain: TestKeychain): Promise<string> {
   return longLivedCopy((await storedTokens(keychain)).access_token, TEST_TOKEN_LIFETIME_S);
 }
 
-/** Sends this sync.pushMessages body straight to the bridge's public address, as the app's tRPC client does, with this credential. */
+/** The credential the app's own sync call carries: its test token, at the bridge's API version. */
+export async function appTestCredential(keychain: TestKeychain): Promise<SyncCredential> {
+  return { accessToken: await appTestToken(keychain), apiVersion: String(API_VERSION) };
+}
+
+/**
+ * Sends this sync.pushMessages body straight to the bridge's public address, as the app's tRPC client does, with this
+ * credential.
+ */
 export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: string): Promise<Response> {
   return fetch(new URL(SYNC_CALL_PATH, PUBLIC_BASE_URL), {
     method: 'POST',

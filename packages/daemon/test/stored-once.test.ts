@@ -10,39 +10,40 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
-import { API_VERSION } from '../../function/src/api-contract.js';
 import { writeFirestoreDocument } from '../../function/test/support.js';
 import {
   caughtUp,
   CLOUD_COPY_POLL_MS,
   cloudCopy,
+  expectEachStoredOnceInOrder,
   JANE,
   remainingBudgetMs,
-  snapshotsWithAGap,
   SYNC_BUDGET_MS,
   syncedWithinBudget,
-  watchCloudCopy,
+  withCloudCopyReader,
   withRestartedApp,
   type CloudCopyReader,
   type SyncedDocument,
   type WrittenMessage,
 } from './support.js';
-import { appTestToken, sendSyncCall, withRecordedLinkedApp, type RecordedLinkedApp } from './sync-call-record.js';
+import { appTestCredential, sendSyncCall, withRecordedLinkedApp, type RecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
 
 /** The three texts as written, in order: "One", "Two" and "Three". */
 type Texts = [one: WrittenMessage, two: WrittenMessage, three: WrittenMessage];
 /** One row of @TS021's examples: the replay, run once the cloud copy is recorded, then the row's following steps. */
-type Replay = { replay: string; run: (setup: RecordedLinkedApp & { appToken: string }, texts: Texts, following: () => Promise<void>) => Promise<void> };
+type Replay = { replay: string; run: (setup: RecordedLinkedApp & { credential: SyncCredential }, texts: Texts, following: () => Promise<void>) => Promise<void> };
 /** "Unfiled" (written with no chat link yet) and "Filed", as written. */
 type Unfiled = { unfiled: WrittenMessage; filed: WrittenMessage };
 /** One row of @TS022's examples: the resolution, run once both texts are held back, and its Thens. */
 type Resolution = { resolution: string; run: (setup: RecordedLinkedApp, texts: Unfiled, reader: CloudCopyReader) => Promise<void> };
 
-// The app's watermark file in its data folder (sync.ts): the bridge it belongs to and the last ROWID the bridge confirmed.
+// The app's watermark file in its data folder (sync.ts): the bridge it belongs to and the last ROWID the bridge
+// confirmed.
 const WATERMARK_FILE = 'message-sync.json';
 // The restarted app has signed in again and replayed its pass within this long.
 const REPLAY_BUDGET_MS = 15_000;
-// Linking and either scenario's steps (TS021's restart and replayed pass; TS022's 5-second hold and chat-link wait), with room to spare.
+// Linking and either scenario's steps (TS021's restart and replayed pass; TS022's 5-second hold and chat-link wait),
+// with room to spare.
 const TEST_TIMEOUT_MS = 60_000;
 // The fields the test adds to "Two" as an administrator, as Firestore REST values, and as the cloud copy reads them.
 const ADDED_FIELDS = {
@@ -78,11 +79,12 @@ async function restartFromBeforeOne({ launched, keychain, options, syncCalls }: 
   );
 }
 
-// The body of the app's last sync call (the one that carried all three texts) is sent again, unchanged, with the app's test token.
-async function resendLastCall({ syncCalls, appToken }: RecordedLinkedApp & { appToken: string }, texts: Texts, following: () => Promise<void>): Promise<void> {
+// The body of the app's last sync call (the one that carried all three texts) is sent again, unchanged, with the app's
+// test token.
+async function resendLastCall({ syncCalls, credential }: RecordedLinkedApp & { credential: SyncCredential }, texts: Texts, following: () => Promise<void>): Promise<void> {
   const last = syncCalls.calls.at(-1);
   expect(last?.rowids).toEqual(texts.map(({ rowid }) => rowid));
-  const response = await sendSyncCall({ accessToken: appToken, apiVersion: String(API_VERSION) }, last?.body ?? '');
+  const response = await sendSyncCall(credential, last?.body ?? '');
   expect(response.status).toBe(200);
   await following();
 }
@@ -98,14 +100,15 @@ const REPLAYS: Replay[] = [
 
 test.each(REPLAYS)(
   'when $replay, every stored text, including one since deleted on the Mac, stays exactly as it was @TS021 @edgePath',
+  { timeout: TEST_TIMEOUT_MS },
   async ({ run }) => {
     // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
     // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
     // And the app is linked as the owner.
     await withRecordedLinkedApp(async (setup) => {
       const { mac, jane, keychain } = setup;
-      // The app's test token, minted while the app's access token from the sign-in is still live.
-      const appToken = await appTestToken(keychain);
+      // The app's test credential, minted while the app's access token from the sign-in is still live.
+      const credential = await appTestCredential(keychain);
       // And "+15551234567" texted the owner "One", "Two" and "Three", which are in the cloud copy.
       const texts = mac.messages.transaction(() => ['One', 'Two', 'Three'].map((text) => mac.messages.write(jane, { text }))) as Texts;
       const [one, two] = texts;
@@ -121,14 +124,16 @@ test.each(REPLAYS)(
       mac.messages.delete(one);
 
       // When <replay>.
-      await run({ ...setup, appToken }, texts, async () => {
-        // Then "One", "Two" and "Three" are each still stored exactly once under their Messages IDs, every field as recorded, updatedAt included.
+      await run({ ...setup, credential }, texts, async () => {
+        // Then "One", "Two" and "Three" are each still stored exactly once under their Messages IDs, every field as
+        // recorded, updatedAt included.
         // And the cloud copy holds exactly 3 messages.
         const messages = await cloudCopy('messages');
         expect(messages).toEqual(recorded.messages);
         // And "Two" still holds its reactions and attachments fields.
         expect(messages.get(two.guid)).toMatchObject(ADDED_VALUES);
-        // And the chat differs from what was recorded only in its syncedAt, which is later; the cloud copy holds exactly 1 chat.
+        // And the chat differs from what was recorded only in its syncedAt, which is later; the cloud copy holds
+        // exactly 1 chat.
         const chats = await cloudCopy('chats');
         expect([...chats.keys()]).toEqual([jane.guid]);
         const { syncedAt, ...chat } = chats.get(jane.guid) as SyncedDocument;
@@ -138,13 +143,13 @@ test.each(REPLAYS)(
 
         // When "+15551234567" texts the owner "Four".
         const four = mac.messages.write(jane, { text: 'Four' });
-        // Then within 5 seconds the cloud copy holds "Four", and the cloud copy holds exactly 4 messages, "One" among them.
+        // Then within 5 seconds the cloud copy holds "Four", and the cloud copy holds exactly 4 messages, "One" among
+        // them.
         await syncedWithinBudget('messages', four.guid, four.writtenAtMs);
         expect([...(await cloudCopy('messages')).keys()].sort()).toEqual([...texts, four].map(({ guid }) => guid).sort());
       });
     });
   },
-  TEST_TIMEOUT_MS,
 );
 
 // Messages adds "Unfiled"'s chat link: both arrive, each exactly once, and "Filed" never ahead of "Unfiled".
@@ -152,10 +157,8 @@ async function addUnfiledChatLink({ mac, jane }: RecordedLinkedApp, { unfiled, f
   mac.messages.addChatLink(jane, unfiled);
   // Then within 5 seconds the cloud copy holds "Unfiled" and "Filed", each exactly once.
   const messages = await caughtUp(reader, [unfiled, filed], Date.now(), SYNC_BUDGET_MS);
-  expect([...messages.keys()].sort()).toEqual([unfiled.guid, filed.guid].sort());
-  expect([unfiled, filed].map(({ guid }) => reader.added.get(guid))).toEqual([1, 1]);
-  // And the test reader saw "Unfiled" appear before "Filed".
-  expect(snapshotsWithAGap(reader, [unfiled, filed])).toEqual([]);
+  // (And the test reader saw "Unfiled" appear before "Filed".)
+  expectEachStoredOnceInOrder(reader, messages, [unfiled, filed]);
 }
 
 // The app's wait for a chat link passes with no link written for "Unfiled", then "Later" is written: "Filed" and
@@ -183,6 +186,7 @@ const RESOLUTIONS: Resolution[] = [
 
 test.each(RESOLUTIONS)(
   "a text Messages hasn't filed under a chat yet holds back the texts after it until $resolution, so nothing arrives out of order @TS022 @edgePath",
+  { timeout: TEST_TIMEOUT_MS },
   async ({ run }) => {
     // Given the bridge is running on the emulator suite behind its public address.
     // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
@@ -191,8 +195,7 @@ test.each(RESOLUTIONS)(
       async (setup) => {
         const { mac, jane } = setup;
         // And a test reader is watching the cloud copy.
-        const reader = await watchCloudCopy();
-        try {
+        await withCloudCopyReader(async (reader) => {
           // When "+15551234567" texts the owner "Unfiled", written with no chat link yet.
           const unfiled = mac.messages.write(jane, { text: 'Unfiled', chatLink: false });
           // And "+15551234567" texts the owner "Filed".
@@ -203,12 +206,9 @@ test.each(RESOLUTIONS)(
           expect([unfiled, filed].filter(({ guid }) => held.has(guid))).toEqual([]);
           // When <resolution>; then its Thens.
           await run(setup, { unfiled, filed }, reader);
-        } finally {
-          await reader.close();
-        }
+        });
       },
       { chatLinkWaitMs: CHAT_LINK_WAIT_MS },
     );
   },
-  TEST_TIMEOUT_MS,
 );

@@ -30,7 +30,7 @@ export const TINY_BLOB = Buffer.from('040b', 'hex');
 
 // The medium blob around its string run: up to the 0x01 0x2B marker, then the attribute run's header after the
 // string bytes, then everything after the run's length.
-const MARKER = Buffer.from([0x01, 0x2b]);
+export const MARKER = Buffer.from([0x01, 0x2b]);
 const RUN_HEADER = Buffer.from([0x86, 0x84, 0x02, 0x69, 0x49, 0x01]);
 const BEFORE_STRING = MEDIUM_BLOB.subarray(0, MEDIUM_BLOB.indexOf(MARKER) + MARKER.length);
 const AFTER_RUN_LENGTH = MEDIUM_BLOB.subarray(MEDIUM_BLOB.indexOf(RUN_HEADER) + RUN_HEADER.length + 1);
