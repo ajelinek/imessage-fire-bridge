@@ -2,13 +2,16 @@
 // bridge stand-in (support's switchableBridge), with when each was made, its body as sent and that body's size in
 // bytes, the ROWIDs of the messages it carried, the Authorization header it carried (kept in memory, never logged), and
 // how it was answered; a test may script how each of the app's next sync calls is answered (answerWith: with an HTTP
-// error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup for a scenario that reads that record (withRecordedLinkedApp).
+// error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup for a scenario that reads that record (withRecordedLinkedApp), and the sync calls a test sends straight to the bridge as the app (appTestToken, sendSyncCall).
 import type { FetchLike } from '@modelcontextprotocol/client';
+import { API_VERSION_HEADER } from '../../function/src/api-contract.js';
+import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import {
   clearCloudCopy,
   JANE,
   linkOwner,
+  storedTokens,
   switchableBridge,
   withLaunchedApp,
   withMacFixture,
@@ -24,6 +27,11 @@ const TRPC_PATH_PREFIX = '/trpc/';
 export const SYNC_CALL_PATH = `${TRPC_PATH_PREFIX}sync.pushMessages`;
 /** The safety poll, lengthened beyond the scenario (TSM004), so only the scenario's own steps start a sync pass. */
 export const POLL_BEYOND_SCENARIO_MS = 10 * 60 * 1_000;
+/** "A lifetime longer than the scenario" for a test's minted tokens: the emulator's own access tokens last 5 seconds. */
+export const TEST_TOKEN_LIFETIME_S = 10 * 60;
+
+/** The credential a test's sync call is sent with: a bearer token (none when absent) and the API version header's text. */
+export type SyncCredential = { accessToken?: string; apiVersion: string };
 
 /**
  * One sync call the app made or tried: when (epoch ms), its body (the bytes as sent, as text) and its size in bytes,
@@ -123,4 +131,18 @@ function abandoned(signal: AbortSignal | null | undefined): Promise<Response> {
 function carriedRowids(body: string): number[] {
   const input = JSON.parse(body) as { messages?: { rowid?: unknown }[] };
   return (input.messages ?? []).map(({ rowid }) => Number(rowid));
+}
+
+/** The app's test token: its access token from the Keychain item (read while still live), re-signed to outlast the scenario. */
+export async function appTestToken(keychain: TestKeychain): Promise<string> {
+  return longLivedCopy((await storedTokens(keychain)).access_token, TEST_TOKEN_LIFETIME_S);
+}
+
+/** Sends this sync.pushMessages body straight to the bridge's public address, as the app's tRPC client does, with this credential. */
+export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: string): Promise<Response> {
+  return fetch(new URL(SYNC_CALL_PATH, PUBLIC_BASE_URL), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', [API_VERSION_HEADER]: apiVersion, ...(accessToken && { authorization: `Bearer ${accessToken}` }) },
+    body,
+  });
 }

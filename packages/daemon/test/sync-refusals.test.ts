@@ -8,25 +8,14 @@
 // is read as an administrator.
 import { randomInt, randomUUID } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { API_VERSION, API_VERSION_HEADER, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
+import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import type { PushMessagesInput } from '../../function/src/router.js';
-import {
-  clientRecordId,
-  connectWith,
-  expectNotSignedIn,
-  jwtPayload,
-  longLivedCopy,
-  ownerIdToken,
-  PUBLIC_BASE_URL,
-  requestRevoke,
-} from '../../function/test/support.js';
-import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, storedTokens, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
-import { withRecordedLinkedApp } from './sync-call-record.js';
+import { clientRecordId, connectWith, expectNotSignedIn, jwtPayload, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestRevoke } from '../../function/test/support.js';
+import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
+import { appTestToken, sendSyncCall, SYNC_CALL_PATH, TEST_TOKEN_LIFETIME_S, withRecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
 
 /** The access tokens a row picks its credential from: the app's test token and Claude Code's (for the bridge's MCP address). */
 type HeldTokens = { app: string; claudeCode: string };
-/** The credential a test's sync call is sent with: a bearer token (none when absent) and the API version header's text. */
-type SyncCredential = { accessToken?: string; apiVersion: string };
 /** One row of @TS015's examples: the credential the test's sync call carries, and the answer the bridge gives it. */
 type Refusal = {
   credential: string;
@@ -35,10 +24,6 @@ type Refusal = {
   expectAnswer: (response: Response) => Promise<void>;
 };
 
-// Where the app's tRPC client sends sync.pushMessages.
-const SYNC_CALL_PATH = '/trpc/sync.pushMessages';
-// "A lifetime longer than the scenario" for the test's minted tokens: the emulator's own access tokens last 5 seconds.
-const TEST_TOKEN_LIFETIME_S = 10 * 60;
 const BRIDGE_VERSION = String(API_VERSION);
 
 const notSignedIn = async (response: Response): Promise<void> => expectNotSignedIn(response);
@@ -99,7 +84,7 @@ test.each(REFUSALS)('a sync call made with $credential is refused as $answer and
   // And the app is linked as the owner.
   await withRecordedLinkedApp(async ({ mac, jane, keychain }) => {
     // The app's test token: its access token from the sign-in, re-signed to outlast the scenario.
-    const app = await longLivedCopy((await storedTokens(keychain)).access_token, TEST_TOKEN_LIFETIME_S);
+    const app = await appTestToken(keychain);
     // And "+15551234567" texted the owner "Before", which is in the cloud copy.
     const before = mac.messages.write(jane, { text: 'Before' });
     await syncedWithinBudget('messages', before.guid, before.writtenAtMs);
@@ -195,7 +180,7 @@ test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes not
   // And the app is linked as the owner.
   await withRecordedLinkedApp(async ({ keychain }) => {
     // And the test holds the app's test token for the bridge's public address.
-    const credential = { accessToken: await longLivedCopy((await storedTokens(keychain)).access_token, TEST_TOKEN_LIFETIME_S), apiVersion: BRIDGE_VERSION };
+    const credential = { accessToken: await appTestToken(keychain), apiVersion: BRIDGE_VERSION };
 
     // When the test sends, with the app's test token at the bridge's API version, the row's sync call, made of sentinels.
     const sentinels = new Sentinels();
@@ -301,13 +286,4 @@ function wellFormedSyncCall(text = 'A refused text'): PushMessagesInput {
     ],
     chats: [{ chatGuid, service: 'iMessage', isGroup: false, displayName: null, participants: [{ handle, name: null }], participantHandles: [handle], lastMessageAt: sentAt }],
   };
-}
-
-/** Sends this sync.pushMessages body straight to the bridge's public address, as the app's tRPC client does, with this credential. */
-function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: string): Promise<Response> {
-  return fetch(new URL(SYNC_CALL_PATH, PUBLIC_BASE_URL), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [API_VERSION_HEADER]: apiVersion, ...(accessToken && { authorization: `Bearer ${accessToken}` }) },
-    body,
-  });
 }

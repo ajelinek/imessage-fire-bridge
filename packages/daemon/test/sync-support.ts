@@ -37,8 +37,9 @@ export type MacFixture = {
 /**
  * A message's text column (null when Messages keeps the text only in attributedBody), its attributedBody blob, whether it
  * has an attachment (cache_has_attachments), its service column when it is not the chat's, and the member who sent it
- * (a handle ID in the chat) when it is not the chat's first; its delivered and read times, and the unit its times are
- * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them).
+ * (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
+ * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them), and chatLink false to write the
+ * row with no chat link yet (no chat_message_join row; addChatLink writes it).
  */
 type MessageOptions = {
   text: string | null;
@@ -51,6 +52,7 @@ type MessageOptions = {
   deliveredAtMs?: number;
   readAtMs?: number;
   timeUnit?: AppleTimeUnit;
+  chatLink?: boolean;
 };
 /** The unit of chat.db's times: Apple-epoch nanoseconds, or seconds in older rows. */
 export type AppleTimeUnit = 'nanoseconds' | 'seconds';
@@ -58,8 +60,8 @@ export type AppleTimeUnit = 'nanoseconds' | 'seconds';
 type SqlValue = string | number | bigint | Uint8Array | null;
 /** A message row's own columns, by chat.db's column names. */
 type RowColumns = Record<string, SqlValue>;
-/** A row's sent time (now unless given) and the unit its times are written in. */
-type RowTimes = { sentAtMs?: number; unit?: AppleTimeUnit };
+/** A row's sent time (now unless given), the unit its times are written in, and whether its chat link is written (yes unless false). */
+type RowTimes = { sentAtMs?: number; unit?: AppleTimeUnit; chatLink?: boolean };
 
 // chat.db's times are nanoseconds (or, in older rows, seconds) from 2001-01-01 (Apple epoch).
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
@@ -87,7 +89,7 @@ const CHAT_DB_SCHEMA = `
   CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER, UNIQUE (chat_id, handle_id));
 `;
 // Within this long of a row's write, its message is in the cloud copy (F005).
-const SYNC_BUDGET_MS = 5_000;
+export const SYNC_BUDGET_MS = 5_000;
 // How often the cloud copy is read while a test waits for it.
 export const CLOUD_COPY_POLL_MS = 100;
 // The bridge's line for a sync call; the emulator's log repeats the line's text within one log line.
@@ -126,7 +128,7 @@ export class FixtureMessages {
    * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given.
    */
   write(chat: FixtureChat, options: MessageOptions): WrittenMessage {
-    const { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs, deliveredAtMs, readAtMs, timeUnit = 'nanoseconds' } = options;
+    const { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs, deliveredAtMs, readAtMs, timeUnit = 'nanoseconds', chatLink } = options;
     const columns = {
       text,
       attributedBody: attributedBody ?? null,
@@ -136,7 +138,12 @@ export class FixtureMessages {
       date_delivered: appleTime(deliveredAtMs, timeUnit),
       date_read: appleTime(readAtMs, timeUnit),
     };
-    return this.row(chat, from, columns, { sentAtMs, unit: timeUnit });
+    return this.row(chat, from, columns, { sentAtMs, unit: timeUnit, chatLink });
+  }
+
+  /** Messages adds this message's chat link (its chat_message_join row), as for one written with no chat link yet. */
+  addChatLink(chat: FixtureChat, { rowid, sentAtMs }: WrittenMessage): void {
+    this.db.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)').run(chat.rowid, rowid, appleTime(sentAtMs, 'nanoseconds'));
   }
 
   /**
@@ -172,6 +179,12 @@ export class FixtureMessages {
   rename(chat: FixtureChat, from: string, name: string): WrittenMessage {
     this.db.prepare('UPDATE chat SET display_name = ? WHERE ROWID = ?').run(name, chat.rowid);
     return this.row(chat, from, { ...RENAMED, group_title: name });
+  }
+
+  /** Messages deletes this message: its row and its chat link go. */
+  delete(message: WrittenMessage): void {
+    this.db.prepare('DELETE FROM chat_message_join WHERE message_id = ?').run(message.rowid);
+    this.db.prepare('DELETE FROM message WHERE ROWID = ?').run(message.rowid);
   }
 
   /** Runs these writes in one transaction, so the app's watch sees all their rows at once (or none, if one throws). */
@@ -217,8 +230,8 @@ export class FixtureMessages {
 
   // A row in this chat as Messages writes one: the next ROWID, a new Messages ID, the sender's handle, the chat's
   // service, the sent time (now unless given) in Apple-epoch nanoseconds unless given another unit, the given columns,
-  // and its chat link (dated in nanoseconds).
-  private row(chat: FixtureChat, from: string | FixtureHandle | undefined, columns: RowColumns, { sentAtMs, unit = 'nanoseconds' }: RowTimes = {}): WrittenMessage {
+  // and its chat link unless chatLink is false.
+  private row(chat: FixtureChat, from: string | FixtureHandle | undefined, columns: RowColumns, { sentAtMs, unit = 'nanoseconds', chatLink = true }: RowTimes = {}): WrittenMessage {
     const writtenAtMs = Date.now();
     const sent = sentAtMs ?? writtenAtMs;
     const guid = randomUUID().toUpperCase();
@@ -226,8 +239,9 @@ export class FixtureMessages {
     const values: RowColumns = { guid, handle_id: sender.rowid, service: chat.service, date: appleTime(sent, unit), ...columns };
     const names = Object.keys(values);
     const rowid = this.insert(`INSERT INTO message (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`, ...Object.values(values));
-    this.db.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)').run(chat.rowid, rowid, appleTime(sent, 'nanoseconds'));
-    return { rowid, guid, sentAtMs: sent, writtenAtMs };
+    const written = { rowid, guid, sentAtMs: sent, writtenAtMs };
+    if (chatLink) this.addChatLink(chat, written);
+    return written;
   }
 
   private insert(sql: string, ...values: SqlValue[]): number {

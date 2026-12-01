@@ -547,7 +547,7 @@ Feature: Live Message Sync
   # TSM007: Every Text Stored Once and Never Removed
   #---------------------------------------------------------------------------
 
-  @TS021 @edgePath @status_pending
+  @TS021 @edgePath @status_done
   Scenario Outline: When <replay>, every stored text, including one since deleted on the Mac, stays exactly as it was
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -569,7 +569,7 @@ Feature: Live Message Sync
       | the app's main process is restarted with its watermark set back to before "One", as if it stopped after the bridge stored them but before it saved the watermark |
       | the app's last sync call's body is sent to the bridge again, unchanged, with the app's test token                                                                 |
 
-  @TS022 @edgePath @status_pending
+  @TS022 @edgePath @status_done
   Scenario Outline: A text Messages hasn't filed under a chat yet holds back the texts after it until <resolution>, so nothing arrives out of order
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"

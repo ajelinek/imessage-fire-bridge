@@ -2,13 +2,14 @@
 // copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming Linked) and
 // waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a pass
 // queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a confirmed
-// call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is abandoned and
-// fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after the watermark in ROWID order, skips system and tapback rows and rows
-// on no service it knows (the watermark still passes them), and sends the rest with their chats in chunks, one call at
-// a time, each of at most 200 messages and a body of at most 1 MiB; the watermark advances, and is saved, only once
-// the bridge has confirmed a call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so
-// nothing older is sent. Log lines carry counts, ROWIDs, durations and error classes only: never text, handles, names
-// or GUIDs.
+// call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is abandoned
+// and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after the
+// watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still passes
+// them), stops before a message with no chat link yet (retried on later passes; once it has waited 2 minutes it is
+// skipped and counted instead), and sends the rest with their chats in chunks, one call at a time, each of at most 200
+// messages and a body of at most 1 MiB; the watermark advances, and is saved, only once the bridge has confirmed a
+// call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. Log
+// lines carry counts, ROWIDs, durations and error classes only: never text, handles, names or GUIDs.
 import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import type { PushMessagesInput } from '../../function/src/router.js';
@@ -24,8 +25,8 @@ export type PowerEvents = {
   removeListener(event: 'suspend' | 'resume', listener: () => void): unknown;
 };
 /**
- * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval and the sync
- * call timeout, which tests set; and the system's power notices (no sleep hold when omitted).
+ * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, the sync call
+ * timeout and the wait for a chat link, which tests set; and the system's power notices (no sleep hold when omitted).
  */
 export type MessageSyncPaths = {
   messagesDir: string;
@@ -33,6 +34,7 @@ export type MessageSyncPaths = {
   userDataDir: string;
   pollMs?: number;
   callTimeoutMs?: number;
+  chatLinkWaitMs?: number;
   power?: PowerEvents;
 };
 export type MessageSyncOptions = MessageSyncPaths & {
@@ -60,12 +62,16 @@ const CHUNK_ROWS = 200;
 // The retry delay after a failed pass: 5 seconds, doubling for each further failure in a row, up to 5 minutes.
 const FIRST_RETRY_MS = 5 * 1_000;
 const MAX_RETRY_MS = 5 * 60 * 1_000;
+// How long a message with no chat link yet holds back the rows after it before it is skipped.
+const CHAT_LINK_WAIT_MS = 2 * 60 * 1_000;
 const WATERMARK_FILE = 'message-sync.json';
 
 export class MessageSync {
   private readonly contacts: ContactsBook;
   // The last ROWID the bridge confirmed; undefined until chat.db could first be read.
   private watermark: number | undefined;
+  // When each message after the watermark with no chat link yet was first read, by ROWID (memory only).
+  private readonly unlinkedSince = new Map<number, number>();
   // The Messages folder's watch (under the folder's own name) and each watched file's.
   private readonly watchers = new Map<string, FSWatcher>();
   private pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -164,8 +170,7 @@ export class MessageSync {
       if (chunk === undefined) return 'confirmed';
       const outcome = chunk.input ? await this.sendChunk(chunk, chunk.input) : 'confirmed';
       if (outcome !== 'confirmed') return outcome;
-      this.watermark = chunk.lastRowid;
-      this.saveWatermark(chunk.lastRowid);
+      this.advanceWatermark(chunk.lastRowid);
       if (!chunk.more || this.stopped || this.suspended) return 'confirmed';
     }
   }
@@ -203,17 +208,32 @@ export class MessageSync {
     this.retryMs = Math.min(this.retryMs * 2, MAX_RETRY_MS);
   }
 
-  // The rows after the watermark up to the first message with no chat link yet (retried on a later pass).
+  // The bridge confirmed the rows up to this ROWID: the watermark passes them, and their chat-link waits are forgotten.
+  private advanceWatermark(rowid: number): void {
+    this.watermark = rowid;
+    this.saveWatermark(rowid);
+    for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= rowid) this.unlinkedSince.delete(unlinked);
+  }
+
+  // The rows after the watermark up to the first message with no chat link yet still within its wait (retried on a
+  // later pass); one past its wait is read with them, and skipped.
   private readChunk(watermark: number): Chunk | undefined {
     const chatDb = this.openChatDb();
     try {
       const read = chatDb.rowsAfter(watermark, CHUNK_ROWS);
-      const unlinked = read.findIndex((row) => isMessageRow(row) && row.chatGuid === null);
-      const rows = unlinked === -1 ? read : read.slice(0, unlinked);
-      return this.chunk(rows, read.length === CHUNK_ROWS && unlinked === -1, chatDb);
+      const held = read.findIndex((row) => isUnlinked(row) && this.awaitingChatLink(row.rowid));
+      const rows = held === -1 ? read : read.slice(0, held);
+      return this.chunk(rows, read.length === CHUNK_ROWS && held === -1, chatDb);
     } finally {
       chatDb.close();
     }
+  }
+
+  // Whether this message with no chat link yet is still within its wait, counted from when it was first read.
+  private awaitingChatLink(rowid: number): boolean {
+    const since = this.unlinkedSince.get(rowid) ?? Date.now();
+    this.unlinkedSince.set(rowid, since);
+    return Date.now() - since < (this.options.chatLinkWaitMs ?? CHAT_LINK_WAIT_MS);
   }
 
   // The chunk of these rows (more when rows may follow them) and the call for their messages. A call cut short at the
@@ -230,6 +250,7 @@ export class MessageSync {
     const lastRowid = cut ? (sent.at(-1) as SentRow).rowid : last.rowid;
     const covered = linked.filter((row) => row.rowid <= lastRowid).length;
     if (sent.length < covered) this.logSkipped(covered - sent.length, first.rowid, lastRowid);
+    this.logUnlinked(rows.filter((row) => isUnlinked(row) && row.rowid <= lastRowid));
     this.logWithheld(sent);
     return { firstRowid: first.rowid, lastRowid, more: cut || more, input };
   }
@@ -238,6 +259,14 @@ export class MessageSync {
   private logSkipped(count: number, firstRowid: number, lastRowid: number): void {
     const noun = count === 1 ? 'message' : 'messages';
     this.options.logger.info(`message sync skipped ${count} ${noun} with an unknown service in rows ${firstRowid}-${lastRowid}`);
+  }
+
+  // A message still with no chat link past its wait is skipped (the watermark passes it), so it never stalls sync; it
+  // is counted by ROWID.
+  private logUnlinked(rows: ChatDbRow[]): void {
+    if (rows.length === 0) return;
+    const counted = rows.length === 1 ? '1 message' : `${rows.length} messages`;
+    this.options.logger.info(`message sync skipped ${counted} with no chat link: rows ${rows.map(({ rowid }) => rowid).join(', ')}`);
   }
 
   // A message whose text is withheld is still sent (with text null), so it never stalls sync; it is counted by ROWID.
@@ -324,6 +353,11 @@ export class MessageSync {
 // Only real messages are sent: system rows (item_type) and tapbacks or other associated rows are skipped.
 function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
   return itemType === 0 && associatedMessageType === 0;
+}
+
+// A message Messages hasn't filed under a chat yet (no chat_message_join row).
+function isUnlinked(row: ChatDbRow): boolean {
+  return isMessageRow(row) && row.chatGuid === null;
 }
 
 // The saved watermark when it is this bridge's; a missing or unreadable file, or another bridge's, gives none.
