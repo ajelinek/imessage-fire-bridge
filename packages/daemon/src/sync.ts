@@ -1,21 +1,22 @@
 // Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's cloud
-// copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming Linked) and
-// waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a pass
-// queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a confirmed
-// call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is abandoned
-// and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after the
-// watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still passes
-// them), stops before a message with no chat link yet (retried on later passes; once it has waited 2 minutes it is
-// skipped and counted instead), and sends the rest with their chats in chunks, one call at a time, each of at most 200
-// messages and a body of at most 1 MiB; the watermark advances, and is saved, only once the bridge has confirmed a
+// copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming Linked)
+// and waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a
+// pass queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a
+// confirmed call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is
+// abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
+// the watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still
+// passes them), stops before a message with no chat link yet (retried on later passes; once it has waited 2 minutes it
+// is skipped and counted instead), and sends the rest with their chats in chunks, one call at a time, each of at most
+// 200 messages and a body of at most 1 MiB; the watermark advances, and is saved, only once the bridge has confirmed a
 // call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. Log
 // lines carry counts, ROWIDs, durations and error classes only: never text, handles, names or GUIDs.
 import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
+import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput } from '../../function/src/router.js';
 import { ChatDb, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
-import { ApiVersionMismatchError, BridgeRefusalError } from './link.js';
+import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { pushInput, sentRow, type LinkedRow, type SentRow } from './sync-payload.js';
 
@@ -57,8 +58,6 @@ const WATCHED_FILES: ReadonlySet<string> = new Set([CHAT_DB, `${CHAT_DB}-wal`]);
 const DEBOUNCE_MS = 500;
 const SAFETY_POLL_MS = 60 * 1_000;
 const CALL_TIMEOUT_MS = 60 * 1_000;
-// Rows per call: the bridge takes up to 200 messages per call.
-const CHUNK_ROWS = 200;
 // The retry delay after a failed pass: 5 seconds, doubling for each further failure in a row, up to 5 minutes.
 const FIRST_RETRY_MS = 5 * 1_000;
 const MAX_RETRY_MS = 5 * 60 * 1_000;
@@ -100,7 +99,8 @@ export class MessageSync {
     this.contacts = new ContactsBook(options.contactsDir);
   }
 
-  /** Fixes where sync starts (at once, so a row written after this is sent), starts the watch and poll, and runs a pass. */
+  /** Fixes where sync starts (at once, so a row written after this is sent), starts the watch and poll, and runs a
+   * pass. */
   start(): void {
     this.watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
     this.options.logger.info(`message sync started after ROWID ${this.watermark ?? '-'}`);
@@ -126,7 +126,8 @@ export class MessageSync {
     await this.passing;
   }
 
-  /** Runs a pass now (in place of a pending retry), or once the pass in progress ends; nothing while stopped or asleep. */
+  /** Runs a pass now (in place of a pending retry), or once the pass in progress ends; nothing while stopped or
+   * asleep. */
   trigger(): void {
     if (this.stopped || this.suspended) return;
     clearTimeout(this.retryTimer);
@@ -220,10 +221,10 @@ export class MessageSync {
   private readChunk(watermark: number): Chunk | undefined {
     const chatDb = this.openChatDb();
     try {
-      const read = chatDb.rowsAfter(watermark, CHUNK_ROWS);
+      const read = chatDb.rowsAfter(watermark, MAX_MESSAGES_PER_CALL);
       const held = read.findIndex((row) => isUnlinked(row) && this.awaitingChatLink(row.rowid));
       const rows = held === -1 ? read : read.slice(0, held);
-      return this.chunk(rows, read.length === CHUNK_ROWS && held === -1, chatDb);
+      return this.chunk(rows, read.length === MAX_MESSAGES_PER_CALL && held === -1, chatDb);
     } finally {
       chatDb.close();
     }
@@ -255,26 +256,25 @@ export class MessageSync {
     return { firstRowid: first.rowid, lastRowid, more: cut || more, input };
   }
 
-  // A message on no service the cloud copy stores is skipped (the watermark still passes it), so it never holds up later ones.
+  // A message on no service the cloud copy stores is skipped (the watermark still passes it), so it never holds up
+  // later ones.
   private logSkipped(count: number, firstRowid: number, lastRowid: number): void {
-    const noun = count === 1 ? 'message' : 'messages';
-    this.options.logger.info(`message sync skipped ${count} ${noun} with an unknown service in rows ${firstRowid}-${lastRowid}`);
+    this.options.logger.info(`message sync skipped ${counted(count, 'message', 'messages')} with an unknown service in rows ${firstRowid}-${lastRowid}`);
   }
 
   // A message still with no chat link past its wait is skipped (the watermark passes it), so it never stalls sync; it
   // is counted by ROWID.
   private logUnlinked(rows: ChatDbRow[]): void {
     if (rows.length === 0) return;
-    const counted = rows.length === 1 ? '1 message' : `${rows.length} messages`;
-    this.options.logger.info(`message sync skipped ${counted} with no chat link: rows ${rows.map(({ rowid }) => rowid).join(', ')}`);
+    this.options.logger.info(`message sync skipped ${counted(rows.length, 'message', 'messages')} with no chat link: rows ${rows.map(({ rowid }) => rowid).join(', ')}`);
   }
 
   // A message whose text is withheld is still sent (with text null), so it never stalls sync; it is counted by ROWID.
   private logWithheld(rows: SentRow[]): void {
     const rowids = rows.filter((row) => row.textWithheld).map((row) => row.rowid);
     if (rowids.length === 0) return;
-    const counted = rowids.length === 1 ? '1 message without its text' : `${rowids.length} messages without their text`;
-    this.options.logger.info(`message sync stored ${counted}: rows ${rowids.join(', ')}`);
+    const withheld = counted(rowids.length, 'message without its text', 'messages without their text');
+    this.options.logger.info(`message sync stored ${withheld}: rows ${rowids.join(', ')}`);
   }
 
   // The saved watermark for this bridge, or else chat.db's highest ROWID, saved at once.
@@ -386,13 +386,15 @@ function callFailure(error: unknown, signal: AbortSignal): unknown {
   return signal.aborted && !isRefusal(error) ? (signal.reason as unknown) : error;
 }
 
-function isRefusal(error: unknown): error is BridgeRefusalError | ApiVersionMismatchError {
-  return error instanceof BridgeRefusalError || error instanceof ApiVersionMismatchError;
-}
-
-// Bridge refusals name only a path, a status or API versions; any other error (node:sqlite's can quote row data) only its class.
+// Bridge refusals name only a path, a status or API versions; any other error (node:sqlite's can quote row data) only
+// its class.
 function syncFailureLine(error: unknown, action = 'message sync'): string {
   if (isRefusal(error)) return failureLine(action, error);
   const code = (error as { code?: unknown } | undefined)?.code;
   return `${action} failed: ${error instanceof Error ? error.name : typeof error}${typeof code === 'string' ? ` (${code})` : ''}`;
+}
+
+// A count with its noun, as "1 message" or "3 messages".
+function counted(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
 }

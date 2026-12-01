@@ -1,9 +1,10 @@
 // Contacts names for chat.db handles, read-only from the AddressBook source databases
-// (<contactsDir>/Sources/*/AddressBook-v22.abcddb) with the built-in node:sqlite, the way the iphone plugin's contacts.py
-// reads them. Phone numbers match on their last 10 digits, emails case-insensitively; a name is the card's first and
-// last name, else its organization. The first card (by source, then record) wins, so duplicates resolve the same way
-// every time. Contacts that can't be read give no names, and say so (readable false), so sync goes on without them and
-// the bridge keeps the names it already has. Names, and read errors (they could quote card data), are never logged.
+// (<contactsDir>/Sources/*/AddressBook-v22.abcddb) with the built-in node:sqlite, the way the iphone plugin's
+// contacts.py reads them. Phone numbers match on their last 10 digits, emails case-insensitively; a name is the card's
+// first and last name, else its organization. The first card (by source, then record) wins, so duplicates resolve the
+// same way every time. Contacts that can't be read give no names, and say so (readable false), so sync goes on without
+// them and the bridge keeps the names it already has. Names, and read errors (they could quote card data), are never
+// logged.
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';

@@ -1,11 +1,11 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005), made as callBridge makes the REST calls: with the app's
 // access token and API version, through the app's fetch. A refusal rejects as callBridge's do (ApiVersionMismatchError
-// for another API version, BridgeRefusalError otherwise), so App.withRenewedSession renews a 401 unchanged. The router
-// is imported for its type only, so none of the bridge's code reaches the app.
+// for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews a 401 unchanged. The
+// router is imported for its type only, so none of the bridge's code reaches the app.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { AppRouter, PushMessagesInput } from '../../function/src/router.js';
-import { ApiVersionMismatchError, bridgeRefusal, BridgeRefusalError, type BridgeCallOptions } from './link.js';
+import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
 
@@ -21,7 +21,7 @@ export async function pushMessages(options: BridgeCallOptions, input: PushMessag
   } catch (error) {
     // The client wraps the refusal its fetch threw; the app's callers expect the refusal itself.
     const cause = error instanceof TRPCClientError ? (error.cause as unknown) : undefined;
-    throw cause instanceof BridgeRefusalError || cause instanceof ApiVersionMismatchError ? cause : error;
+    throw isRefusal(cause) ? cause : error;
   }
 }
 

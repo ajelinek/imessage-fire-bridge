@@ -158,7 +158,8 @@ function createContext({ req }: { req: Request }): Context {
   return { uid, clientId };
 }
 
-// A query parameter or header holding an integer, as that number; any other value is left as it is, for acceptsApiVersion to refuse.
+// A query parameter or header holding an integer, as that number; any other value is left as it is, for
+// acceptsApiVersion to refuse.
 function integerText(value: unknown): unknown {
   return typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value;
 }

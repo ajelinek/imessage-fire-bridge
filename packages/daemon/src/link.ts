@@ -2,7 +2,8 @@
 // bridge access token at /firebase-token for a custom token carrying the owner claim, sign in to Firebase with
 // it, keep the open outbox items in memory as they change, and report each change in order. Outbox `to` and
 // `text` are never logged. callBridge is also the app's bridge-call seam (GET with the apiVersion query, POST with
-// a JSON body); its refusals are ApiVersionMismatchError and BridgeRefusalError.
+// a JSON body); its refusals are ApiVersionMismatchError and BridgeRefusalError, which isRefusal recognizes. trpc.ts
+// makes the app's /trpc calls through the same BridgeCallOptions.fetch and reuses bridgeRefusal.
 import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
@@ -41,7 +42,10 @@ export type LinkOptions = {
   accessToken: string;
   logger: Logger;
   onChange: (change: OutboxChange) => void;
-  /** The fetch for the app's calls to the bridge (/firebase-token, the connected-apps list and revoke; Firebase's own traffic does not use it); the global fetch when omitted. */
+  /**
+   * The fetch for the app's calls to the bridge (/firebase-token, the connected-apps list and revoke, and /trpc's
+   * sync.pushMessages through trpc.ts; Firebase's own traffic does not use it); the global fetch when omitted.
+   */
   fetch?: FetchLike;
   /** The API version the app tells the bridge it speaks (D04); the shared API_VERSION when omitted, as production does. */
   apiVersion?: number;
@@ -70,6 +74,11 @@ export class BridgeRefusalError extends Error {
     super(`${path} refused: HTTP ${status}`);
     this.name = 'BridgeRefusalError';
   }
+}
+
+/** Whether this error is the bridge's refusal of a call (the two classes above), as bridgeRefusal builds it. */
+export function isRefusal(error: unknown): error is BridgeRefusalError | ApiVersionMismatchError {
+  return error instanceof BridgeRefusalError || error instanceof ApiVersionMismatchError;
 }
 
 // Items the Mac may still have to act on (D03 outbox statuses).
@@ -133,7 +142,10 @@ export async function callBridge(
   return response;
 }
 
-/** Why the bridge refused the app's call to this path: an API-version mismatch names the bridge's version; any other refusal, only its HTTP status. */
+/**
+ * Why the bridge refused the app's call to this path: an API-version mismatch names the bridge's version; any other
+ * refusal, only its HTTP status.
+ */
 export async function bridgeRefusal(response: Response, appVersion: number, path: string): Promise<ApiVersionMismatchError | BridgeRefusalError> {
   if (response.status === INCOMPATIBLE_API_VERSION_STATUS) {
     // A body that is not JSON is no mismatch; its parse error is dropped, since it would quote the body.

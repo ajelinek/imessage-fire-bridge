@@ -5,7 +5,7 @@
 import { initTRPC } from '@trpc/server';
 import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import { MAX_TEXT_LENGTH } from './api-contract.js';
+import { MAX_MESSAGES_PER_CALL, MAX_TEXT_LENGTH } from './api-contract.js';
 import { db } from './firebase.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
@@ -14,8 +14,6 @@ export type PushMessagesInput = z.infer<typeof pushMessagesInput>;
 export type SyncedMessage = PushMessagesInput['messages'][number];
 export type SyncedChat = PushMessagesInput['chats'][number];
 
-// One call carries at most this many messages and chats (D02: chunks of up to 200), so its batch stays under 400 writes.
-const MAX_MESSAGES_PER_CALL = 200;
 // Far above any group chat's member count.
 const MAX_PARTICIPANTS = 200;
 // The schema version of the messages and chats documents (D03).

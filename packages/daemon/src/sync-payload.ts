@@ -14,7 +14,9 @@ export type LinkedRow = ChatDbRow & { chatId: number; chatGuid: string };
  * whether that text was withheld (resolved once, as it is read).
  */
 export type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] } & MessageText;
-/** A message's stored text, and whether the row held a text that is withheld (stored as null): unreadable or too long. */
+/**
+ * A message's stored text, and whether the row held a text that is withheld (stored as null): unreadable or too long.
+ */
 type MessageText = { storedText: string | null; textWithheld: boolean };
 
 // A call's body (its input as JSON, in UTF-8, as the app's tRPC client sends it) is at most 1 MiB.
@@ -50,7 +52,8 @@ export function pushInput(rows: SentRow[], chatDb: ChatDb, names: ContactNames):
   return input;
 }
 
-// The bytes a message adds to a call's body, and its chat's when new to the call (at its longest lastMessageAt), with commas.
+// The bytes a message adds to a call's body, and its chat's when new to the call (at its longest lastMessageAt), with
+// commas.
 function callBytesAdded(message: SyncedMessage, chat: SyncedChat, newChat: boolean): number {
   return jsonBytes(message) + 1 + (newChat ? jsonBytes({ ...chat, lastMessageAt: Number.MAX_SAFE_INTEGER }) + 1 : 0);
 }
