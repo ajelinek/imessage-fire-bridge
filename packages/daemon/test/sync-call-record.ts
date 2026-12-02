@@ -8,7 +8,8 @@
 // a replay's setback of the app's saved watermark (rewindWatermark), a first start's replacement of it
 // (replaceWatermark), and the sync calls a test sends straight to the
 // bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall), with the bodies they carry
-// (wellFormedSyncCall, sentinelSyncCall) and the check that a refused one is never logged as pushed (expectNotPushed).
+// (wellFormedSyncCall, sentinelSyncCall) and the check that a refused one is never logged as pushed (expectNotPushed),
+// and the app's log lines for confirmed calls with their counts (pushedLines, carriesChanges, carriedCounts, total).
 import { randomInt, randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -110,18 +111,21 @@ export type RecordedLinkedApp = {
  * and the app linked as the owner, with the safety poll lengthened beyond the scenario, the Mac's network read from the
  * stand-in and the outage retry shortened (as in F005's TS012, so the app recovers from the stand-in's outages within
  * the scenario), and the scenario's own sync settings (`messageSync`, e.g. a shortened sync call timeout) and Messages
- * database (`chatDb`, e.g. an older macOS's missing columns).
+ * database (`chatDb`, e.g. an older macOS's missing columns), and the rows it writes before the app first links
+ * (`beforeLink`, so F005's first watermark is above them and they are never stored).
  */
 export async function withRecordedLinkedApp(
   body: (setup: RecordedLinkedApp) => Promise<void>,
   messageSync: Partial<MessageSyncPaths> = {},
   chatDb: FixtureMessagesOptions = {},
+  beforeLink: (mac: MacFixture, jane: FixtureChat) => void = () => undefined,
 ): Promise<void> {
   await clearCloudCopy();
   const bridge = await switchableBridge();
   const syncCalls = recordSyncCalls(bridge);
   await withMacFixture(async (mac) => {
     const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
+    beforeLink(mac, jane);
     const options = {
       messageSync: { ...mac.appOptions.messageSync, pollMs: POLL_BEYOND_SCENARIO_MS, ...messageSync },
       fetch: syncCalls.fetch,
@@ -270,6 +274,38 @@ export function expectNotPushed(logOffset: number, response: Response): Promise<
     expect(lines.filter((line) => line.includes(SYNC_PUSHED_PREFIX))).toEqual([]);
     return lines.join('\n');
   });
+}
+
+// The app's line for a confirmed sync call: the ROWID range it covers, its counts, and its duration.
+const PUSHED_LINE = /^message sync pushed rows (\d+)-(\d+): ((?:\w+=\d+ )+)in \d+ms$/;
+
+/** A confirmed sync call's line in the app's log: the ROWID range it covers and its counts, by name. */
+export type PushedLine = { first: number; last: number; counts: Record<string, number> };
+
+/** The app's lines for confirmed sync calls. */
+export function pushedLines(logs: string[]): PushedLine[] {
+  return logs.flatMap((line) => {
+    const match = PUSHED_LINE.exec(line);
+    if (match === null) return [];
+    const counts = Object.fromEntries((match[3] as string).trim().split(' ').map((count) => count.split('=')).map(([name, value]) => [name, Number(value)]));
+    return [{ first: Number(match[1]), last: Number(match[2]), counts }];
+  });
+}
+
+/** Whether this sync call or log line's counts carry updates or reactions (the calls that carry changes). */
+export function carriesChanges({ updates = 0, reactions = 0 }: Record<string, number>): boolean {
+  return updates > 0 || reactions > 0;
+}
+
+/** The counts a sync call's body carries, by name. */
+export function carriedCounts({ body }: SyncCall): Record<string, number> {
+  const input = JSON.parse(body) as { updates?: unknown[]; reactions?: unknown[] };
+  return { updates: input.updates?.length ?? 0, reactions: input.reactions?.length ?? 0 };
+}
+
+/** The total of one count over these lines' counts. */
+export function total(counts: Record<string, number>[], name: string): number {
+  return counts.reduce((sum, count) => sum + (count[name] ?? 0), 0);
 }
 
 /**

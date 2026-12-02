@@ -45,16 +45,19 @@ import {
   expectNotPushed,
   sendSyncCall,
   sentinelSyncCall,
+  carriedCounts,
+  carriesChanges,
+  pushedLines,
   stopAndStart,
   SYNC_CALL_PATH,
+  total,
   withRecordedLinkedApp,
+  type PushedLine,
   type SyncCall,
 } from './sync-call-record.js';
 
 const DENIED = { code: 'permission-denied' };
 const ANSWERED_STATUS = 200;
-// The app's line for a confirmed sync call: the ROWID range it covers, its counts, and its duration.
-const PUSHED_LINE = /^message sync pushed rows (\d+)-(\d+): ((?:\w+=\d+ )+)in \d+ms$/;
 // A service the app does not know, whose messages it skips.
 const UNKNOWN_SERVICE = 'NotAService';
 // The app's log line counting the messages of a chunk stored without their text, by ROWID.
@@ -103,35 +106,6 @@ const BAD_CHANGES: BadChanges[] = [
     body: (s, messageGuid) => ({ messages: [], chats: [], reactions: [{ messageGuid, from: s.next(), type: 'emoji', emoji: s.emoji(MAX_EMOJI_LENGTH + 1), at: Date.now() }] }),
   },
 ];
-
-/** A confirmed sync call's line in the app's log: the ROWID range it covers and its counts, by name. */
-type PushedLine = { first: number; last: number; counts: Record<string, number> };
-
-/** The app's lines for confirmed sync calls. */
-function pushedLines(logs: string[]): PushedLine[] {
-  return logs.flatMap((line) => {
-    const match = PUSHED_LINE.exec(line);
-    if (match === null) return [];
-    const counts = Object.fromEntries((match[3] as string).trim().split(' ').map((count) => count.split('=')).map(([name, value]) => [name, Number(value)]));
-    return [{ first: Number(match[1]), last: Number(match[2]), counts }];
-  });
-}
-
-/** Whether this sync call or log line's counts carry updates or reactions (the calls that carry changes). */
-function carriesChanges({ updates = 0, reactions = 0 }: Record<string, number>): boolean {
-  return updates > 0 || reactions > 0;
-}
-
-/** The counts a sync call's body carries, by name. */
-function carriedCounts({ body }: SyncCall): Record<string, number> {
-  const input = JSON.parse(body) as { updates?: unknown[]; reactions?: unknown[] };
-  return { updates: input.updates?.length ?? 0, reactions: input.reactions?.length ?? 0 };
-}
-
-/** The total of one count over these lines' counts. */
-function total(counts: Record<string, number>[], name: string): number {
-  return counts.reduce((sum, count) => sum + (count[name] ?? 0), 0);
-}
 
 /** Whether this line's ROWID range covers this ROWID. */
 function covers({ first, last }: PushedLine, rowid: number): boolean {

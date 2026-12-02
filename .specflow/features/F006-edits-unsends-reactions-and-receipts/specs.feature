@@ -606,7 +606,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM007: Changes to Messages Not in the Cloud Copy
   #---------------------------------------------------------------------------
 
-  @TS024 @errorPath @status_pending
+  @TS024 @errorPath @status_done
   Scenario Outline: A<n> <kind> on a text that was never stored is counted as dropped and creates nothing, while the same change on a stored text in that pass lands, and sync carries on
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
