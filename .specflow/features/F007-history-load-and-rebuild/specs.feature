@@ -47,8 +47,8 @@
 #     timer is shortened for the test. "While the Mac sleeps" moves it between "the Mac sleeps" and "the Mac wakes".
 #   - "The owner opens the menu" builds the menu the tray would show and reads it (menu-support.ts). "The cloud-copy
 #     lines the menu showed" are recorded by the test each time the app's core publishes a new menu, in order. A
-#     submenu radio item "selected" is the checked one. "The solid envelope" and "the attention envelope" are F003's
-#     icon variants.
+#     submenu radio item "selected" is the checked one. "The outline envelope", "the solid envelope" and "the
+#     attention envelope" are F003's icon variants.
 #   - "Within <n> seconds" is timed from the step's action. Numbers in the menu are formatted for en-US (for example
 #     "1,104 removed").
 #
@@ -365,7 +365,7 @@ Feature: History Load and Rebuild
     And the Mac's Messages database holds the group "Hiking Crew", whose first rows are 250 group renames, followed by 300 texts
     And the app is linked as the owner, and its history load has finished
     And the owner chose "Rebuild Cloud Copy…" from the menu and then "Rebuild" in the alert
-    And the app is stopped after its 1st confirmed wipe call of the rebuild, which answered that the wipe is done
+    And the app is stopped after the rebuild's wipe call that answered that the wipe is done (its 2nd confirmed wipe call)
     And the bridge will answer the app's sync calls with a server error
     When the app's main process is started again
     Then the first cloud-copy line the menu shows is "Rebuild unfinished: resuming…", and "Rebuild Cloud Copy…" cannot be chosen
@@ -392,7 +392,7 @@ Feature: History Load and Rebuild
     When the owner opens the menu-bar menu
     Then the line right after <line before> reads "Rebuild unfinished: resumes when linked" and cannot be chosen, and a separator follows it
     And the menu shows no other cloud-copy line, no "Rebuild Cloud Copy…" and no "Rebuild Schedule"
-    And the menu-bar tooltip reads "iMessage Fire Bridge: <status line>" and the icon is the <icon>
+    And the menu-bar tooltip reads "iMessage Fire Bridge: <status line>" and the icon is <icon>
     And the cloud copy still holds the documents the 1st wipe call left, and the bridge's log holds exactly one "sync wiped" line
     When the app is restarted
     Then once the menu shows "<status line>" again, it still shows "Rebuild unfinished: resumes when linked"
@@ -405,8 +405,8 @@ Feature: History Load and Rebuild
 
     Examples:
       | state                    | cause                                                            | status line                          | detail line                    | line before                    | icon                                  | recovery                                                                         |
-      | signed out               | the app's registration is revoked at the bridge                  | Signed out                           | The bridge ended this sign-in. | the action "Sign In…"          | outline envelope                      | the owner chooses "Sign In…" from the menu and signs in with their Google account |
-      | at the redeploy status   | the bridge has moved back to an API version one below the app's  | Needs attention: redeploy the bridge | App API v4, bridge API v3.     | the detail line                | solid envelope with the attention dot | the bridge is back on the app's API version                                      |
+      | signed out               | the app's registration is revoked at the bridge                  | Signed out                           | The bridge ended this sign-in. | the action "Sign In…"          | the outline envelope                  | the owner chooses "Sign In…" from the menu and signs in with their Google account |
+      | at the redeploy status   | the bridge has moved back to an API version one below the app's  | Needs attention: redeploy the bridge | App API v4, bridge API v3.     | the detail line                | the attention envelope                | the bridge is back on the app's API version, and the app's main process is stopped and started again |
 
   @TS015 @errorPath @status_pending
   Scenario Outline: A wipe call made with <credential> is refused as <answer> and deletes nothing, while the app keeps syncing
