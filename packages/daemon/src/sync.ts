@@ -123,8 +123,8 @@ export class MessageSync {
 
   constructor(private readonly options: MessageSyncOptions) {
     this.contacts = new ContactsBook(options.contactsDir);
-    const { userDataDir, bridgeUrl, onCloudCopy, now } = options;
-    this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, now, changedAt: () => this.changes.cursor });
+    const { userDataDir, bridgeUrl, onCloudCopy, now, logger } = options;
+    this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, now, logger, changedAt: () => this.changes.cursor });
   }
 
   /** What the menu's cloud-copy line shows (F007); undefined until the watermark is known. */

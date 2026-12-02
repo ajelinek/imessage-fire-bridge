@@ -9,10 +9,11 @@
 // and a test reader on the cloud copy's chats that keeps each lastMessageAt it saw (withChatsReader, on sync-support's
 // withTestReader). For the rebuild (F007 TSM002): "the app's history load has finished" (withHistoryLoaded), "the cloud
 // copy's stray documents" (writeStrayDocuments), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the
-// bridge's other records" (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged) and "an outbox
-// listener" (withOutboxListener). For the rebuild schedule (F007 TS006): "the Mac's clock", which a step moves forward
-// (testClock). For history that moved backwards (F007 TS007), the writer also restores an older backup of chat.db and
-// replaces its newest row at the same ROWID, recomputing the cloud copy the remaining rows should give.
+// bridge's other records" (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged), "an outbox
+// listener" (withOutboxListener) and the bridge's "sync wiped" lines for the app's client (wipedCountsLogged). For the
+// rebuild schedule (F007 TS006): "the Mac's clock", which a step moves forward (testClock). For history that moved backwards (F007 TS007), the writer also restores an older backup of chat.db and
+// replaces its newest row at the same ROWID, recomputing the cloud copy the remaining rows should give. For the
+// privacy check (F007 TS008), the writer can be given the Contacts names and group name its sentinels expect.
 import { randomUUID } from 'node:crypto';
 import type { QuerySnapshot, Timestamp } from 'firebase/firestore';
 import { expect, onTestFinished, vi } from 'vitest';
@@ -27,7 +28,7 @@ import {
   type FirestoreDocument,
 } from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
-import { cloudCopyLineShown, createSendRequest, timestamp } from './support.js';
+import { bridgeLogLinesWithin, cloudCopyLineShown, createSendRequest, timestamp } from './support.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import { ANSWERED_STATUS, HELD, withRecordedLinkedApp, type RecordedLinkedApp, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 import {
@@ -44,11 +45,12 @@ import {
 
 /**
  * A text as the writer writes it: its text, kept only in attributedBody when given, from the owner or from a member of
- * the chat (its first unless given), its sent time (now unless given), its delivered and read times, and the message it
- * answers as an inline reply.
+ * the chat (its first unless given), its sent time (now unless given), its delivered and read times, the message it
+ * answers as an inline reply, and its Messages ID (a new one unless given; F007 TS008's sentinels).
  */
 export type HistoryText = {
   text: string;
+  guid?: string;
   attributedBodyOnly?: boolean;
   fromMe?: boolean;
   from?: string;
@@ -120,9 +122,15 @@ export const STALE_NAME = 'Stale Name';
 const TRUSTED_HANDLES = ['+15553334444', 'trusted@example.com'];
 
 /**
+ * The names the cloud copy should give (F007 TS008's sentinels): the group's display name ("Hiking Crew" unless
+ * given), and the Contacts name of each handle a card names (none unless given).
+ */
+export type HistoryNames = { groupName?: string; contactNames?: ReadonlyMap<string, string> };
+
+/**
  * Writes rows into the fixture chat.db as FixtureMessages does, keeping the cloud copy they should give: each real
- * message's fields and reactions, and each chat's (its lastMessageAt its newest message's sentAt). No Contacts card
- * names anyone, so every stored name is null and a one-to-one chat has no displayName.
+ * message's fields and reactions, and each chat's (its lastMessageAt its newest message's sentAt). A sender's name is
+ * the Contacts name the writer was given for its handle (null for none), and a one-to-one chat has no displayName.
  */
 export class HistoryWriter {
   private readonly messages = new Map<string, ExpectedMessage>();
@@ -130,7 +138,10 @@ export class HistoryWriter {
   private readonly written: WrittenMessage[] = [];
   private tapbacks: TapbackRow[] = [];
 
-  constructor(private readonly fixture: FixtureMessages) {}
+  constructor(
+    private readonly fixture: FixtureMessages,
+    private readonly names: HistoryNames = {},
+  ) {}
 
   /** The real messages written so far, in ROWID order. */
   get texts(): WrittenMessage[] {
@@ -139,9 +150,8 @@ export class HistoryWriter {
 
   /** Writes this text into this chat; it is expected stored as written. */
   text(chat: FixtureChat, options: HistoryText): WrittenMessage {
-    const { text, attributedBodyOnly = false, fromMe = false, from, sentAtMs, receiptsAtMs, inlineReplyTo } = options;
-    const body = attributedBodyOnly ? { text: null, attributedBody: attributedBody(text) } : { text };
-    const message = { ...body, fromMe, from, sentAtMs, deliveredAtMs: receiptsAtMs?.deliveredAtMs, readAtMs: receiptsAtMs?.readAtMs };
+    const { fromMe = false, from, inlineReplyTo } = options;
+    const message = textRow(options);
     const previous = this.written.at(-1);
     const written =
       inlineReplyTo === undefined || previous === undefined
@@ -251,7 +261,7 @@ export class HistoryWriter {
       rowid: written.rowid,
       isFromMe: from === null,
       senderHandle: from,
-      senderName: null,
+      senderName: from === null ? null : (this.names.contactNames?.get(from) ?? null),
       service: chat.service,
       text,
       isOtp: false,
@@ -266,9 +276,17 @@ export class HistoryWriter {
     });
     const handles = chat.handles.map(({ id }) => id);
     const isGroup = chat.guid.includes(';+;');
-    this.chats.set(chat.guid, { service: chat.service, isGroup, displayName: isGroup ? HIKING_CREW : null, participantHandles: handles, lastMessageAt: new Date(written.sentAtMs) });
+    this.chats.set(chat.guid, { service: chat.service, isGroup, displayName: isGroup ? (this.names.groupName ?? HIKING_CREW) : null, participantHandles: handles, lastMessageAt: new Date(written.sentAtMs) });
     this.written.push(written);
   }
+}
+
+// The row a text is written as: its text (kept only in attributedBody when asked), its Messages ID when given, its
+// sender, and its sent, delivered and read times.
+function textRow({ text, guid, attributedBodyOnly = false, fromMe = false, from, sentAtMs, receiptsAtMs }: HistoryText): Parameters<FixtureMessages['write']>[1] {
+  const body = attributedBodyOnly ? { text: null, attributedBody: attributedBody(text) } : { text };
+  const columns = guid === undefined ? {} : { columns: { guid } };
+  return { ...body, ...columns, fromMe, from, sentAtMs, deliveredAtMs: receiptsAtMs?.deliveredAtMs, readAtMs: receiptsAtMs?.readAtMs };
 }
 
 /**
@@ -509,6 +527,22 @@ export function withOutboxListener<T>(body: (changes: QuerySnapshot[]) => Promis
     first = false;
   };
   return withTestReader('outbox', record, () => body(changes));
+}
+
+/**
+ * The bridge's "sync wiped" lines for the app's client: one per wipe call, each with its messages and chats counts;
+ * gives each line's total.
+ */
+export function wipedCountsLogged(logOffset: number, clientId: string, wipeCalls: number): Promise<number[]> {
+  const line = new RegExp(`sync wiped: messages=(\\d+) chats=(\\d+) client=${clientId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`);
+  return bridgeLogLinesWithin(logOffset, (lines) => {
+    const counts = lines.flatMap((text) => {
+      const match = line.exec(text);
+      return match === null ? [] : [Number(match[1]) + Number(match[2])];
+    });
+    expect(counts).toHaveLength(wipeCalls);
+    return counts;
+  });
 }
 
 /** "The Mac's clock", starting at the real time; moving it forward moves the time the app reads as now. */

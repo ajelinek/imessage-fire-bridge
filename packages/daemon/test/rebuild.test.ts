@@ -15,6 +15,7 @@ import {
   expectOtherRecordsUnchanged,
   heldAfterConfirmedCalls,
   withHistoryLoaded,
+  wipedCountsLogged,
   withOutboxListener,
   writeOtherRecords,
   writeStrayDocuments,
@@ -22,7 +23,6 @@ import {
   type StrayDocuments,
 } from './history-support.js';
 import {
-  bridgeLogLinesWithin,
   bridgeLogSize,
   chooseFromMenu,
   cloudCopy,
@@ -316,22 +316,6 @@ function expectWipesFirst(calls: SyncCall[]): SyncCall[] {
   expect(calls.slice(0, firstPush)).toEqual(wipes);
   expect(wipes.slice(1).filter((wipe, index) => wipe.atMs < (wipes[index]?.answeredAtMs ?? Number.POSITIVE_INFINITY))).toEqual([]);
   return wipes;
-}
-
-/**
- * The bridge's "sync wiped" lines for the app's client: one per wipe call, each with its messages and chats counts;
- * gives each line's total.
- */
-function wipedCountsLogged(logOffset: number, clientId: string, wipeCalls: number): Promise<number[]> {
-  const line = new RegExp(`sync wiped: messages=(\\d+) chats=(\\d+) client=${clientId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`);
-  return bridgeLogLinesWithin(logOffset, (lines) => {
-    const counts = lines.flatMap((text) => {
-      const match = line.exec(text);
-      return match === null ? [] : [Number(match[1]) + Number(match[2])];
-    });
-    expect(counts).toHaveLength(wipeCalls);
-    return counts;
-  });
 }
 
 /** The cloud-copy line and whether "Rebuild Cloud Copy…" could be chosen, each time the core publishes a change. */

@@ -161,11 +161,11 @@ export class FixtureMessages {
   }
 
   /**
-   * A group chat with these handles on this service, unnamed unless given a name, as Messages files it; its messages
-   * come from the first.
+   * A group chat with these handles on this service, unnamed unless given a name, as Messages files it, with its own
+   * generated chat identifier unless given one (F007 TS008's sentinel chat GUID); its messages come from the first.
    */
-  groupChat(handleIds: string[], service = 'iMessage', name = ''): FixtureChat {
-    return this.chat(GROUP_STYLE, service, handleIds, name);
+  groupChat(handleIds: string[], service = 'iMessage', name = '', identifier = `chat${randomUUID().replaceAll('-', '')}`): FixtureChat {
+    return this.chat(GROUP_STYLE, service, handleIds, { name, identifier });
   }
 
   /**
@@ -331,11 +331,10 @@ export class FixtureMessages {
     this.db.close();
   }
 
-  // Messages' chat ID: the service, then + for a group or - for one-to-one, then the chat identifier (a group's own
-  // generated one, or the other person's handle).
-  private chat(style: number, service: string, handleIds: string[], name = ''): FixtureChat {
+  // Messages' chat ID: the service, then + for a group or - for one-to-one, then the chat identifier (a group's own,
+  // or by default the other person's handle); unnamed unless given a name.
+  private chat(style: number, service: string, handleIds: string[], { name = '', identifier = handleIds[0] ?? '' }: { name?: string; identifier?: string } = {}): FixtureChat {
     const isGroup = style === GROUP_STYLE;
-    const identifier = isGroup ? `chat${randomUUID().replaceAll('-', '')}` : (handleIds[0] ?? '');
     const guid = `${service};${isGroup ? '+' : '-'};${identifier}`;
     const chat = this.insert('INSERT INTO chat (guid, style, service_name, display_name, chat_identifier) VALUES (?, ?, ?, ?, ?)', guid, style, service, name, identifier);
     return { rowid: chat, guid, service, handles: this.link(chat, service, handleIds) };
@@ -355,13 +354,13 @@ export class FixtureMessages {
     return member;
   }
 
-  // A row in this chat as Messages writes one: the next ROWID, a new Messages ID, the sender's handle, the chat's
-  // service, the sent time (now unless given) in Apple-epoch nanoseconds unless given another unit, the given columns,
-  // and its chat link unless chatLink is false.
+  // A row in this chat as Messages writes one: the next ROWID, a new Messages ID (unless the columns give one), the
+  // sender's handle, the chat's service, the sent time (now unless given) in Apple-epoch nanoseconds unless given
+  // another unit, the given columns, and its chat link unless chatLink is false.
   private row(chat: FixtureChat, from: string | FixtureHandle | undefined, columns: RowColumns, { sentAtMs, unit = 'nanoseconds', chatLink = true }: RowTimes = {}): WrittenMessage {
     const writtenAtMs = Date.now();
     const sent = sentAtMs ?? writtenAtMs;
-    const guid = randomUUID().toUpperCase();
+    const guid = typeof columns['guid'] === 'string' ? columns['guid'] : randomUUID().toUpperCase();
     const sender = typeof from === 'object' ? from : this.member(chat, from);
     const values: RowColumns = { guid, handle_id: sender.rowid, service: chat.service, date: appleTime(sent, unit), ...columns };
     const names = Object.keys(values);

@@ -291,7 +291,7 @@ Feature: History Load and Rebuild
   # TSM005: Keeping Loads and Rebuilds Private
   #---------------------------------------------------------------------------
 
-  @TS008 @happyPath @status_pending
+  @TS008 @happyPath @status_done
   Scenario: A history load and a rebuild of a sentinel history leave no text, handle, name, GUID or Messages ID in either log, and the wipe answers with counts only
     Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
     And the Mac's Messages database holds 250 texts in a group chat whose name, chat GUID, members' handles and Contacts names, texts and Messages IDs are sentinels

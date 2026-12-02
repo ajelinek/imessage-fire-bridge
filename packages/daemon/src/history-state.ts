@@ -17,11 +17,14 @@
 // prompt, the watermark 0 and a catch-up load (nothing is deleted); a fresh load saves the ROWID it has attempted up to
 // before each push call, and a first attempt (above it) that finds messages already stored sets a flag that the load's
 // finish write turns into the prompt. A rebuild clears the prompt. Its fields are ROWIDs, times, counts and flags, with
-// the Messages ID at the watermark (local state, like chat.db itself), and nothing here logs.
+// the Messages ID at the watermark (local state, like chat.db itself). It logs a load's start and finish, a rebuild's
+// start and the end of its removing phase, and history moving back, with sync-log.ts's content-free lines (TS008).
 import { join } from 'node:path';
 import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
 import type { ChatDb } from './chat-db.js';
 import { readJsonFile, writeJsonFile } from './json-file.js';
+import type { Logger } from './logger.js';
+import { loadFinishedLine, loadStartedLine, MOVED_BACK_LINE, oldCopyRemovedLine, REBUILD_STARTED_LINE, type RowRange } from './sync-log.js';
 
 /**
  * What the menu's cloud-copy line shows (F007): a history load's whole percent while one runs; while a rebuild runs,
@@ -71,6 +74,8 @@ export type HistoryStateOptions = {
   onCloudCopy?: (view: CloudCopyView) => void;
   /** The time the app reads as now, saved as a load's finish time (F007); Date.now when omitted. */
   now?: () => number;
+  /** Where a load's and a rebuild's transitions are logged (F007 TS008); none when omitted. */
+  logger?: Pick<Logger, 'info'>;
 };
 /** Whether the rebuild schedule says a rebuild is due, given when the last load or rebuild finished (none yet: undefined). */
 export type RebuildDue = (lastFinishedAt: number | undefined) => boolean;
@@ -89,6 +94,9 @@ export class HistoryState {
   private removed: number | undefined;
   // Whether this run resumed a rebuild from the file and has had no wipe or push call confirmed since (memory only).
   private unfinished = false;
+  // When the load or the rebuild's removing phase in progress started or was resumed in this run (memory only), for
+  // the duration its end logs.
+  private phaseStartedAtMs = Date.now();
 
   constructor(private readonly options: HistoryStateOptions) {}
 
@@ -148,6 +156,7 @@ export class HistoryState {
     const { rowid, watermarkId, load, phase, finishedAt, recommended } = saved;
     this.state = { rowid, watermarkId, load, phase, finishedAt, recommended };
     this.unfinished = saved.phase !== undefined;
+    this.phaseStartedAtMs = Date.now();
     this.publish();
     return saved.rowid;
   }
@@ -163,6 +172,7 @@ export class HistoryState {
     const fresh = { rowid: 0, watermarkId: undefined, load: { kind, start: 0, target }, phase: undefined, finishedAt: undefined, recommended: saved?.recommended ?? false };
     const { rowid, watermarkId, load, phase, finishedAt, recommended } = loads ? fresh : saved;
     this.state = { rowid, watermarkId, load, phase, finishedAt, recommended };
+    if (loads) this.loadStarted();
     this.advance(rowid, watermarkId);
     return rowid;
   }
@@ -177,6 +187,8 @@ export class HistoryState {
     const state = this.state;
     if (state === undefined || state.phase !== undefined || !movedBackwards(state, chatDb)) return;
     Object.assign(state, { rowid: 0, watermarkId: undefined, recommended: true, load: { kind: 'catchup', start: 0, target: chatDb.maxRowid() } });
+    this.options.logger?.info(MOVED_BACK_LINE);
+    this.loadStarted();
     this.save();
     this.publish();
   }
@@ -207,6 +219,8 @@ export class HistoryState {
     // The saved rebuild prompt clears in this same write (TS007).
     Object.assign(state, { rowid: 0, watermarkId: undefined, load: { kind: 'reload', start: 0, target }, phase: 'wiping', recommended: false });
     this.removed = undefined;
+    this.options.logger?.info(REBUILD_STARTED_LINE);
+    this.phaseStartedAtMs = Date.now();
     this.save();
     this.publish();
     return true;
@@ -222,6 +236,8 @@ export class HistoryState {
     this.publish();
     if (!done) return;
     (this.state as History).phase = 'reloading';
+    this.options.logger?.info(oldCopyRemovedLine(this.removed, Date.now() - this.phaseStartedAtMs));
+    this.loadStarted();
     this.save();
     this.publish();
   }
@@ -262,10 +278,19 @@ export class HistoryState {
   private finishIf(done: boolean): void {
     const state = this.state as History;
     this.unfinished = false;
-    const recommended = state.recommended || state.load?.alreadyStored === true;
+    const { load } = state;
+    const recommended = state.recommended || load?.alreadyStored === true;
     if (done) Object.assign(state, { load: undefined, phase: undefined, finishedAt: (this.options.now ?? Date.now)(), recommended });
+    if (done && load !== undefined) this.options.logger?.info(loadFinishedLine(load.kind, rangeOf(load), Date.now() - this.phaseStartedAtMs));
     this.save();
     this.publish();
+  }
+
+  // The load now in progress starts: logged with its kind and ROWIDs, and timed from now.
+  private loadStarted(): void {
+    const { load } = this.state as History;
+    if (load !== undefined) this.options.logger?.info(loadStartedLine(load.kind, rangeOf(load)));
+    this.phaseStartedAtMs = Date.now();
   }
 
   // The cloud-copy line, passed on only when its text would change (a whole percent, a removed count, a phase, or the
@@ -309,6 +334,11 @@ function movedBackwards({ rowid, watermarkId }: History, chatDb: MovedReader): b
   if (sequence !== undefined && sequence < rowid) return true;
   const id = watermarkId === undefined ? undefined : chatDb.guidAt(rowid);
   return id !== undefined && id !== watermarkId;
+}
+
+// The ROWIDs a load runs over: after its start, up to its target.
+function rangeOf({ start, target }: HistoryLoad): RowRange {
+  return { firstRowid: start, lastRowid: target };
 }
 
 function safeInteger(value: unknown): number | undefined {
