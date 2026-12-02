@@ -1,6 +1,7 @@
 // The Linked menu's cloud-copy section (F007 overview "Menu"), beside the Connected Apps section: a separator, the
 // disabled cloud-copy line (a history load's percent, a rebuild's phase and progress or an unfinished one resuming, or
-// up to date), "Rebuild Cloud Copy…" (disabled while a rebuild runs), and the "Rebuild Schedule" submenu of radio
+// up to date), the disabled prompt line while a rebuild is recommended (TS007), "Rebuild Cloud Copy…" (disabled while
+// a rebuild runs, so enabled during a plain load), and the "Rebuild Schedule" submenu of radio
 // items, the saved choice selected, each enabled at all times (also during loads and rebuilds). Pure, so each state is
 // tested without Electron; menu.ts places it.
 import type { MenuItemConstructorOptions } from 'electron';
@@ -11,6 +12,7 @@ import { DEFAULT_SCHEDULE, type RebuildSchedule } from './rebuild-schedule.js';
 /** What the section is built from: the cloud-copy view, with the rebuild schedule chosen (Off when omitted). */
 export type CloudCopySection = CloudCopyView & { schedule?: RebuildSchedule };
 
+const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
 const SCHEDULE_LABELS: Readonly<Record<RebuildSchedule, string>> = { off: 'Off', weekly: 'Weekly', monthly: 'Monthly' };
 // The menu's numbers are formatted for en-US (F007 specs), as "1,104 removed".
 const COUNT_FORMAT = new Intl.NumberFormat('en-US');
@@ -22,6 +24,7 @@ export function cloudCopyItems(view: CloudCopySection | undefined, intents: Menu
   return [
     { type: 'separator' },
     { label: cloudCopyLine(view), enabled: false },
+    ...(view.rebuildRecommended ? [{ label: REBUILD_PROMPT, enabled: false }] : []),
     { label: 'Rebuild Cloud Copy…', enabled: !rebuilding, click: () => intents.rebuild() },
     { label: 'Rebuild Schedule', submenu: scheduleItems(view.schedule ?? DEFAULT_SCHEDULE, intents) },
   ];

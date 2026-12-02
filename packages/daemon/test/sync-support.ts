@@ -292,9 +292,26 @@ export class FixtureMessages {
   }
 
   /** Messages deletes this message: its row and its chat link go. */
-  delete(message: WrittenMessage): void {
+  delete(message: Pick<WrittenMessage, 'rowid'>): void {
     this.db.prepare('DELETE FROM chat_message_join WHERE message_id = ?').run(message.rowid);
     this.db.prepare('DELETE FROM message WHERE ROWID = ?').run(message.rowid);
+  }
+
+  /** The highest message ROWID, or 0 when there are no messages. */
+  newestRowid(): number {
+    return Number((this.db.prepare('SELECT COALESCE(MAX(ROWID), 0) AS rowid FROM message').get() as { rowid: number }).rowid);
+  }
+
+  /**
+   * chat.db is replaced by an older backup of it holding only its first `rows` rows (F007 TS007): every later row and
+   * its chat link go, and the message sequence value (sqlite_sequence) is `rows`, so the next row written is `rows` + 1.
+   */
+  restoreOlderBackup(rows: number): void {
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM chat_message_join WHERE message_id > ?').run(rows);
+      this.db.prepare('DELETE FROM message WHERE ROWID > ?').run(rows);
+      this.db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'message'").run(rows);
+    });
   }
 
   /** Runs these writes in one transaction, so the app's watch sees all their rows at once (or none, if one throws). */

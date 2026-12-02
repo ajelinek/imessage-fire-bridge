@@ -25,6 +25,7 @@ import {
   menuLinesShown,
   menuShown,
   MINUTE_MS,
+  REBUILD_PROMPT,
   recordCloudCopyLines,
   remainingBudgetMs,
   SYNC_BUDGET_MS,
@@ -56,8 +57,6 @@ const FIRST_ANSWER_POLL_MS = 5;
 const LOADING_LINE = /^Loading history… (\d+)%$/;
 const UP_TO_DATE = 'Cloud copy up to date';
 const MAX_LOADING_PERCENT = 99;
-// The menu's prompt line while a rebuild is recommended (F007 overview "Menu").
-const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
 // The app is stopped after this many confirmed push calls (TS002).
 const CONFIRMED_BEFORE_STOP = 3;
 // From the start after the update, the menu shows the cloud copy up to date within this long (TS003).

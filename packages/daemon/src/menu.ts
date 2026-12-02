@@ -113,9 +113,13 @@ export const REBUILD_CHOSEN = REBUILD_BUTTONS.indexOf('Rebuild');
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
-/** The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined). */
+/**
+ * The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined),
+ * and while a rebuild is recommended (F007 TS007), the attention icon and a tooltip that says so.
+ */
 export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection, cloudCopy?: CloudCopySection): MenuView {
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
+  const prompted = status.state === 'linked' && cloudCopy?.rebuildRecommended === true;
   return {
     items: [
       disabledLine(statusLine),
@@ -126,8 +130,8 @@ export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?:
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },
     ],
-    tooltip: `${APP_TITLE}: ${statusLine}`,
-    icon,
+    tooltip: `${APP_TITLE}: ${statusLine}${prompted ? ', rebuild recommended' : ''}`,
+    icon: prompted ? 'attention' : icon,
   };
 }
 

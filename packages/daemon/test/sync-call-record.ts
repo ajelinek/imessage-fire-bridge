@@ -23,6 +23,7 @@ import { expect } from 'vitest';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { PushMessagesInput } from '../../function/src/router.js';
 import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
+import { ChatDb } from '../src/chat-db.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import { randomPhone, SENTINEL_LENGTH, type Sentinels } from './sentinels.js';
 import {
@@ -217,13 +218,19 @@ export async function tenSecondsAfterLinked({ app }: LaunchedApp): Promise<void>
 
 /**
  * Sets the app's saved watermark back to `to` (as if the app stopped after the bridge stored a pass but before it saved
- * the watermark), once it is checked to hold `expected`, keeping its other fields (the bridge it belongs to). The app
- * must be stopped.
+ * the watermark), once it is checked to hold `expected`, keeping its other fields (the bridge it belongs to) and saving
+ * with it the Messages ID of the fixture chat.db's row at `to` (F007), the pair the app saves together. The app must be
+ * stopped.
  */
 export function rewindWatermark({ messageSync }: { messageSync: MessageSyncPaths }, { expected, to }: { expected: number; to: number }): void {
   const { path, saved } = savedWatermark(messageSync);
   expect(saved.rowid).toBe(expected);
-  writeFileSync(path, JSON.stringify({ ...saved, rowid: to }));
+  const chatDb = new ChatDb(join(messageSync.messagesDir, 'chat.db'));
+  try {
+    writeFileSync(path, JSON.stringify({ ...saved, rowid: to, watermarkMessagesId: chatDb.guidAt(to) }));
+  } finally {
+    chatDb.close();
+  }
 }
 
 /**

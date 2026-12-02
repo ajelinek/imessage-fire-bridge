@@ -29,6 +29,7 @@ import {
   cloudCopyLineShown,
   rebuildCanBeChosen,
   REBUILD_ITEM,
+  recordShown,
   registeredClientId,
   remainingBudgetMs,
   syncedWithinBudget,
@@ -335,9 +336,7 @@ function wipedCountsLogged(logOffset: number, clientId: string, wipeCalls: numbe
 
 /** The cloud-copy line and whether "Rebuild Cloud Copy…" could be chosen, each time the core publishes a change. */
 function recordShownSections(app: LaunchedApp['app']): ShownSection[] {
-  const shown: ShownSection[] = [];
-  app.onCloudCopy(() => shown.push({ line: cloudCopyLineShown(app), rebuildCanBeChosen: rebuildCanBeChosen(app) }));
-  return shown;
+  return recordShown(app, (shownApp) => ({ line: cloudCopyLineShown(shownApp), rebuildCanBeChosen: rebuildCanBeChosen(shownApp) }));
 }
 
 /**

@@ -11,7 +11,8 @@
 // copy's stray documents" (writeStrayDocuments), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the
 // bridge's other records" (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged) and "an outbox
 // listener" (withOutboxListener). For the rebuild schedule (F007 TS006): "the Mac's clock", which a step moves forward
-// (testClock).
+// (testClock). For history that moved backwards (F007 TS007), the writer also restores an older backup of chat.db and
+// replaces its newest row at the same ROWID, recomputing the cloud copy the remaining rows should give.
 import { randomUUID } from 'node:crypto';
 import type { QuerySnapshot, Timestamp } from 'firebase/firestore';
 import { expect, onTestFinished, vi } from 'vitest';
@@ -74,6 +75,8 @@ export type OtherRecords = Map<string, FirestoreDocument | undefined>;
 type StoredReaction = { from: string; type: TapbackKind; at: Date };
 /** A message's expected fields in the cloud copy, as plain values, with its reactions ([] for none). */
 type ExpectedMessage = SyncedDocument & { reactions: StoredReaction[] };
+/** A tapback row as written: its ROWID, its sender, its message's Messages ID, its kind, whether it takes one back, and when. */
+type TapbackRow = { rowid: number; from: string; target: string; kind: TapbackKind; removed: boolean; at: Date };
 
 // The fixture history's size (F007 specs): 1,200 rows, of them these texts, system rows, tapbacks and take-backs; and
 // how many texts are edited, unsent, and have delivered and read times.
@@ -125,6 +128,7 @@ export class HistoryWriter {
   private readonly messages = new Map<string, ExpectedMessage>();
   private readonly chats = new Map<string, SyncedDocument>();
   private readonly written: WrittenMessage[] = [];
+  private tapbacks: TapbackRow[] = [];
 
   constructor(private readonly fixture: FixtureMessages) {}
 
@@ -154,14 +158,9 @@ export class HistoryWriter {
   tapback(chat: FixtureChat, from: string, target: WrittenMessage, { kind, removed = false }: { kind: TapbackKind; removed?: boolean }): void {
     const expected = this.messages.get(target.guid) as ExpectedMessage;
     const row = this.fixture.tapback(chat, from, target, { quoting: String(expected['text']), kind, removed });
-    const others = expected.reactions.filter((reaction) => reaction.from !== from);
-    const own = expected.reactions.find((reaction) => reaction.from === from);
-    if (removed) {
-      if (own?.type === kind) expected.reactions = others;
-      return;
-    }
-    const reaction = { from, type: kind, at: new Date(row.sentAtMs) };
-    expected.reactions = own === undefined ? [...others, reaction] : expected.reactions.map((stored) => (stored === own ? reaction : stored));
+    const tapback = { rowid: row.rowid, from, target: target.guid, kind, removed, at: new Date(row.sentAtMs) };
+    this.tapbacks.push(tapback);
+    expected.reactions = withTapback(expected.reactions, tapback);
   }
 
   /** This member writes a system row in the group (a photo change, or a rename to its own name); none is stored. */
@@ -188,11 +187,29 @@ export class HistoryWriter {
    */
   delete(message: WrittenMessage): void {
     this.fixture.delete(message);
-    const chatGuid = this.messages.get(message.guid)?.['chatGuid'] as string;
-    this.messages.delete(message.guid);
-    this.written.splice(this.written.indexOf(message), 1);
-    const sentAts = [...this.messages.values()].filter((expected) => expected['chatGuid'] === chatGuid).map((expected) => (expected['sentAt'] as Date).getTime());
-    Object.assign(this.chats.get(chatGuid) as SyncedDocument, { lastMessageAt: new Date(Math.max(...sentAts)) });
+    this.forgetRows((rowid) => rowid === message.rowid);
+  }
+
+  /**
+   * chat.db is replaced by an older backup holding only its first `rows` rows (FixtureMessages.restoreOlderBackup, F007
+   * TS007): the later rows are no longer expected, as delete has it.
+   */
+  restoreOlderBackup(rows: number): void {
+    this.fixture.restoreOlderBackup(rows);
+    this.forgetRows((rowid) => rowid > rows);
+  }
+
+  /**
+   * chat.db's newest row (whatever it is) is replaced, at the same ROWID, by this text with a new Messages ID from the
+   * chat's first member, sent now (F007 TS007): the row it replaces is no longer expected, and the text is.
+   */
+  replaceNewestRow(chat: FixtureChat, text: string): WrittenMessage {
+    const newest = this.fixture.newestRowid();
+    this.fixture.delete({ rowid: newest });
+    this.forgetRows((rowid) => rowid === newest);
+    const written = this.fixture.write(chat, { text, columns: { ROWID: newest } });
+    this.expect(chat, written, { text, from: chat.handles[0]?.id ?? null });
+    return written;
   }
 
   /** The Messages ID of the first text expected stored with a reaction of this kind. */
@@ -206,6 +223,24 @@ export class HistoryWriter {
     const storedMessages = new Map([...messages].map(([guid, document]) => [guid, { ...fieldsOf(document, MESSAGE_FIELDS), reactions: storedReactions(document) }]));
     expect(storedMessages).toEqual(this.messages);
     expect(new Map([...chats].map(([guid, document]) => [guid, fieldsOf(document, CHAT_FIELDS)]))).toEqual(this.chats);
+  }
+
+  // Rows gone from chat.db: their messages and tapbacks are no longer expected, each message's reactions are those its
+  // remaining tapbacks give, and each chat that lost a message has its newest remaining one's sent time as lastMessageAt.
+  private forgetRows(gone: (rowid: number) => boolean): void {
+    const chats = new Set<string>();
+    for (const [guid, expected] of this.messages) {
+      if (!gone(expected['rowid'] as number)) continue;
+      chats.add(expected['chatGuid'] as string);
+      this.messages.delete(guid);
+    }
+    this.written.splice(0, this.written.length, ...this.written.filter(({ rowid }) => !gone(rowid)));
+    this.tapbacks = this.tapbacks.filter(({ rowid }) => !gone(rowid));
+    for (const [guid, expected] of this.messages) expected.reactions = this.tapbacks.filter(({ target }) => target === guid).reduce(withTapback, []);
+    for (const chatGuid of chats) {
+      const sentAts = [...this.messages.values()].filter((expected) => expected['chatGuid'] === chatGuid).map((expected) => (expected['sentAt'] as Date).getTime());
+      Object.assign(this.chats.get(chatGuid) as SyncedDocument, { lastMessageAt: new Date(Math.max(...sentAts)) });
+    }
   }
 
   // The message's expected fields (from the owner, or from this sender), and its chat's lastMessageAt moved up to it.
@@ -285,6 +320,16 @@ function writeTapback(history: HistoryWriter, jane: FixtureChat, target: Written
   const tapback = { kind: KINDS[nth % KINDS.length] as TapbackKind };
   history.tapback(jane, JANE, target, tapback);
   if (nth % TAKE_BACK_EVERY === TAKE_BACK_EVERY - 1) history.tapback(jane, JANE, target, { ...tapback, removed: true });
+}
+
+// These reactions once this tapback row is applied: a tapback replaces its sender's own reaction (or is added), and a
+// take-back removes its sender's reaction of that kind.
+function withTapback(reactions: StoredReaction[], { from, kind, removed, at }: TapbackRow): StoredReaction[] {
+  const others = reactions.filter((reaction) => reaction.from !== from);
+  const own = reactions.find((reaction) => reaction.from === from);
+  if (removed) return own?.type === kind ? others : reactions;
+  const reaction = { from, type: kind, at };
+  return own === undefined ? [...others, reaction] : reactions.map((stored) => (stored === own ? reaction : stored));
 }
 
 // The history's text at this index (from 0).

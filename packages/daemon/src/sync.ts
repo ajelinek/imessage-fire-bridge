@@ -13,7 +13,8 @@
 // same passes from ROWID 0, where a row at or below the load's target is not waited for; rows written meanwhile follow
 // the backlog. A rebuild (F007) asked for, or one the rebuild schedule says is due, starts at the next pass: once history-state.ts has saved its wiping phase
 // with the watermark 0, the pass makes the bridge's wipe calls (sync.wipe), one at a time, until the cloud copy is
-// empty, before any push call; then the reload runs as a load does. After the new rows, each pass sends the changes to
+// empty, before any push call; then the reload runs as a load does. Before the new rows, each pass checks whether
+// chat.db moved backwards from the watermark (history-state.ts). After the new rows, each pass sends the changes to
 // rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the change cursor is saved with the
 // watermark. Log lines carry counts, ROWIDs, durations and error classes only (sync-log.ts): never text, handles, names,
 // GUIDs or emoji; a call's count lines are logged once the bridge confirms it, never on each retry.
@@ -23,7 +24,7 @@ import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import { ChatDb, type ChangePosition, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
-import { HistoryState, neverLoaded, type CloudCopyView, type RebuildDue } from './history-state.js';
+import { HistoryState, neverLoaded, storedFewer, type CloudCopyView, type RebuildDue } from './history-state.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
@@ -68,7 +69,7 @@ export type MessageSyncOptions = MessageSyncPaths & {
  * messages and the rows of the messages it sends, and its skipped, withheld and trimmed count lines, logged once that
  * call is confirmed.
  */
-type Chunk = RowRange & { more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; lines: string[] };
+type Chunk = RowRange & { lastGuid: string | undefined; more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; lines: string[] };
 /** How a pass (or one of its calls) ended: confirmed, failed, or abandoned at the sync call timeout. */
 type Outcome = 'confirmed' | 'failed' | 'timedOut';
 /** How a bridge call ended: confirmed, with its answer, or not. */
@@ -214,13 +215,15 @@ export class MessageSync {
     if (this.rebuildAsked || this.history.rebuildDue(this.options.rebuildDue)) this.startRebuild();
     const wiped = await this.wipeCopy();
     if (wiped !== 'confirmed' || this.history.wiping) return wiped;
+    this.withChatDb((chatDb) => this.history.checkMoved(chatDb));
     const outcome = await this.sendNewRows();
     return outcome !== 'confirmed' || this.stopped || this.suspended ? outcome : this.sendChanges();
   }
 
   // The rows after the watermark, a chunk at a time; the watermark passes each chunk once its call is confirmed. With
   // nothing left to send, a history load is done. A replayed backlog row's state is not taken as confirmed: the bridge
-  // does not rewrite a message it already holds, so the change scan still sends its changes.
+  // does not rewrite a message it already holds, so the change scan still sends its changes. A fresh load's call on its
+  // first attempt that the bridge stored fewer messages of than it carried found messages already stored.
   private async sendNewRows(): Promise<Outcome> {
     for (;;) {
       const chunk = this.readChunk(this.currentWatermark());
@@ -228,10 +231,11 @@ export class MessageSync {
         this.history.caughtUp();
         return 'confirmed';
       }
-      const outcome = await this.sendChunk(chunk);
-      if (outcome !== 'confirmed') return outcome;
+      const firstAttempt = chunk.input !== undefined && this.history.attempt(chunk);
+      const called = await this.sendChunk(chunk);
+      if (called.outcome !== 'confirmed') return called.outcome;
       this.changes.inserted(chunk.sentMessages.filter((row) => !this.history.inBacklog(row.rowid)));
-      this.advanceWatermark(chunk.lastRowid);
+      this.advanceWatermark(chunk, firstAttempt && storedFewer(chunk.input, called.answer));
       if (!chunk.more || this.stopped || this.suspended) return 'confirmed';
     }
   }
@@ -243,7 +247,7 @@ export class MessageSync {
     for (let after = this.changes.start(); ; ) {
       const call = this.readChanges(watermark, after);
       if (call === undefined) return 'confirmed';
-      const outcome = call.push ? await this.sendChunk(call.push) : 'confirmed';
+      const outcome = call.push ? (await this.sendChunk(call.push)).outcome : 'confirmed';
       if (outcome !== 'confirmed') return outcome;
       if (this.changes.confirm(call)) this.history.save();
       if (!call.more || this.stopped || this.suspended) return 'confirmed';
@@ -251,18 +255,19 @@ export class MessageSync {
     }
   }
 
-  // How the chunk's call (when it has one), or a change call, ended; once it is confirmed, its count lines are logged.
-  private async sendChunk(chunk: RowRange & Pick<Chunk, 'input' | 'lines'>): Promise<Outcome> {
-    const outcome = chunk.input ? await this.sendCall(chunk.input, chunk) : 'confirmed';
-    if (outcome === 'confirmed') for (const line of chunk.lines) this.options.logger.info(line);
-    return outcome;
+  // How the chunk's call (when it has one: then with the bridge's answer), or a change call, ended; once it is
+  // confirmed, its count lines are logged.
+  private async sendChunk(chunk: RowRange & Pick<Chunk, 'input' | 'lines'>): Promise<Called<PushMessagesResult | undefined>> {
+    const called = chunk.input ? await this.sendCall(chunk.input, chunk) : { outcome: 'confirmed' as const, answer: undefined };
+    if (called.outcome === 'confirmed') for (const line of chunk.lines) this.options.logger.info(line);
+    return called;
   }
 
   // How the push call over this ROWID range ended; a confirmed one is logged with its ROWID range and counts (the
   // bridge's dropped count among them), a failed one by its ROWID range.
-  private async sendCall(input: PushMessagesInput, range: RowRange): Promise<Outcome> {
+  private sendCall(input: PushMessagesInput, range: RowRange): Promise<Called<PushMessagesResult>> {
     const line = (answer: PushMessagesResult, durationMs: number): string => pushedLine(range, input, answer, durationMs);
-    return (await this.callBridge((signal) => this.options.push(input, signal), `message sync call for ${rowsOf(range)}`, line)).outcome;
+    return this.callBridge((signal) => this.options.push(input, signal), `message sync call for ${rowsOf(range)}`, line);
   }
 
   // While a rebuild's wipe is pending (F007): wipe calls, one at a time, each once the one before it is confirmed, until
@@ -325,10 +330,11 @@ export class MessageSync {
     return this.history.watermark ?? this.startingWatermark();
   }
 
-  // The bridge confirmed the rows up to this ROWID: the watermark passes them, and their chat-link waits are forgotten.
-  private advanceWatermark(rowid: number): void {
-    this.history.advance(rowid);
-    for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= rowid) this.unlinkedSince.delete(unlinked);
+  // The bridge confirmed the chunk's rows (finding messages already stored, or not): the watermark passes them, saved
+  // with its row's Messages ID, and their chat-link waits are forgotten.
+  private advanceWatermark({ lastRowid, lastGuid }: Chunk, alreadyStored: boolean): void {
+    this.history.advance(lastRowid, lastGuid, alreadyStored);
+    for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= lastRowid) this.unlinkedSince.delete(unlinked);
   }
 
   // The rows after the watermark up to the first message with no chat link yet still within its wait (retried on a
@@ -381,7 +387,7 @@ export class MessageSync {
       ...withheldLines(sentMessages),
       ...trimmedLines(call?.trims ?? []),
     ];
-    return { ...range, more: cut || more, input, sentMessages, lines };
+    return { ...range, lastGuid: rows.find((row) => row.rowid === lastRowid)?.guid, more: cut || more, input, sentMessages, lines };
   }
 
   // The saved watermark and change cursor for this bridge; or else chat.db's newest change time (now when none has

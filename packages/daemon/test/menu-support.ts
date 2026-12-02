@@ -1,7 +1,8 @@
 // Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
 // the owner sees it (lines, whether each can be chosen, whether a radio item is selected, submenus, icon, tooltip), and
-// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it,
-// whether "Rebuild Cloud Copy…" can be chosen, and the "Rebuild Schedule" submenu with its selected choice.
+// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it (or
+// anything else read from the menu then), whether "Rebuild Cloud Copy…" can be chosen, the "Rebuild Schedule" submenu
+// with its selected choice, the cloud-copy section's lines and whether the rebuild prompt line shows.
 // support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
@@ -46,6 +47,8 @@ const CLOUD_COPY_LINE =
   /^(?:Loading history… \d+%|Rebuilding: removing old copy…(?: [\d,]+ removed)?|Rebuilding: reloading… \d+%|Rebuild unfinished: resuming…|Cloud copy up to date)$/;
 /** The Linked menu's rebuild item (F007). */
 export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
+/** The Linked menu's prompt line while a rebuild is recommended (F007 overview "Menu"). */
+export const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */
@@ -170,11 +173,28 @@ export function scheduleSubmenuShown(app: BridgeApp): MenuLine[] | undefined {
   return menuLinesShown(app).find(({ line }) => line === SCHEDULE_ITEM)?.submenu;
 }
 
+/** Whether the menu shows the rebuild prompt line (F007 TS007). */
+export function rebuildPromptShown(app: BridgeApp): boolean {
+  return menuLinesShown(app).some(({ line }) => line === REBUILD_PROMPT);
+}
+
+/** The menu's lines after its first separator, up to the next one (while linked: the cloud-copy section, F007). */
+export function cloudCopySectionShown(app: BridgeApp): MenuLine[] {
+  const lines = menuLinesShown(app);
+  const section = lines.slice(lines.findIndex(({ line }) => line === '(separator)') + 1);
+  return section.slice(0, section.findIndex(({ line }) => line === '(separator)'));
+}
+
+/** What this reader reads from the app's menu each time the core publishes a change to the cloud copy's view, in order (F007). */
+export function recordShown<T>(app: BridgeApp, read: (app: BridgeApp) => T): T[] {
+  const shown: T[] = [];
+  app.onCloudCopy(() => shown.push(read(app)));
+  return shown;
+}
+
 /** The cloud-copy line the menu shows each time the core publishes a change to the cloud copy's view, in order (F007). */
 export function recordCloudCopyLines(app: BridgeApp): (string | undefined)[] {
-  const lines: (string | undefined)[] = [];
-  app.onCloudCopy(() => lines.push(cloudCopyLineShown(app)));
-  return lines;
+  return recordShown(app, cloudCopyLineShown);
 }
 
 function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuItemConstructorOptions {

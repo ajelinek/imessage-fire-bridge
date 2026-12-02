@@ -253,7 +253,7 @@ Feature: History Load and Rebuild
   # TSM004: Messages History That Moved Backwards
   #---------------------------------------------------------------------------
 
-  @TS007 @happyPath @status_pending
+  @TS007 @happyPath @status_done
   Scenario Outline: When <cause>, the menu recommends a rebuild while every new message still arrives, and the owner's rebuild brings the copy back in line with the Mac
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds the fixture history

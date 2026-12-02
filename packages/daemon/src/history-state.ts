@@ -12,8 +12,15 @@
 // rebuild's phase with the documents its wipe removed in this run or the reload's percent, a rebuild resumed from the
 // file as unfinished until its first wipe or push call of this run is confirmed (TS005), or up to date), passed on
 // only when it changes; and whether the rebuild schedule says a rebuild is due, from when the last load finished (TS006).
-// Its fields are ROWIDs, times and counts only, and nothing here logs.
+// History that moved backwards (TS007): each pass checks chat.db against the watermark (its message sequence below it,
+// or the row at it now with another Messages ID than the one saved with it), and if so, one write saves the rebuild
+// prompt, the watermark 0 and a catch-up load (nothing is deleted); a fresh load saves the ROWID it has attempted up to
+// before each push call, and a first attempt (above it) that finds messages already stored sets a flag that the load's
+// finish write turns into the prompt. A rebuild clears the prompt. Its fields are ROWIDs, times, counts and flags, with
+// the Messages ID at the watermark (local state, like chat.db itself), and nothing here logs.
 import { join } from 'node:path';
+import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import type { ChatDb } from './chat-db.js';
 import { readJsonFile, writeJsonFile } from './json-file.js';
 
 /**
@@ -22,20 +29,34 @@ import { readJsonFile, writeJsonFile } from './json-file.js';
  * the documents removed in this run (undefined until a wipe call of this run is confirmed), or its reload's whole
  * percent; else up to date.
  */
-export type CloudCopyView =
+export type CloudCopyView = (
   | { kind: 'loading' | 'reloading'; percent: number }
   | { kind: 'removing'; removed: number | undefined }
-  | { kind: 'unfinished' | 'upToDate' };
+  | { kind: 'unfinished' | 'upToDate' }
+) & { rebuildRecommended?: true };
 /**
- * A history load: its kind (fresh: no watermark for this bridge; upgrade: a file from F005 or F006; reload: a
- * rebuild's), the ROWID it started after and the one it runs up to.
+ * A history load: its kind (fresh: no watermark for this bridge; upgrade: a file from F005 or F006; catchup: after
+ * history moved backwards; reload: a rebuild's), the ROWID it started after and the one it runs up to; for a fresh load,
+ * the ROWID its push calls were attempted up to, and whether a first attempt found messages already stored (TS007).
  */
-type HistoryLoad = { kind: LoadKind; start: number; target: number };
+type HistoryLoad = { kind: LoadKind; start: number; target: number; attemptedUpTo?: number; alreadyStored?: boolean };
 type LoadKind = (typeof LOAD_KINDS)[number];
 /** A rebuild's phase: wiping while the cloud copy's documents are being deleted, then reloading. */
 type RebuildPhase = (typeof REBUILD_PHASES)[number];
-/** The watermark, the load in progress (none when idle), a rebuild's phase (none unless one runs) and when the last load finished. */
-type History = { rowid: number; load: HistoryLoad | undefined; phase: RebuildPhase | undefined; finishedAt: number | undefined };
+/**
+ * The watermark with the Messages ID of its row (none until a confirmed call saves it), the load in progress (none when
+ * idle), a rebuild's phase (none unless one runs), when the last load finished, and whether a rebuild is recommended.
+ */
+type History = {
+  rowid: number;
+  watermarkId: string | undefined;
+  load: HistoryLoad | undefined;
+  phase: RebuildPhase | undefined;
+  finishedAt: number | undefined;
+  recommended: boolean;
+};
+/** What the moved-backwards check reads from chat.db. */
+export type MovedReader = Pick<ChatDb, 'sequence' | 'guidAt' | 'maxRowid'>;
 /** What one wipe call deleted, and whether the cloud copy is empty now. */
 export type WipeAnswer = { deleted: number; done: boolean };
 /** This bridge's saved state: its history, with the change cursor (none in a file from F005). */
@@ -55,7 +76,7 @@ export type HistoryStateOptions = {
 export type RebuildDue = (lastFinishedAt: number | undefined) => boolean;
 
 const STATE_FILE = 'message-sync.json';
-const LOAD_KINDS = ['fresh', 'upgrade', 'reload'] as const;
+const LOAD_KINDS = ['fresh', 'upgrade', 'catchup', 'reload'] as const;
 const REBUILD_PHASES = ['wiping', 'reloading'] as const;
 // A load shows at most this percent until it finishes.
 const MAX_LOADING_PERCENT = 99;
@@ -92,8 +113,14 @@ export class HistoryState {
     return state !== undefined && state.phase === undefined && isDue?.(state.finishedAt) === true;
   }
 
-  /** What the menu's cloud-copy line shows; undefined until the state is known. */
+  /** What the menu's cloud-copy line shows, and whether a rebuild is recommended; undefined until the state is known. */
   get view(): CloudCopyView | undefined {
+    const line = this.line();
+    return line && this.state?.recommended ? { ...line, rebuildRecommended: true } : line;
+  }
+
+  // What the menu's cloud-copy line shows; undefined until the state is known.
+  private line(): CloudCopyView | undefined {
     if (this.state === undefined) return undefined;
     const { rowid, load, phase } = this.state;
     if (this.unfinished) return { kind: 'unfinished' };
@@ -107,17 +134,19 @@ export class HistoryState {
   /** This bridge's saved state; none for a missing or unreadable file, or another bridge's. */
   saved(): SavedHistory | undefined {
     const saved = readJsonFile(this.path());
-    const [rowid, start, target] = [saved?.['rowid'], saved?.['loadStart'], saved?.['target']].map(safeInteger);
+    const rowid = safeInteger(saved?.['rowid']);
     if (saved?.['baseUrl'] !== this.options.bridgeUrl.href || rowid === undefined) return undefined;
-    const kind = LOAD_KINDS.find((known) => known === saved['loadKind']);
-    const load = kind !== undefined && start !== undefined && target !== undefined ? { kind, start, target } : undefined;
+    const load = savedLoad(saved);
     const phase = load && REBUILD_PHASES.find((known) => known === saved['rebuildPhase']);
-    return { rowid, changedAt: safeInteger(saved['changedAt']), load, phase, finishedAt: safeInteger(saved['lastFinishedAt']) };
+    const watermarkId = typeof saved['watermarkMessagesId'] === 'string' ? saved['watermarkMessagesId'] : undefined;
+    const [changedAt, finishedAt] = [saved['changedAt'], saved['lastFinishedAt']].map(safeInteger);
+    return { rowid, watermarkId, changedAt, load, phase, finishedAt, recommended: saved['rebuildRecommended'] === true };
   }
 
   /** Sync goes on from this saved state as it was read. Returns the watermark. */
   resume(saved: SavedHistory): number {
-    this.state = { rowid: saved.rowid, load: saved.load, phase: saved.phase, finishedAt: saved.finishedAt };
+    const { rowid, watermarkId, load, phase, finishedAt, recommended } = saved;
+    this.state = { rowid, watermarkId, load, phase, finishedAt, recommended };
     this.unfinished = saved.phase !== undefined;
     this.publish();
     return saved.rowid;
@@ -131,10 +160,40 @@ export class HistoryState {
   begin(saved: SavedHistory | undefined, target: number): number {
     const kind: LoadKind = saved === undefined ? 'fresh' : 'upgrade';
     const loads = saved === undefined || neverLoaded(saved);
-    const { rowid, load, phase, finishedAt } = loads ? { rowid: 0, load: { kind, start: 0, target }, phase: undefined, finishedAt: undefined } : saved;
-    this.state = { rowid, load, phase, finishedAt };
-    this.advance(rowid);
+    const fresh = { rowid: 0, watermarkId: undefined, load: { kind, start: 0, target }, phase: undefined, finishedAt: undefined, recommended: saved?.recommended ?? false };
+    const { rowid, watermarkId, load, phase, finishedAt, recommended } = loads ? fresh : saved;
+    this.state = { rowid, watermarkId, load, phase, finishedAt, recommended };
+    this.advance(rowid, watermarkId);
     return rowid;
+  }
+
+  /**
+   * Checks whether chat.db moved backwards from the watermark (F007 TS007): the highest ROWID it has issued (its message
+   * sequence) is below it, or the row at it has another Messages ID than the one saved (a missing row, no sequence or
+   * no saved Messages ID is no signal). If so, one write saves the rebuild prompt, the watermark 0 and a catch-up load
+   * up to chat.db's highest ROWID now; nothing is deleted. Not checked before the state is known or while a rebuild runs.
+   */
+  checkMoved(chatDb: MovedReader): void {
+    const state = this.state;
+    if (state === undefined || state.phase !== undefined || !movedBackwards(state, chatDb)) return;
+    Object.assign(state, { rowid: 0, watermarkId: undefined, recommended: true, load: { kind: 'catchup', start: 0, target: chatDb.maxRowid() } });
+    this.save();
+    this.publish();
+  }
+
+  /**
+   * Before a push call over these rows while a fresh load runs: saves the ROWID its calls were attempted up to, and
+   * returns whether this is the call's first attempt (it starts above the ROWID saved before it); other loads' calls
+   * are never judged (TS007).
+   */
+  attempt({ firstRowid, lastRowid }: { firstRowid: number; lastRowid: number }): boolean {
+    const load = this.state?.load;
+    if (load?.kind !== 'fresh') return false;
+    const attempted = load.attemptedUpTo ?? 0;
+    if (lastRowid <= attempted) return false;
+    load.attemptedUpTo = lastRowid;
+    this.save();
+    return firstRowid > attempted;
   }
 
   /**
@@ -145,8 +204,8 @@ export class HistoryState {
   rebuild(target: number): boolean {
     const state = this.state as History;
     if (state.phase !== undefined) return false;
-    // F007 TS007 clears the saved rebuild-recommended flag in this same write.
-    Object.assign(state, { rowid: 0, load: { kind: 'reload', start: 0, target }, phase: 'wiping' });
+    // The saved rebuild prompt clears in this same write (TS007).
+    Object.assign(state, { rowid: 0, watermarkId: undefined, load: { kind: 'reload', start: 0, target }, phase: 'wiping', recommended: false });
     this.removed = undefined;
     this.save();
     this.publish();
@@ -173,10 +232,14 @@ export class HistoryState {
     return load !== undefined && rowid <= load.target;
   }
 
-  /** The bridge confirmed the rows up to this ROWID: the watermark passes them (finishing a load at its target), saved. */
-  advance(rowid: number): void {
+  /**
+   * The bridge confirmed the rows up to this ROWID, whose row has this Messages ID: the watermark passes them (finishing
+   * a load at its target), saved; with alreadyStored, a fresh load's first attempt found messages already stored.
+   */
+  advance(rowid: number, watermarkId: string | undefined, alreadyStored = false): void {
     const state = this.state as History;
-    state.rowid = rowid;
+    Object.assign(state, { rowid, watermarkId });
+    if (alreadyStored && state.load !== undefined) state.load.alreadyStored = true;
     this.finishIf(state.load !== undefined && rowid >= state.load.target);
   }
 
@@ -187,17 +250,20 @@ export class HistoryState {
 
   /** Saves the state with the change cursor as it is now. */
   save(): void {
-    const { rowid, load, phase, finishedAt } = this.state as History;
-    const loadFields = { loadKind: load?.kind, loadStart: load?.start, target: load?.target, rebuildPhase: phase };
-    writeJsonFile(this.path(), { baseUrl: this.options.bridgeUrl.href, rowid, changedAt: this.options.changedAt(), ...loadFields, lastFinishedAt: finishedAt });
+    const { rowid, watermarkId, load, phase, finishedAt, recommended } = this.state as History;
+    const loadFields = { loadKind: load?.kind, loadStart: load?.start, target: load?.target, attemptedUpTo: load?.attemptedUpTo, alreadyStored: load?.alreadyStored, rebuildPhase: phase };
+    const watermark = { rowid, watermarkMessagesId: watermarkId, changedAt: this.options.changedAt() };
+    writeJsonFile(this.path(), { baseUrl: this.options.bridgeUrl.href, ...watermark, ...loadFields, lastFinishedAt: finishedAt, rebuildRecommended: recommended });
   }
 
-  // Ends the load (and a rebuild's reload) when it is done, in the write that saves its finish time; saves either way,
-  // and shows the change (a resumed rebuild no longer shows as unfinished).
+  // Ends the load (and a rebuild's reload) when it is done, in the write that saves its finish time, which also turns a
+  // fresh load's already-stored flag into the rebuild prompt; saves either way, and shows the change (a resumed rebuild
+  // no longer shows as unfinished).
   private finishIf(done: boolean): void {
     const state = this.state as History;
     this.unfinished = false;
-    if (done) Object.assign(state, { load: undefined, phase: undefined, finishedAt: (this.options.now ?? Date.now)() });
+    const recommended = state.recommended || state.load?.alreadyStored === true;
+    if (done) Object.assign(state, { load: undefined, phase: undefined, finishedAt: (this.options.now ?? Date.now)(), recommended });
     this.save();
     this.publish();
   }
@@ -220,6 +286,29 @@ export class HistoryState {
 /** Whether this saved state is from F005 or F006: no load in progress and none finished, so history was never loaded. */
 export function neverLoaded({ load, finishedAt }: SavedHistory): boolean {
   return load === undefined && finishedAt === undefined;
+}
+
+/** Whether the bridge stored fewer of this push call's messages than it carried: the others were already in the cloud copy (TS007). */
+export function storedFewer(input: PushMessagesInput | undefined, answer: PushMessagesResult | undefined): boolean {
+  return (answer?.stored ?? 0) < (input?.messages.length ?? 0);
+}
+
+// The saved load in progress: its kind, start and target, with a fresh load's attempted-up-to ROWID and already-stored
+// flag; none when any of the three is missing.
+function savedLoad(saved: Record<string, unknown>): HistoryLoad | undefined {
+  const [start, target, attemptedUpTo] = [saved['loadStart'], saved['target'], saved['attemptedUpTo']].map(safeInteger);
+  const kind = LOAD_KINDS.find((known) => known === saved['loadKind']);
+  if (kind === undefined || start === undefined || target === undefined) return undefined;
+  return { kind, start, target, ...(attemptedUpTo === undefined ? {} : { attemptedUpTo }), ...(saved['alreadyStored'] === true ? { alreadyStored: true } : {}) };
+}
+
+// Whether chat.db moved backwards from this watermark: its message sequence is below it, or the row at it has another
+// Messages ID than the one saved.
+function movedBackwards({ rowid, watermarkId }: History, chatDb: MovedReader): boolean {
+  const sequence = chatDb.sequence();
+  if (sequence !== undefined && sequence < rowid) return true;
+  const id = watermarkId === undefined ? undefined : chatDb.guidAt(rowid);
+  return id !== undefined && id !== watermarkId;
 }
 
 function safeInteger(value: unknown): number | undefined {
