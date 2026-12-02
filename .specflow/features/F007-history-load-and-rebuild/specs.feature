@@ -52,6 +52,41 @@
 #   - "Within <n> seconds" is timed from the step's action. Numbers in the menu are formatted for en-US (for example
 #     "1,104 removed").
 #
+# Round 2 fixtures and stand-ins (TS009-TS019):
+#   - "A small history of <n> texts" is written into the fixture chat.db before the app is first linked: n texts from
+#     and to "+15551234567" in a one-to-one iMessage chat, every row with its chat link unless the step says otherwise.
+#     "Its history load has finished" is "the app's history load has finished" for it. Round 2 uses it in place of the
+#     1,200-row fixture history, since none of its scenarios needs that history's system rows, tapbacks or edits.
+#   - "A forged message" is written by the test as an administrator after the history load finished: a message in the
+#     chat with "+15551234567" that is in no chat.db row. "Gone" means the cloud copy holds no document for it.
+#   - "The sentinel history" is TS008's: 250 texts in a group chat whose name, chat GUID, members' handles and Contacts
+#     names, texts and Messages IDs are sentinels. "Contains no part of a sentinel" is F005's: no run of 8 or more of
+#     its characters.
+#   - "A two-byte ID of <n> characters" is a Messages ID of n characters that are each two bytes in UTF-8 and one
+#     UTF-16 unit (accented Latin letters), chosen at random by the test, so it is itself a sentinel: 750 characters are
+#     1,500 bytes, 751 are 1,502 bytes.
+#   - "<n> group renames" are system rows renaming the iMessage group "Hiking Crew" (with "+15551234567" and
+#     "bob@example.com", as in the fixture history), which the app sends nothing for (F005).
+#   - "The newest <n> texts are deleted from the Mac's Messages database" deletes those rows and their chat links and
+#     leaves the message sequence value in sqlite_sequence as it was, as Messages does.
+#   - Failing and missing answers are F005's and F006's test stand-in steps and apply only to the app's sync calls (its
+#     push and wipe calls): "the bridge answers the app's sync calls with a server error" and "the bridge holds the app's
+#     sync calls" (accepts them and neither answers nor forwards them), each "from the rebuild's <n>th <kind> call on"
+#     when the step says so, end with "the bridge answers the app's sync calls again". "The bridge's answer to the app's
+#     <n>th <kind> call is held" (push or wipe) forwards that call, lets the bridge commit it, and keeps its answer until
+#     the step releases it, or past the sync call timeout when the step says so. "The sync call timeout" is F005's 60
+#     seconds, shortened to 5 seconds for TS012 and TS018. The retry backoff (5 seconds, doubling) is not shortened.
+#   - The not-Linked states are F003's, F005's and F006's stand-ins: "the app's registration is revoked at the bridge"
+#     (the app shows "Signed out" within one access-token lifetime of its next call) and "the owner chooses "Sign In…"
+#     from the menu and signs in with their Google account"; "the bridge has moved back to an API version one below the
+#     app's" (the bridge on API version 3 answering this app on 4) and "the bridge is back on the app's API version".
+#   - "The test sends a wipe call" is a tRPC sync.wipe call the test sends straight to the bridge's public address with
+#     the credential and API version the step names. "The test sends a well-formed sync call", "Claude Code", "the access
+#     token of an app the owner revoked", "the app's test token" and "the test records every field" are F005's.
+#   - "Closes the alert" makes F004's alert stand-in answer as macOS does when the owner presses Escape: with the alert's
+#     cancel button. "Revoke…" in Claude Code's submenu opens F004's revoke alert.
+#   - "The app's wait for a chat link" is F005's 2 minutes, not shortened in round 2.
+#
 # Interpretations (not blocking): which percents the menu shows between 0% and the finish is not pinned beyond never
 # falling and staying at 99 or below, since the menu republishes only when a line's text changes. "Monthly" is a
 # fixed 30 days and "Weekly" a fixed 7 days (decided 2026-12-02); TS006 first moves the clock just short of the interval (6 and 29 days) and expects no wipe call, then past it. Following the overview-review
@@ -60,13 +95,27 @@
 # prompt set by a fresh load is saved in the same write that finishes the load and clears the already-stored flag, so
 # TS007's fresh-install row sees it once the load ends and after a restart.
 #
-# Coverage: Happy Path Only (round 1, TS001-TS008). Left for a Balanced pass: choosing Cancel in or closing the rebuild
-# alert; a click on the Rebuild item while another alert is open; a wipe call that fails or times out mid-rebuild; the
-# unfinished rebuild while signed out or otherwise not Linked ("Rebuild unfinished: resumes when linked"); a scheduled
-# rebuild that falls due while not linked; the moved-backwards signals that must not prompt (the newest rows deleted,
-# a missing row at the watermark, a retried call, an upgrade load); a row with no chat link at or below the load's
-# target; the newest row deleted mid-load; Messages IDs over 1,500 UTF-8 bytes but within 1,500 UTF-16 units; the wipe
-# refusing a connector token (audience /mcp) and an old API version; and the folder watch re-armed on a later pass.
+# Round 2 interpretations (not blocking): "Rebuild unfinished: resuming…" clears only when the bridge confirms a wipe
+# or push call of the rebuild (overview, Menu), so a run of rows with nothing to send does not clear it (TS013), and it
+# shows again whenever a wipe or push call of the rebuild fails or times out and waits to retry (TS012). Outside Linked,
+# "Rebuild unfinished: resumes when linked" comes right after the state's action item, or after its detail line in a
+# state with no action besides Quit (TS014). A scheduled rebuild that falls due while not linked has not started, so no
+# unfinished line shows outside Linked (TS016). The app's log line for a message left out by the 1,500-byte check uses
+# the wording the app already logs for left-out rows; TS010 pins only its count, its ROWID and that it quotes no ID.
+#
+# Coverage: Balanced (round 2). Round 1 (TS001-TS008, Happy Path Only) covered the happy paths. Round 2 (TS009-TS019)
+# adds: a load over a row with no chat link at or below its target and over newest rows deleted mid-load; Messages IDs
+# over 1,500 UTF-8 bytes but within 1,500 UTF-16 units; Cancel in or closing the rebuild alert, and the one-alert gate
+# both ways; wipe and push calls that fail or hang mid-rebuild; the unfinished line held until a confirmed call after a
+# restart; an unfinished rebuild while signed out or at the redeploy status ("Rebuild unfinished: resumes when linked");
+# the wipe refusing a connector token, a revoked app and an old API version; a scheduled rebuild that falls due while
+# signed out; the moved-backwards signals that must not prompt (the newest rows deleted, a missing row at the watermark,
+# a retried call); and the privacy of the resumed, upgrade and catch-up loads and a resumed rebuild. TS003 already
+# covers the upgrade load's no-prompt. Left for a Comprehensive pass: the folder watch re-armed on a later pass; a
+# rebuild asked for during a plain load; the rebuild alert answered after the menu left Linked or after a rebuild
+# started; a schedule chosen or switched between Weekly and Monthly during a rebuild; a chat.db with no sqlite_sequence
+# row; the other not-Linked states (network down, bridge unreachable, keychain locked) during an unfinished rebuild; a
+# wipe call with no token or one API version above; and IDs over the byte limit in chat GUIDs and tapback targets.
 #
 # Cross-feature note (decided Q-S1 A, 2026-12-02): F007 adds the cloud-copy lines, "Rebuild Cloud Copy…" and "Rebuild
 # Schedule" to the Linked menu, so the earlier tests that assert an exact Linked menu are adjusted in TSM001, keeping
@@ -159,6 +208,49 @@ Feature: History Load and Rebuild
     When "+15551234567" texts the owner "After the update"
     Then within 5 seconds the cloud copy holds "After the update", and the cloud copy holds exactly 321 messages
 
+  @TS009 @edgePath @status_pending
+  Scenario: A history load over a text Messages never filed under a chat, whose newest texts are deleted while it runs, finishes promptly with everything else stored, and new texts still wait for their chat link
+    Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
+    And the Mac's Messages database holds a small history of 500 texts, except that the 100th was written with no chat link
+    And a test reader is watching the cloud copy
+    When the owner links the app to the bridge
+    And the newest 2 texts are deleted from the Mac's Messages database while the bridge's answer to the app's 1st push call is held, and that answer is then released
+    Then within 30 seconds the menu shows "Cloud copy up to date"
+    And the cloud copy holds the 497 texts that are still in the Mac's Messages database with their chat link, each exactly once under its Messages ID, and no other message
+    And at no point did the test reader see a message stored without every message of a lower ROWID that the cloud copy ends up holding
+    And the app's log holds a line counting 1 skipped row, with its ROWID and no text
+    And the menu shows no rebuild prompt
+    When the app is restarted
+    Then 10 seconds after the menu shows "Linked" again, the cloud-copy lines the menu showed since the restart are only "Cloud copy up to date"
+    And the app has made no push call since the restart
+    When "+15551234567" texts the owner "Unfiled later", written with no chat link yet
+    And "+15551234567" texts the owner "Filed later"
+    Then after 5 seconds neither text is in the cloud copy
+    When Messages adds "Unfiled later"'s chat link
+    Then within 5 seconds the cloud copy holds "Unfiled later" and "Filed later", each exactly once
+    And the test reader saw "Unfiled later" stored before "Filed later"
+
+  @TS010 @edgePath @status_pending
+  Scenario: A history load over a Messages ID longer than 1,500 bytes leaves that message out and carries on, and the bridge refuses such an ID sent to it directly
+    Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
+    And the owner's account exists and is enabled
+    And the Mac's Messages database holds a small history of 300 texts, among them "Long ID", whose Messages ID is a two-byte ID of 1,000 characters, and later "Reply to it", an inline reply naming "Long ID"
+    When the owner links the app to the bridge
+    Then within 30 seconds the menu shows "Cloud copy up to date"
+    And the cloud copy holds the other 299 texts, each exactly once under its Messages ID, and no message for "Long ID"
+    And "Reply to it" has text "Reply to it" and replyToGuid null
+    And the app's log holds a line counting 1 message left out, with its ROWID, and a line counting 1 reply stored without the message it answers, with its ROWID
+    And neither the app's log nor the bridge's log contains any part of "Long ID"'s Messages ID
+    And the menu shows no rebuild prompt
+    When the test sends, with the app's test token at the bridge's API version, a well-formed sync call of a new message whose Messages ID is a two-byte ID of 751 characters
+    Then the answer is a bad request (400)
+    And the cloud copy holds exactly 299 messages, and the bridge's log holds no "sync pushed" line for that call
+    And neither the answer nor the bridge's log contains any part of that Messages ID
+    When the test sends, with the same token, a well-formed sync call of a new message whose Messages ID is a two-byte ID of 750 characters
+    Then the cloud copy holds that message under that Messages ID, and holds exactly 300 messages
+    When "+15551234567" texts the owner "After the load"
+    Then within 5 seconds the cloud copy holds "After the load" exactly once
+
   #---------------------------------------------------------------------------
   # TSM002: Rebuilding the Cloud Copy on Demand
   #---------------------------------------------------------------------------
@@ -215,6 +307,128 @@ Feature: History Load and Rebuild
       | removing old copy  | 1st confirmed wipe call of the rebuild | "Rebuilding: removing old copy… <n> removed", n counting only this run's deletes | all came before its first push call                 |
       | reload             | 2nd confirmed push call of the rebuild | "Rebuilding: reloading… <p>%", p at least the percent shown before the stop      | are none                                           |
 
+  @TS011 @errorPath @status_pending
+  Scenario Outline: When <dismissal>, nothing is deleted and no rebuild starts
+    Given the bridge is running on the emulator suite behind its public address
+    And Claude Code is connected
+    And the Mac's Messages database holds a small history of 500 texts
+    And the app is linked as the owner, and its history load has finished
+    And the cloud copy holds a forged message
+    And the test records every field of every message and chat in the cloud copy
+    And the bridge holds the bridge's other records
+    When <dismissal>
+    Then <alerts shown>
+    And 10 seconds later the app has made no wipe call, and the menu shows "Cloud copy up to date" and no "Rebuilding:" or "Rebuild unfinished" line
+    And "Rebuild Cloud Copy…" can be chosen
+    And the cloud copy holds every message and chat as recorded, field for field, the forged message included
+    And the bridge's other records are each unchanged, field for field
+    And Claude Code's next tool call confirms the caller is the owner
+
+    Examples:
+      | dismissal                                                                                                                                     | alerts shown                                                                         |
+      | the owner chooses "Rebuild Cloud Copy…" from the menu and then "Cancel" in the alert                                                          | exactly one alert was shown, with the message "Rebuild the cloud copy?"              |
+      | the owner chooses "Rebuild Cloud Copy…" from the menu and then closes the alert                                                               | exactly one alert was shown, with the message "Rebuild the cloud copy?"              |
+      | the owner chooses "Revoke…" in Claude Code's submenu, then "Rebuild Cloud Copy…" from the menu while that alert is open, and then "Cancel" in the open alert | exactly one alert was shown, with the message "Revoke “Claude Code”?", and the app made no revoke call |
+      | the owner chooses "Rebuild Cloud Copy…" from the menu, then "Revoke…" in Claude Code's submenu while that alert is open, and then "Cancel" in the open alert | exactly one alert was shown, with the message "Rebuild the cloud copy?", and the app made no revoke call |
+
+  @TS012 @errorPath @status_pending
+  Scenario Outline: When <failure>, the menu says the rebuild is unfinished while the app retries that call alone, and the rebuild finishes once the bridge answers again
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a small history of 500 texts
+    And the app is linked as the owner, and its history load has finished
+    And the cloud copy holds a forged message
+    And the bridge holds the bridge's other records
+    And <failure setup>
+    When the owner chooses "Rebuild Cloud Copy…" from the menu and then "Rebuild" in the alert
+    Then within 30 seconds the menu shows "Rebuild unfinished: resuming…", and "Rebuild Cloud Copy…" cannot be chosen
+    And 30 seconds later the menu still shows "Rebuild unfinished: resuming…"
+    And since the call first failed, the app has tried it again at least twice and has made no other sync call
+    When "+15551234567" texts the owner "During the failure"
+    And the bridge answers the app's sync calls again
+    Then the next cloud-copy line the menu shows is <resumed line>
+    And within 90 seconds the menu shows "Cloud copy up to date"
+    And the cloud copy matches the Mac's Messages database, "During the failure" included, and the forged message is gone
+    And the bridge's other records are each unchanged, field for field
+    And all of the rebuild's wipe calls came before its first push call
+    When "+15551234567" texts the owner "After the rebuild"
+    Then within 5 seconds the cloud copy holds "After the rebuild" exactly once
+
+    Examples:
+      | failure                                             | failure setup                                                                                   | resumed line                                                                    |
+      | a wipe call fails                                   | the bridge will answer the app's sync calls with a server error from the rebuild's 2nd wipe call on | "Rebuilding: removing old copy… <n> removed", n counting the documents the 1st wipe call deleted and more |
+      | a wipe call gets no answer                          | the bridge will hold the app's sync calls from the rebuild's 2nd wipe call on                    | "Rebuilding: removing old copy… <n> removed", n counting the documents the 1st wipe call deleted and more |
+      | a push call of the reload fails                     | the bridge will answer the app's sync calls with a server error from the rebuild's 2nd push call on | "Rebuilding: reloading… <p>%", p at least the percent shown before the failure |
+
+  @TS013 @edgePath @status_pending
+  Scenario: After a restart mid-rebuild, the menu says the rebuild is unfinished until the bridge confirms a call, even while the rows it reads carry nothing to send
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds the group "Hiking Crew", whose first rows are 250 group renames, followed by 300 texts
+    And the app is linked as the owner, and its history load has finished
+    And the owner chose "Rebuild Cloud Copy…" from the menu and then "Rebuild" in the alert
+    And the app is stopped after its 1st confirmed wipe call of the rebuild, which answered that the wipe is done
+    And the bridge will answer the app's sync calls with a server error
+    When the app's main process is started again
+    Then the first cloud-copy line the menu shows is "Rebuild unfinished: resuming…", and "Rebuild Cloud Copy…" cannot be chosen
+    And 20 seconds later the cloud-copy lines the menu showed since the start are only "Rebuild unfinished: resuming…"
+    And the cloud copy holds no messages
+    When the bridge answers the app's sync calls again
+    Then the next cloud-copy line the menu shows is "Rebuilding: reloading… <p>%"
+    And within 60 seconds the menu shows "Cloud copy up to date"
+    And the cloud copy matches the Mac's Messages database, and "Hiking Crew" has the display name of its last rename
+
+  @TS014 @errorPath @status_pending
+  Scenario Outline: While the app is <state> with a rebuild unfinished, the menu says it resumes when linked, and once linked again the rebuild finishes
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And the Mac's Messages database holds a small history of 500 texts
+    And the app is linked as the owner, and its history load has finished
+    And the cloud copy holds a forged message
+    And the bridge holds the bridge's other records
+    And the owner chose "Rebuild Cloud Copy…" from the menu and then "Rebuild" in the alert
+    And the app is stopped after its 1st confirmed wipe call of the rebuild
+    And <cause>
+    When the app's main process is started again
+    Then within 15 seconds the menu shows "<status line>" with the detail "<detail line>"
+    When the owner opens the menu-bar menu
+    Then the line right after <line before> reads "Rebuild unfinished: resumes when linked" and cannot be chosen, and a separator follows it
+    And the menu shows no other cloud-copy line, no "Rebuild Cloud Copy…" and no "Rebuild Schedule"
+    And the menu-bar tooltip reads "iMessage Fire Bridge: <status line>" and the icon is the <icon>
+    And the cloud copy still holds the documents the 1st wipe call left, and the bridge's log holds exactly one "sync wiped" line
+    When the app is restarted
+    Then once the menu shows "<status line>" again, it still shows "Rebuild unfinished: resumes when linked"
+    When <recovery>
+    Then the menu shows "Linked", and the first cloud-copy line it shows is "Rebuild unfinished: resuming…"
+    And within 90 seconds the menu shows "Cloud copy up to date"
+    And the cloud copy matches the Mac's Messages database, and the forged message is gone
+    And the bridge's other records are each unchanged, field for field
+    And all of the rebuild's wipe calls came before its first push call
+
+    Examples:
+      | state                    | cause                                                            | status line                          | detail line                    | line before                    | icon                                  | recovery                                                                         |
+      | signed out               | the app's registration is revoked at the bridge                  | Signed out                           | The bridge ended this sign-in. | the action "Sign In…"          | outline envelope                      | the owner chooses "Sign In…" from the menu and signs in with their Google account |
+      | at the redeploy status   | the bridge has moved back to an API version one below the app's  | Needs attention: redeploy the bridge | App API v4, bridge API v3.     | the detail line                | solid envelope with the attention dot | the bridge is back on the app's API version                                      |
+
+  @TS015 @errorPath @status_pending
+  Scenario Outline: A wipe call made with <credential> is refused as <answer> and deletes nothing, while the app keeps syncing
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And Claude Code is connected and holds an access token issued for the bridge's MCP address
+    And the Mac's Messages database holds a small history of 50 texts
+    And the app is linked as the owner, and its history load has finished
+    And the test records every field of every message and chat in the cloud copy
+    And the test holds the app's test token for the bridge's public address
+    When the test sends a wipe call with <credential>
+    Then the answer is <answer>
+    And the cloud copy holds every message and chat as recorded, field for field
+    And the bridge's log holds no "sync wiped" line
+    And when "+15551234567" next texts the owner, that text reaches the cloud copy within 5 seconds
+
+    Examples:
+      | credential                                                                           | answer                                                                     |
+      | Claude Code's access token for the bridge's MCP address, at the bridge's API version | not signed in (401)                                                        |
+      | the access token of an app the owner revoked, at the bridge's API version            | not signed in (401)                                                        |
+      | the app's test token, at an API version one below the bridge's, as an F006 app sends | an API mismatch (409 incompatible_api_version) naming the bridge's version |
+
   #---------------------------------------------------------------------------
   # TSM003: Rebuilding the Cloud Copy on a Schedule
   #---------------------------------------------------------------------------
@@ -248,6 +462,28 @@ Feature: History Load and Rebuild
       | Weekly  | 6 days     | the Mac's clock moves forward 2 days more, past the interval             |
       | Monthly | 29 days    | the Mac's clock moves forward 3 days more while the Mac sleeps, and the Mac wakes |
       | Weekly  | 6 days     | the Mac's clock moves forward 16 days more while the Mac sleeps, and the Mac wakes |
+
+  @TS016 @edgePath @status_pending
+  Scenario: A scheduled rebuild that falls due twice while the app is signed out runs once, with no alert, after the owner signs in again, and the interval starts over from its finish
+    Given the bridge is running on the emulator suite behind its public address
+    And the owner's account exists and is enabled
+    And the Mac's Messages database holds a small history of 500 texts
+    And the app is linked as the owner, and its history load has finished
+    And the cloud copy holds a forged message
+    And the owner chose "Weekly" in the menu's "Rebuild Schedule" submenu
+    And the app's registration is revoked at the bridge, and the menu then showed "Signed out"
+    When the Mac's clock moves forward 15 days
+    Then 10 seconds later the app has made no sync call since the menu showed "Signed out"
+    And the menu shows no "Rebuild unfinished" line, and the forged message is still in the cloud copy
+    When the owner chooses "Sign In…" from the menu and signs in with their Google account
+    Then the menu shows "Linked"
+    And within 90 seconds the cloud-copy lines the menu showed include "Rebuilding: removing old copy…" and "Rebuilding: reloading… <p>%", and then "Cloud copy up to date"
+    And no alert was shown
+    And the cloud copy matches the Mac's Messages database, and the forged message is gone
+    And 10 seconds after the menu shows "Cloud copy up to date", the app has made exactly one run of wipe calls since the sign-in
+    And the "Rebuild Schedule" submenu still has "Weekly" selected
+    When the Mac's clock moves forward 6 days
+    Then 10 seconds later the app has made no wipe call since that run, and the menu still shows "Cloud copy up to date"
 
   #---------------------------------------------------------------------------
   # TSM004: Messages History That Moved Backwards
@@ -287,6 +523,47 @@ Feature: History Load and Rebuild
       | the newest message is a different one, as on a new Mac       | the Mac's Messages database's newest row is replaced, at the same ROWID, by a text "Different message" from "+15551234567" with a new Messages ID   | the menu showed the rebuild prompt on every cloud-copy line from the first "Loading history… <p>%" line onward, and the cloud copy holds "Different message" |
       | the app is installed afresh on a Mac whose history is already in the cloud copy | there is no watermark file                                                                                        | the menu showed no rebuild prompt until "Cloud copy up to date", and shows it from then on           |
 
+  @TS017 @edgePath @status_pending
+  Scenario: Deleting the newest messages on the Mac, including the one at the app's saved position, prompts no rebuild and starts no load, and sync carries on
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds a small history of 500 texts
+    And the app is linked as the owner, and its history load has finished
+    When the newest 3 texts are deleted from the Mac's Messages database
+    And "+15551234567" texts the owner "After the delete"
+    Then within 5 seconds the cloud copy holds "After the delete" exactly once
+    And the cloud copy still holds the 3 deleted texts
+    And the cloud-copy lines the menu showed since the delete are only "Cloud copy up to date", and the menu shows no rebuild prompt, with the solid envelope
+    When the app's main process is stopped
+    And the newest 1 text, "After the delete", is deleted from the Mac's Messages database
+    And the app's main process is started again
+    Then 10 seconds after the menu shows "Linked" again, the cloud-copy lines the menu showed since the start are only "Cloud copy up to date"
+    And the menu shows no rebuild prompt, with the solid envelope and the tooltip "iMessage Fire Bridge: Linked"
+    And the app has made no push call since the start
+    When "+15551234567" texts the owner "After the restart"
+    Then within 5 seconds the cloud copy holds "After the restart" exactly once, and the cloud copy holds exactly 502 messages
+    And the menu still shows no rebuild prompt
+
+  @TS018 @edgePath @status_pending
+  Scenario Outline: A first-run load whose push call is sent again after <cause> stores every message once and prompts no rebuild
+    Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
+    And the Mac's Messages database holds a small history of 500 texts
+    And a test reader is watching the cloud copy
+    And the bridge's answer to the app's 2nd push call will be held
+    When the owner links the app to the bridge
+    And <event>
+    Then within 60 seconds the menu shows "Cloud copy up to date"
+    And the cloud copy matches the Mac's Messages database
+    And the app's next push call after the held one carried, first, the lowest ROWID the held call carried
+    And at no point did the test reader see a message stored without every message of a lower ROWID
+    And the menu shows no rebuild prompt, with the solid envelope
+    When the app is restarted
+    Then once the menu shows "Linked" again, it shows "Cloud copy up to date" and no rebuild prompt
+
+    Examples:
+      | cause                                         | event                                                                                     |
+      | its answer timed out                          | that answer is held past the sync call timeout, and then released                         |
+      | the app stopped before it saved the answer    | the app's main process is stopped while that answer is held, and then started again       |
+
   #---------------------------------------------------------------------------
   # TSM005: Keeping Loads and Rebuilds Private
   #---------------------------------------------------------------------------
@@ -303,3 +580,22 @@ Feature: History Load and Rebuild
     And the bridge's log holds a "sync wiped: messages=<n> chats=<n> client=<the app's client ID>" line for each wipe call
     And each answer to the app's wipe calls, as the test stand-in records it, holds only the count deleted and whether it is done
     And neither the app's log, the bridge's log nor any recorded answer contains any part of any sentinel
+
+  @TS019 @edgePath @status_pending
+  Scenario Outline: <kind> of a sentinel history leaves no text, handle, name, GUID or Messages ID in either log, and its answers carry counts only
+    Given the bridge is running on the emulator suite behind its public address
+    And the Mac's Messages database holds the sentinel history
+    And <before>
+    When the app's main process is started again
+    Then within 30 seconds the menu shows "Cloud copy up to date"
+    And <copy outcome>
+    And the app's log holds lines for the <log subject> that carry counts, ROWID ranges, phases and durations
+    And each answer to the app's sync calls since the start, as the test stand-in records it, holds only counts and, for a wipe call, whether it is done
+    And neither the app's log, the bridge's log nor any recorded answer contains any part of any sentinel
+
+    Examples:
+      | kind                    | before                                                                                                                                                                                | copy outcome                                                                                           | log subject                          |
+      | A resumed first-run load | the cloud copy is empty, the owner has linked the app to the bridge, and the app is stopped after its 1st confirmed push call                                                          | the cloud copy matches the Mac's Messages database                                                     | resumed load                         |
+      | An upgrade load          | the app is linked as the owner, its history load has finished, and with the app's main process stopped the app's watermark file is replaced by a watermark file from F006 whose rowid is the newest text's | the cloud copy matches the Mac's Messages database, and the menu shows no rebuild prompt               | upgrade load                         |
+      | A catch-up load          | the app is linked as the owner, its history load has finished, and with the app's main process stopped the Mac's Messages database is replaced by an older backup of it holding only its first 200 rows, whose message sequence value is 200 | the cloud copy holds every message of the Mac's Messages database, and the menu shows the rebuild prompt | moved-backwards check and the catch-up load |
+      | A resumed rebuild        | the app is linked as the owner, its history load has finished, the owner chose "Rebuild Cloud Copy…" from the menu and then "Rebuild" in the alert, and the app is stopped after its 1st confirmed wipe call of the rebuild | the cloud copy matches the Mac's Messages database                                                     | resumed rebuild's reload             |
