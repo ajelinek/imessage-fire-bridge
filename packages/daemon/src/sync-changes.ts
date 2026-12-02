@@ -5,20 +5,20 @@
 // a row whose state the bridge already confirmed in this process (sent as an update, or inserted with it) is not sent
 // again. The change cursor is the newest change time the bridge has confirmed, never above the Mac's clock: it moves
 // only once a call is confirmed, and its calls run in order, so it never passes a change still pending. It lives in
-// sync.ts's watermark file. Nothing here logs.
+// sync.ts's watermark file. Nothing here logs: each call's count lines are logged by sync.ts once it is confirmed.
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedUpdate } from '../../function/src/router.js';
 import type { ChangePosition, ChatDb, ChatDbRow } from './chat-db.js';
-import type { RowRange } from './sync-log.js';
+import { withheldLines, type RowRange } from './sync-log.js';
 import { isLinked, type SentRow, sentRow, syncedUpdate, updatesInput } from './sync-payload.js';
 
 /**
- * One call of a change scan: what it pushes (its updates, each one's row change time in order, and the lowest and
- * highest ROWIDs of their rows; none when every row it read is confirmed already, or skipped), where it read up to (its
- * newest change), and whether more changed rows may follow.
+ * One call of a change scan: what it pushes (its updates, each one's row change time in order, the lowest and highest
+ * ROWIDs of their rows, and its count lines; none when every row it read is confirmed already, or skipped), where it
+ * read up to (its newest change), and whether more changed rows may follow.
  */
 export type ChangeCall = {
-  push: { input: PushMessagesInput & { updates: SyncedUpdate[] }; changedAts: number[]; range: RowRange } | undefined;
+  push: (RowRange & { input: PushMessagesInput & { updates: SyncedUpdate[] }; changedAts: number[]; lines: string[] }) | undefined;
   position: ChangePosition;
   more: boolean;
 };
@@ -92,22 +92,28 @@ export class ChangeScan {
     if (changedAt > 0) this.confirmed.set(update.messageGuid, { state: stateOf(update), changedAt });
   }
 
-  // The update for this row, with the row; none for a row never stored (no chat link, or no stored service) or one
-  // whose state the bridge has confirmed.
-  private changeOf(row: ChatDbRow): { row: ChatDbRow; update: SyncedUpdate } | undefined {
+  // The update for this row, with the row as read and as sent; none for a row never stored (no chat link, or no stored
+  // service) or one whose state the bridge has confirmed.
+  private changeOf(row: ChatDbRow): Change | undefined {
     const sent = isLinked(row) ? sentRow(row) : undefined;
     if (sent === undefined) return undefined;
     const update = syncedUpdate(sent);
-    return this.confirmed.get(update.messageGuid)?.state === stateOf(update) ? undefined : { row, update };
+    return this.confirmed.get(update.messageGuid)?.state === stateOf(update) ? undefined : { row, sent, update };
   }
 }
 
-// The call for the first of these changes, in order, whose body stays within the limit; none when there are no changes.
-function pushOf(changes: { row: ChatDbRow; update: SyncedUpdate }[]): ChangeCall['push'] {
+// A changed row, as read and as sent, and its update.
+type Change = { row: ChatDbRow; sent: SentRow; update: SyncedUpdate };
+
+// The call for the first of these changes, in order, whose body stays within the limit, with its count of the messages
+// whose text is withheld (an update carries no reply link, so none is counted); none when there are no changes.
+function pushOf(changes: Change[]): ChangeCall['push'] {
   if (changes.length === 0) return undefined;
   const input = updatesInput(changes.map(({ update }) => update));
-  const rows = changes.slice(0, input.updates.length).map(({ row }) => row);
-  return { input, changedAts: rows.map((row) => row.changedAt), range: rangeOf(rows.map((row) => row.rowid)) };
+  const pushed = changes.slice(0, input.updates.length);
+  const rows = pushed.map(({ row }) => row);
+  const lines = withheldLines(pushed.map(({ sent }) => ({ ...sent, replyWithheld: false })));
+  return { ...rangeOf(rows.map((row) => row.rowid)), input, changedAts: rows.map((row) => row.changedAt), lines };
 }
 
 // The lowest and highest of these ROWIDs (a scan reads its rows in change-time order, not ROWID order).

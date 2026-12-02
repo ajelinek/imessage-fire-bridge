@@ -191,13 +191,14 @@ export class MessageSync {
     }
   }
 
-  // The scan's calls, in order, each once the one before it is confirmed; the cursor is saved when a call moves it.
+  // The scan's calls, in order, each once the one before it is confirmed, and its count lines logged once it is; the
+  // cursor is saved when a call moves it.
   private async sendChanges(): Promise<Outcome> {
     const watermark = this.currentWatermark();
     for (let after = this.changes.start(); ; ) {
       const call = this.readChanges(watermark, after);
       if (call === undefined) return 'confirmed';
-      const outcome = call.push ? await this.sendCall(call.push.input, call.push.range) : 'confirmed';
+      const outcome = call.push ? await this.sendChunk(call.push) : 'confirmed';
       if (outcome !== 'confirmed') return outcome;
       if (this.changes.confirm(call)) this.saveWatermark(watermark);
       if (!call.more || this.stopped || this.suspended) return 'confirmed';
@@ -205,8 +206,8 @@ export class MessageSync {
     }
   }
 
-  // How the chunk's call (when it has one) ended; once it is confirmed, the chunk's count lines are logged.
-  private async sendChunk(chunk: Chunk): Promise<Outcome> {
+  // How the chunk's call (when it has one), or a change call, ended; once it is confirmed, its count lines are logged.
+  private async sendChunk(chunk: RowRange & Pick<Chunk, 'input' | 'lines'>): Promise<Outcome> {
     const outcome = chunk.input ? await this.sendCall(chunk.input, chunk) : 'confirmed';
     if (outcome === 'confirmed') for (const line of chunk.lines) this.options.logger.info(line);
     return outcome;
