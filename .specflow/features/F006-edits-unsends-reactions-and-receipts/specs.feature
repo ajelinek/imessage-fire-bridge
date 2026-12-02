@@ -162,7 +162,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | as this macOS writes it     | the row's edit time, to the millisecond     |
       | with a retract time         | the row's retract time, to the millisecond  |
 
-  @TS010 @edgePath @status_pending
+  @TS010 @edgePath @status_done
   Scenario Outline: A text the app first reads after <history> is stored as Messages now holds it, and later passes leave it as it is
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"

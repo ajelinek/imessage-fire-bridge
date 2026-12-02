@@ -4,7 +4,9 @@
 // it as it is (TS001); an edit in the text column or only in attributedBody stores its new text with isOtp recomputed
 // from it (TS002); an unsent message, as this macOS writes it or with a retract time, keeps its document, tapbacks and
 // attachments, with text null and retractedAt the unsend time, and a sync call whose update would clear its editedAt
-// is refused (400) and leaves it as it is (TS003). The Mac is a fixture (sync-call-record's TSM004
+// is refused (400) and leaves it as it is (TS003); a text the app first reads after it was unsent (either shape), or
+// with nothing else having happened to it, is stored as Messages now holds it (text, retractedAt, editedAt and
+// replyToGuid), and later passes leave it as it is (TS010). The Mac is a fixture (sync-call-record's TSM004
 // setup, with the safety poll lengthened beyond the scenario); the cloud copy is read, and written, as an administrator.
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from 'vitest';
@@ -19,8 +21,9 @@ import {
   syncedWithinBudget,
   waitForMenuLines,
   withRestartedApp,
+  type WrittenMessage,
 } from './support.js';
-import { appTestCredential, sendSyncCall, withRecordedLinkedApp } from './sync-call-record.js';
+import { appTestCredential, sendSyncCall, stopAndStart, withRecordedLinkedApp } from './sync-call-record.js';
 
 // Linking, the edit and the next text within their budgets, the restart and the wait after it, with room to spare.
 const TEST_TIMEOUT_MS = 60_000;
@@ -30,6 +33,10 @@ const AFTER_LINKED_MS = 10_000;
 const IDENTITY_FIELDS = ['rowid', 'chatGuid', 'isFromMe', 'sentAt', 'service'];
 // The fields an edit sets, which later passes and a restart leave as they were.
 const EDIT_FIELDS = ['text', 'editedAt', 'updatedAt'];
+// From the app's start again, a text first read then is in the cloud copy within this long.
+const FIRST_READ_BUDGET_MS = 10_000;
+// The fields a first-read text is stored with, which later passes leave as they were.
+const FIRST_READ_FIELDS = ['text', 'retractedAt', 'updatedAt'];
 
 // The Examples form for an edit that leaves the text column NULL and is stored only in attributedBody.
 const ATTRIBUTED_BODY_ONLY = 'stored only in the attributed body';
@@ -47,6 +54,13 @@ const EDITS: { sender: string; fromMe: boolean; original: string; before: boolea
 const UNSENDS: { shape: string; retractTime: boolean }[] = [
   { shape: 'as this macOS writes it', retractTime: false },
   { shape: 'with a retract time', retractTime: true },
+];
+// @TS010's Examples: what happened to "Lunch at noon?" before the app first read it: nothing else, or an unsend as
+// this macOS writes it (in date_edited, whose editedAt is not checked) or with a retract time.
+const FIRST_READS: { history: string; unsend?: { retractTime: boolean } }[] = [
+  { history: 'nothing else happened to it' },
+  { history: 'it was unsent', unsend: { retractTime: false } },
+  { history: 'it was unsent with a retract time', unsend: { retractTime: true } },
 ];
 // The attachments entry the test adds to the stored message as an administrator (the stand-in for F008's synced
 // attachments), as a Firestore REST value, and as the cloud copy reads it.
@@ -184,6 +198,55 @@ test(
       // Then the bridge refuses it as a bad request, and the message keeps its text, editedAt and updatedAt.
       expect(response.status).toBe(400);
       expect(fieldsOf((await cloudCopy('messages')).get(dinner.guid), EDIT_FIELDS)).toEqual(fieldsOf(edited, EDIT_FIELDS));
+    });
+  },
+);
+
+test.each(FIRST_READS)(
+  'a text the app first reads after $history is stored as Messages now holds it, and later passes leave it as it is @TS010 @edgePath',
+  { timeout: TEST_TIMEOUT_MS },
+  async ({ unsend }) => {
+    // Given the bridge is running on the emulator suite behind its public address.
+    // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
+    // And the app is linked as the owner.
+    await withRecordedLinkedApp(async ({ mac, jane, launched, keychain, options }) => {
+      let written: WrittenMessage | undefined;
+      let unsentAtMs: number | undefined;
+      // And the app's main process is stopped.
+      await stopAndStart(
+        { launched, keychain, options },
+        {
+          whilePaused: async () => {
+            // When "+15551234567" texts the owner "Lunch at noon?".
+            written = mac.messages.write(jane, { text: 'Lunch at noon?' });
+            // And <change>: nothing else happens to it, or "+15551234567" unsends it, as this macOS writes it or with a
+            // retract time.
+            if (unsend !== undefined) unsentAtMs = mac.messages.unsend(written, unsend);
+          },
+          // And the app's main process is started again.
+          resumed: async (resumedAtMs) => {
+            const lunch = written as WrittenMessage;
+            // Then within 10 seconds the cloud copy holds that text exactly once, under its Messages ID, with the
+            // table's text, retractedAt and editedAt, and replyToGuid null.
+            const fields = {
+              text: unsend === undefined ? 'Lunch at noon?' : null,
+              retractedAt: unsentAtMs === undefined ? null : new Date(unsentAtMs),
+              ...(unsend?.retractTime === false ? {} : { editedAt: null }),
+              replyToGuid: null,
+            };
+            const stored = await storedMatching(lunch.guid, fields, resumedAtMs, { budgetMs: FIRST_READ_BUDGET_MS });
+            // And the cloud copy holds exactly 1 message.
+            expect([...(await cloudCopy('messages')).keys()]).toEqual([lunch.guid]);
+
+            // When "+15551234567" texts the owner "Next".
+            const next = mac.messages.write(jane, { text: 'Next' });
+            // Then within 5 seconds the cloud copy holds "Next", and "Lunch at noon?" still has the same text,
+            // retractedAt and updatedAt as when it was first stored.
+            await syncedWithinBudget('messages', next.guid, next.writtenAtMs);
+            expect(fieldsOf((await cloudCopy('messages')).get(lunch.guid), FIRST_READ_FIELDS)).toEqual(fieldsOf(stored, FIRST_READ_FIELDS));
+          },
+        },
+      );
     });
   },
 );
