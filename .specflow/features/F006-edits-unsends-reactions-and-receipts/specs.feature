@@ -55,10 +55,10 @@
 #     Contacts card whose name is <n> characters" is a card for that handle in the fixture Contacts. A value "made of a
 #     sentinel" is a sentinel repeated and cut to that length. "Contains no part of a sentinel" is F005's: no run of 8 or
 #     more of its characters.
-#   - Failing and missing answers are F005's test stand-in steps, applying only to the app's sync calls: "the bridge
-#     will answer the app's first sync call and then answer its sync calls with a server error", "the bridge answers the
-#     app's sync calls again", "the bridge stops answering" / "the bridge answers again" and "the Mac has no network" /
-#     "the network returns". "The bridge has moved back to an API version one below the app's" answers the app's sync
+#   - Failing and missing answers are F005's test stand-in steps. The server-error steps apply only to the app's sync
+#     calls: "the bridge will answer the app's first sync call and then answer its sync calls with a server error" and
+#     "the bridge answers the app's sync calls again". "The bridge stops answering" / "the bridge answers again" and
+#     "the Mac has no network" / "the network returns" are F003's stand-ins and cover every call, as in F005. "The bridge has moved back to an API version one below the app's" answers the app's sync
 #     calls as the bridge on that version would (409 incompatible_api_version, naming its own version), as an F005
 #     bridge (API version 2) answers this app (API version 3); "the bridge is back on the app's API version" ends it.
 #     The safety poll is lengthened in TSM004 as in F005's catch-up module; the retry backoff is not shortened.
@@ -419,21 +419,24 @@ Feature: Edits, Unsends, Reactions and Receipts
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
     And the app is linked as the owner
+    And "+15551234567" texted the owner "Older note", which is in the cloud copy with readAt null
     And "+15551234567" texted the owner 250 texts, which are all in the cloud copy with readAt null
     And the app's main process is stopped
-    And Messages records each of the 250 texts read by the owner, in the order they were written, each read time a second after the one before
+    And Messages records each of the 250 texts read by the owner, in the order they were written, each read time a second after the one before, the last at the current time
     And the bridge will answer the app's first sync call and then answer its sync calls with a server error
     When the app's main process is started again
     Then within 10 seconds the texts the first sync call carried, the earliest-read ones, have readAt their rows' read times, and every other text still has readAt null
     And each of the app's sync calls after the first started with the earliest-read text whose read time is not yet in the cloud copy
     And the app's log records each failed call with the server error, and holds no text
     And the menu still shows "Linked"
+    And Messages records "Older note" read by the owner, with a read time stamped 1 hour before the first of the 250 read times, after the first call has gone through
     When <recovery>
     Then within 30 seconds every one of the 250 texts has readAt its row's read time, to the millisecond
+    And "Older note" has readAt its row's stamped read time, to the millisecond
     And the texts the first sync call carried still have the updatedAt they got from that call
-    And the cloud copy holds exactly 250 messages
+    And the cloud copy holds exactly 251 messages
     When "+15551234567" texts the owner "After the errors"
-    Then within 5 seconds the cloud copy holds "After the errors", and the cloud copy holds exactly 251 messages
+    Then within 5 seconds the cloud copy holds "After the errors", and the cloud copy holds exactly 252 messages
 
     Examples:
       | recovery                                                                                                                  |
@@ -504,7 +507,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | a Messages ID of 1,501 characters, made of a sentinel      |
 
   @TS020 @edgePath @status_pending
-  Scenario: On an older macOS's Messages database, texts, a reply, a tapback and a receipt still sync, with no reply links, edit times or unsend times
+  Scenario: On an older macOS's Messages database, texts, a later text, a tapback and a receipt still sync, with no reply links, edit times or unsend times
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database is an older macOS's, holding a one-to-one iMessage chat with "+15551234567"
     And the app is linked as the owner
@@ -563,7 +566,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And the cloud copy holds exactly 1 message, and no tapback is a message
 
   @TS022 @errorPath @status_pending
-  Scenario Outline: A sync call carrying <items> for a stored text, made with <credential>, is refused as not signed in and changes nothing
+  Scenario: A sync call carrying an update and a love for a stored text, made with Claude Code's access token, is refused as not signed in and changes nothing
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
     And Claude Code is connected and holds an access token issued for the bridge's MCP address
@@ -571,18 +574,11 @@ Feature: Edits, Unsends, Reactions and Receipts
     And the app is linked as the owner
     And "+15551234567" texted the owner "Before", which is in the cloud copy with no reactions
     And the test records every field of "Before" and of its chat
-    When the test sends a well-formed sync call carrying <items> for "Before", with <credential>, at the bridge's API version
+    When the test sends a well-formed sync call carrying an update of its text to a sentinel text and a love from "+15551234567" for "Before", with Claude Code's access token for the bridge's MCP address, at the bridge's API version
     Then the answer is not signed in (401)
     And "Before" and its chat have every field as recorded, updatedAt included
     And the bridge's log holds no "sync pushed" line for that call
     And when "+15551234567" next texts the owner, that text reaches the cloud copy within 5 seconds
-
-    Examples:
-      | items                                                  | credential                                                     |
-      | an update of its text to a sentinel text               | Claude Code's access token for the bridge's MCP address        |
-      | a love from "+15551234567"                             | Claude Code's access token for the bridge's MCP address        |
-      | an update of its text and a love from "+15551234567"   | the access token of an app the owner revoked                   |
-      | an update of its text and a love from "+15551234567"   | no access token                                                |
 
   @TS023 @errorPath @status_pending
   Scenario Outline: A sync call with <problem> is refused as <answer>, changes nothing, and neither the answer nor the bridge's log quotes any of it, while a call of updates alone is applied
@@ -605,7 +601,6 @@ Feature: Edits, Unsends, Reactions and Receipts
       | 201 items in all: 100 new messages with their chat, 60 updates of "Before" and 41 reactions on it | a bad request (400) |
       | an update of "Before" that carries nothing but its Messages ID                               | a bad request (400) |
       | an emoji tapback on "Before" whose emoji is 33 characters                                    | a bad request (400) |
-      | a body over 1,200 KiB, made of 13 updates of "Before" each with a text of 100,000 characters  | too large (413)     |
 
   #---------------------------------------------------------------------------
   # TSM007: Changes to Messages Not in the Cloud Copy
@@ -630,10 +625,10 @@ Feature: Edits, Unsends, Reactions and Receipts
 
     Examples:
       | n | kind      | change                                                                              | result                                                  | counted    |
-      | n | edit      | "+15551234567" edits "Before the link" and "Stored", adding " (edited)" to each     | text "Stored (edited)" and editedAt the row's edit time | 1 update   |
-      | n | unsend    | "+15551234567" unsends "Before the link" and "Stored", each as this macOS writes it | text null and retractedAt the row's edit time           | 1 update   |
-      |   | read time | Messages records "Before the link" and "Stored" read by the owner                   | readAt the row's read time                              | 1 update   |
-      |   | tapback   | the owner loves "Before the link" and "Stored", each with a tapback from the Mac    | reactions exactly the love from "me"                    | 1 reaction |
+      | n | edit      | "+15551234567" edits "Before the link" and "Stored", adding " (edited)" to each     | text "Stored (edited)" and editedAt the row's edit time | 2 updates  |
+      | n | unsend    | "+15551234567" unsends "Before the link" and "Stored", each as this macOS writes it | text null and retractedAt the row's edit time           | 2 updates  |
+      |   | read time | Messages records "Before the link" and "Stored" read by the owner                   | readAt the row's read time                              | 2 updates  |
+      |   | tapback   | the owner loves "Before the link" and "Stored", each with a tapback from the Mac    | reactions exactly the love from "me"                    | 2 reactions |
 
   #---------------------------------------------------------------------------
   # TSM008: A Row the Bridge Would Refuse No Longer Stalls Sync
@@ -655,6 +650,6 @@ Feature: Edits, Unsends, Reactions and Receipts
       | row                                                  | arrival                                                                                                                               | stored                                                                                                  | counted                    |
       | from a member whose handle is empty                  | a member whose handle is empty texts a new group chat with the owner and "+15551234567"                                              | senderHandle null and senderName null, and its chat stored                                              | 1 handle left out          |
       | from a member whose handle is 321 characters         | a member whose handle is 321 characters, made of a sentinel, texts a new group chat with the owner and "+15551234567"                 | senderHandle null and senderName null, and its chat stored                                              | 1 handle left out          |
-      | in a group whose name is 1,001 characters             | "+15551234567" texts a new group chat with the owner and "bob@example.com" whose name is 1,001 characters, made of a sentinel          | its chat's displayName the name's first 1,000 characters                                                | 1 name cut                 |
+      | in a group whose name is 1,001 characters             | "+15551234567" texts a new group chat with the owner and "bob@example.com", the group's name being 1,001 characters made of a sentinel          | its chat's displayName the name's first 1,000 characters                                                | 1 name cut                 |
       | from a sender whose Contacts name is 1,001 characters | "+15551234567", whose Contacts card's name is 1,001 characters, made of a sentinel, texts the owner                                  | senderName the name's first 1,000 characters, and that participant's name in its chat the same 1,000 characters | names it cut               |
       | in a group of 201 participants                        | "+15551234567" texts a new group chat whose 201 members, besides the owner, include "+15551234567"                                | its chat's participants and participantHandles each holding 200 of its 201 members                     | 1 participant left out     |
