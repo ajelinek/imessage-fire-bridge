@@ -77,3 +77,5 @@
 {"type":"gate","ts":"2026-12-02T10:07:20Z","step":21,"check":"green","layers":{"unit":"pass 74/74 (function cimd 51, daemon menu + attributed-body 23; d141)","integration":"pass 331/331 (pnpm test on emulator: function 100/100, daemon 231/231; d142)","lint":"pass (pnpm typecheck 2/2; d143)","build":"pass (pnpm build + check:package, after d142; d144)"},"repair_rounds":0,"result":"pass"}
 {"type":"step_complete","ts":"2026-12-02T10:07:20Z","step":21,"phase":"final green check","prev_commit":"7c3cacc","summary":"all four layers green at 7c3cacc, 0 repair rounds"}
 {"type":"step_complete","ts":"2026-12-02T10:07:20Z","step":22,"phase":"mark done","prev_commit":"7c3cacc","summary":"main still cfcb11b = synced base; overview status done; D10 F006 🟢"}
+{"type":"step_complete","ts":"2026-12-02T10:07:31Z","step":23,"phase":"merge","prev_commit":"5aaa597","summary":"git merge --no-ff into main -> 3158e5f; no conflict; feature branch kept"}
+{"type":"run_complete","ts":"2026-12-02T10:07:31Z","step":24,"prev_commit":"3158e5f"}
