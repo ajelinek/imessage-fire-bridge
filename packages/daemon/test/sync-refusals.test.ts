@@ -13,7 +13,7 @@ import type { PushMessagesInput } from '../../function/src/router.js';
 import { clientRecordId, connectWith, expectNotSignedIn, jwtPayload, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestRevoke } from '../../function/test/support.js';
 import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
 import { appTestCredential, appTestToken, sendSyncCall, SYNC_CALL_PATH, TEST_TOKEN_LIFETIME_S, withRecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
-import { randomPhone, runsFoundIn, sentinel, SENTINEL_LENGTH, SENTINEL_RUN } from './sentinels.js';
+import { randomPhone, runsFoundIn, sentinel, SENTINEL_LENGTH, sentinelOfLength, SENTINEL_RUN } from './sentinels.js';
 
 /**
  * The access tokens a row picks its credential from: the app's test token and Claude Code's (for the bridge's MCP
@@ -149,7 +149,7 @@ class Sentinels {
   text(length: number): string {
     const unit = sentinel();
     this.#searched.push(unit + unit.slice(0, SENTINEL_RUN - 1));
-    return unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+    return sentinelOfLength(length, unit);
   }
 
   /** The runs of SENTINEL_RUN characters from any sentinel that this text holds. */

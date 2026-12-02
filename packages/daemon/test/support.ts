@@ -28,6 +28,7 @@ import type { Logger } from '../src/logger.js';
 import type { ConfirmAlert } from '../src/menu.js';
 import { recordingRunner, storedTokens, withTestKeychain, type TestKeychain, type TokenPair } from './keychain-support.js';
 import { chooseFromMenu, menuShown } from './menu-support.js';
+import { runsFoundIn, SENTINEL_RUN } from './sentinels.js';
 
 export * from './menu-support.js';
 export * from './revoke-support.js';
@@ -352,6 +353,18 @@ const BRIDGE_LOG_POLL_MS = 250;
  */
 export function bridgeLogLinesWithin<T>(offset: number, check: (lines: string[]) => T): Promise<T> {
   return vi.waitFor(async () => check((await bridgeLogSince(offset)).split('\n')), { timeout: LOG_WAIT_MS, interval: BRIDGE_LOG_POLL_MS });
+}
+
+/**
+ * Neither the app's log nor the bridge's log since `offset` contains any run of SENTINEL_RUN characters of these
+ * secrets; the bridge's log is read once it has logged a sync call's request.
+ */
+export async function expectNoSecretRunsInLogs(appLogs: string[], offset: number, secrets: string[]): Promise<void> {
+  const bridgeLog = await bridgeLogLinesWithin(offset, (lines) => {
+    expect(lines).toContainEqual(expect.stringContaining('http POST /trpc'));
+    return lines.join('\n');
+  });
+  for (const searched of [appLogs.join('\n'), bridgeLog]) expect(runsFoundIn(searched, secrets, SENTINEL_RUN)).toEqual([]);
 }
 
 /** This consent page shows the app's name (this Mac app's unless another is given) as the client asking for access. */

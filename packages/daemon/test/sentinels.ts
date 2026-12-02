@@ -12,6 +12,11 @@ export function sentinel(label = ''): string {
   return label + Array.from({ length: SENTINEL_LENGTH }, () => SENTINEL_ALPHABET.charAt(randomInt(SENTINEL_ALPHABET.length))).join('');
 }
 
+/** A text of this length repeating this sentinel (a new one when omitted). */
+export function sentinelOfLength(length: number, unit = sentinel()): string {
+  return unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+}
+
 /** A new random "+1555" phone number. */
 export function randomPhone(): string {
   return `+1555${String(randomInt(10_000_000)).padStart(7, '0')}`;

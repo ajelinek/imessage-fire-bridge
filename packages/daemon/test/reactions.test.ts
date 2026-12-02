@@ -16,12 +16,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { MAX_EMOJI_LENGTH } from '../../function/src/api-contract.js';
-import { runsFoundIn, sentinel, SENTINEL_RUN } from './sentinels.js';
+import { sentinel } from './sentinels.js';
 import {
-  bridgeLogLinesWithin,
   bridgeLogSize,
   CLOUD_COPY_POLL_MS,
   cloudCopy,
+  expectNoSecretRunsInLogs,
   fieldsOf,
   JANE,
   LOG_WAIT_MS,
@@ -425,11 +425,7 @@ test.each(REFUSED_TAPBACKS)(
 
       // And neither the app's log nor the bridge's log contains any part of the sentinel (read once the bridge has
       // logged a sync call's request).
-      const bridgeLog = await bridgeLogLinesWithin(logOffset, (lines) => {
-        expect(lines).toContainEqual(expect.stringContaining('http POST /trpc'));
-        return lines.join('\n');
-      });
-      for (const searched of [launched.logs.join('\n'), bridgeLog]) expect(runsFoundIn(searched, [secret], SENTINEL_RUN)).toEqual([]);
+      await expectNoSecretRunsInLogs(launched.logs, logOffset, [secret]);
     });
   },
 );

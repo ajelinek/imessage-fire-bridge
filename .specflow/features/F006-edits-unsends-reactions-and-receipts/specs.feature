@@ -486,7 +486,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And "Trailhead at 8?" and "Bring water" have replyToGuid null and the same updatedAt as before
     And the cloud copy holds exactly 4 messages
 
-  @TS019 @errorPath @status_pending
+  @TS019 @errorPath @status_done
   Scenario Outline: An inline reply naming <reference> is stored without the link, counted, and the texts after it still sync
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -506,7 +506,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | a Messages ID that contains "/", made of a sentinel        |
       | a Messages ID of 1,501 characters, made of a sentinel      |
 
-  @TS020 @edgePath @status_pending
+  @TS020 @edgePath @status_done
   Scenario: On an older macOS's Messages database, texts, a later text, a tapback and a receipt still sync, with no reply links, edit times or unsend times
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database is an older macOS's, holding a one-to-one iMessage chat with "+15551234567"
