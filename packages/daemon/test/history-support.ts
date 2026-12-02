@@ -9,8 +9,8 @@
 // each lastMessageAt it saw (withChatsReader, on sync-support's withTestReader). For the app linked with the fixture
 // history written first (linkedWithFixtureHistory), the owner's choosing Rebuild in the alert (chooseRebuildInAlert,
 // REBUILD_ALERT) and a new text's reaching the cloud copy once (expectNewTextSyncedOnce). For the rebuild (F007
-// TSM002): "the app's history load has finished" (withHistoryLoaded), "the cloud copy's stray documents"
-// (writeStrayDocuments), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the bridge's other records"
+// TSM002): "the app's history load has finished" (withHistoryLoaded, historyLoaded), "the cloud copy's stray documents"
+// (writeStrayDocuments; its forged message, writeForgedMessage), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the bridge's other records"
 // (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged), "an outbox listener"
 // (withOutboxListener) and the bridge's "sync wiped" lines for the app's client (wipedCountsLogged). For the rebuild
 // schedule (F007 TS006): "the Mac's clock", which a step moves forward (testClock). For history that moved backwards
@@ -120,7 +120,7 @@ const UNSENT = 5;
 const WITH_RECEIPTS = 300;
 // The SMS chat's other person, and the group's name.
 const SMS_FRIEND = '+15552223333';
-const HIKING_CREW = 'Hiking Crew';
+export const HIKING_CREW = 'Hiking Crew';
 // Every so many texts, one kept only in attributedBody, one inline reply, one tapback (on Jane's newest text) and one
 // system row in the group; every so many tapbacks, its take-back right after it.
 const ATTRIBUTED_BODY_EVERY = 10;
@@ -444,13 +444,14 @@ export type HistoryWrite<Written extends FixtureHistory> = (history: HistoryWrit
  * Runs the steps with the Mac's Messages database holding the history `write` writes before the app first links (with
  * no connected app but this Mac), and the app linked as sync-call-record's recorded setup has it, with the scenario's
  * own sync settings (`messageSync`, e.g. F007 TS006's clock); `alsoBeforeLink` gives what the test also starts
- * recording on the app, or scripts on its sync calls, before it links, which the steps get with the history as written.
+ * recording on the app, or scripts on its sync calls, or the apps it connects (F007 TS011's Claude Code), before it
+ * links, which the steps get with the history as written.
  */
 export async function linkedWithHistory<Written extends FixtureHistory, Extra extends object>(
   write: HistoryWrite<Written>,
   steps: (linked: RecordedLinkedApp, setup: WrittenHistory<Written> & Extra) => Promise<void>,
   messageSync: Partial<MessageSyncPaths>,
-  alsoBeforeLink: (app: BridgeApp, syncCalls: SyncCallRecord) => Extra,
+  alsoBeforeLink: (app: BridgeApp, syncCalls: SyncCallRecord) => Extra | Promise<Extra>,
 ): Promise<void> {
   await clearClientRecords();
   let setup: (WrittenHistory<Written> & Extra) | undefined;
@@ -458,9 +459,10 @@ export async function linkedWithHistory<Written extends FixtureHistory, Extra ex
     (linked) => steps(linked, setup as WrittenHistory<Written> & Extra),
     messageSync,
     {},
-    (mac, jane, { app }, syncCalls) => {
+    async (mac, jane, { app }, syncCalls) => {
       const history = new HistoryWriter(mac.messages);
-      setup = { history, fixture: write(history, mac.messages, jane), ...alsoBeforeLink(app, syncCalls) };
+      const fixture = write(history, mac.messages, jane);
+      setup = { history, fixture, ...(await alsoBeforeLink(app, syncCalls)) };
     },
   );
 }
@@ -501,13 +503,18 @@ export async function afterQuietRestart(restart: Parameters<typeof stopAndStart>
 export function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>, messageSync: Partial<MessageSyncPaths> = {}): Promise<void> {
   return linkedWithFixtureHistory(
     async (linked, written) => {
-      await waitForUpToDate(linked.launched.app, LOAD_BUDGET_MS);
-      await syncCallsSettled(linked.syncCalls);
+      await historyLoaded(linked);
       await steps({ ...linked, ...written });
     },
     messageSync,
     () => ({}),
   );
+}
+
+/** "The app's history load has finished": its menu shows the cloud copy up to date and its sync calls have settled. */
+export async function historyLoaded({ launched, syncCalls }: Pick<RecordedLinkedApp, 'launched' | 'syncCalls'>): Promise<void> {
+  await waitForUpToDate(launched.app, LOAD_BUDGET_MS);
+  await syncCallsSettled(syncCalls);
 }
 
 // Every sync call the app made is answered, and none has followed the last answer for a while.
@@ -532,8 +539,7 @@ export async function writeStrayDocuments(history: HistoryWriter, { chats, messa
   const [jane, , crew] = chats as [FixtureChat, FixtureChat, FixtureChat];
   const emptied = history.reactedWith('love') as string;
   const deleted = messages.find(({ guid }) => guid !== emptied) as WrittenMessage;
-  const forged = `FORGED-${randomUUID().toUpperCase()}`;
-  await writeFirestoreDocument(`messages/${forged}`, { chatGuid: { stringValue: jane.guid }, rowid: { integerValue: '999999' }, text: { stringValue: FORGED_TEXT } });
+  const forged = await writeForgedMessage(jane);
   await writeFirestoreDocument(`chats/${encodeURIComponent(crew.guid)}`, { displayName: { stringValue: STALE_NAME } });
   await writeFirestoreDocument(`messages/${emptied}`, { reactions: { arrayValue: {} } });
   history.delete(deleted);
@@ -541,6 +547,13 @@ export async function writeStrayDocuments(history: HistoryWriter, { chats, messa
   const seen = [storedMessages.get(forged)?.['text'], storedMessages.has(deleted.guid), storedChats.get(crew.guid)?.['displayName'], storedMessages.get(emptied)?.['reactions']];
   expect(seen).toEqual([FORGED_TEXT, true, STALE_NAME, []]);
   return { forged, deletedFromChatDb: deleted.guid, staleChat: crew.guid, emptied };
+}
+
+/** Writes "a forged message" as an administrator: a message in this chat that is in no chat.db row. Gives its ID. */
+export async function writeForgedMessage(chat: FixtureChat): Promise<string> {
+  const forged = `FORGED-${randomUUID().toUpperCase()}`;
+  await writeFirestoreDocument(`messages/${forged}`, { chatGuid: { stringValue: chat.guid }, rowid: { integerValue: '999999' }, text: { stringValue: FORGED_TEXT } });
+  return forged;
 }
 
 /**

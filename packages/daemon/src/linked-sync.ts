@@ -2,12 +2,13 @@
 // stops it when it leaves. Each sync waits for the stop of every earlier one, so one pass runs at a time and the
 // watermark it reads is the last one saved. Its push and wipe calls (trpc.ts) go through the app's sync call, which
 // renews an expired session and holds at an API mismatch. Also the cloud-copy view the menu shows for the sync running
-// (none while none runs, or until its history state is known), with a listener for each change, the owner's rebuild,
-// confirmed in an alert through the app's one-alert gate, and the rebuild schedule kept on this Mac, which each sync
-// checks on its passes, so only while Linked, starting a rebuild that falls due with no alert (F007).
+// (none until its history state is known; while none runs, unfinished if the saved file holds a rebuild's phase, read
+// at construction and when a sync stops, so the menu outside Linked can say so), with a listener for each change, the
+// owner's rebuild, confirmed in an alert through the app's one-alert gate, and the rebuild schedule kept on this Mac,
+// which each sync checks on its passes, so only while Linked, starting a rebuild that falls due with no alert (F007).
 import type { AlertGate } from './alert-gate.js';
 import type { AppOptions } from './app-options.js';
-import type { CloudCopyView } from './history-state.js';
+import { savedHistory, type CloudCopyView } from './history-state.js';
 import type { BridgeCallOptions } from './link.js';
 import { rebuildAlert, REBUILD_CHOSEN } from './menu.js';
 import { RebuildScheduleSetting } from './rebuild-schedule.js';
@@ -23,6 +24,9 @@ export type LinkedSyncOptions = Pick<AppOptions, 'messageSync' | 'logger'> &
   };
 type CloudCopyListener = (view: CloudCopyView) => void;
 
+// The view while no sync runs and a rebuild is unfinished: the menu outside Linked says it resumes when linked (TS014).
+const UNFINISHED: CloudCopyView = { kind: 'unfinished' };
+
 export class LinkedSync {
   /** The rebuild schedule the owner chose (only with options.messageSync), read once from this Mac's file. */
   readonly schedule: RebuildScheduleSetting | undefined;
@@ -30,15 +34,23 @@ export class LinkedSync {
   // The sync running (only with options.messageSync), and the stop of every earlier one.
   private sync: MessageSync | undefined;
   private stopped: Promise<unknown> = Promise.resolve();
+  // Whether the saved file holds a rebuild's phase for this bridge, read at construction and when a sync stops (only a
+  // sync changes it), for the menu while none runs.
+  private rebuildUnfinished: boolean;
 
   constructor(private readonly options: LinkedSyncOptions) {
     const { messageSync } = options;
     if (messageSync !== undefined) this.schedule = new RebuildScheduleSetting({ userDataDir: messageSync.userDataDir, now: messageSync.now ?? Date.now });
+    this.rebuildUnfinished = this.readRebuildUnfinished();
   }
 
-  /** What the menu's cloud-copy line shows; undefined while no sync runs or its history state is not known yet. */
+  /**
+   * What the menu's cloud-copy line shows: the sync running's view (undefined until its history state is known); while
+   * none runs, unfinished when the saved file holds a rebuild's phase for this bridge (TS014), else undefined.
+   */
   get cloudCopy(): CloudCopyView | undefined {
-    return this.sync?.cloudCopy;
+    if (this.sync !== undefined) return this.sync.cloudCopy;
+    return this.rebuildUnfinished ? UNFINISHED : undefined;
   }
 
   /** Each change to the cloud-copy view of the sync running. */
@@ -77,11 +89,23 @@ export class LinkedSync {
     if (this.sync?.rebuilding === false) this.sync.rebuild();
   }
 
-  /** Stops the sync running, if any, and waits for every one started to stop. */
+  /**
+   * Stops the sync running, if any, reading again whether a rebuild is unfinished (before the status that stopped it
+   * publishes), and waits for every one started to stop.
+   */
   async stop(): Promise<void> {
     const sync = this.sync;
     this.sync = undefined;
-    if (sync !== undefined) this.stopped = Promise.all([this.stopped, sync.stop()]);
+    if (sync !== undefined) {
+      this.rebuildUnfinished = this.readRebuildUnfinished();
+      this.stopped = Promise.all([this.stopped, sync.stop()]);
+    }
     await this.stopped;
+  }
+
+  // Whether the saved file holds a rebuild's phase for this bridge; never without message sync.
+  private readRebuildUnfinished(): boolean {
+    const { messageSync, bridgeUrl } = this.options;
+    return messageSync !== undefined && savedHistory({ userDataDir: messageSync.userDataDir, bridgeUrl })?.phase !== undefined;
   }
 }

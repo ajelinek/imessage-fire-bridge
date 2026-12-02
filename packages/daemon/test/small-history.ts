@@ -3,12 +3,15 @@
 // one-to-one iMessage chat, a minute apart up to now, every row with its chat link unless the scenario says otherwise.
 // Written through history-support's HistoryWriter, which keeps the cloud copy they should give; each text can be given
 // its own text or Messages ID, an inline reply naming an earlier text, or no chat link (skipped by a load, so not
-// expected stored). Kept apart from history-support.ts, which is near its size limit.
-import { MINUTE_MS } from './support.js';
-import { linkedWithHistory, type FixtureHistory, type HistoryText, type HistoryWriter, type WrittenHistory } from './history-support.js';
+// expected stored). With renames first (TS013), the texts are in the group "Hiking Crew" instead, after that many group
+// renames (system rows the app sends nothing for). Also round 2's check that a rebuild's wipe calls all came before its
+// first push call (TS012, TS014). Kept apart from history-support.ts, which is near its size limit.
+import { expect } from 'vitest';
+import { GROUP_MEMBER, JANE, MINUTE_MS } from './support.js';
+import { HIKING_CREW, linkedWithHistory, type FixtureHistory, type HistoryText, type HistoryWriter, type WrittenHistory } from './history-support.js';
 import type { BridgeApp } from '../src/app.js';
 import type { MessageSyncPaths } from '../src/sync.js';
-import type { RecordedLinkedApp, SyncCallRecord } from './sync-call-record.js';
+import { isWipeCall, PUSH_PROCEDURE, type RecordedLinkedApp, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 import type { FixtureChat, FixtureMessages, WrittenMessage } from './sync-support.js';
 
 /**
@@ -16,26 +19,42 @@ import type { FixtureChat, FixtureMessages, WrittenMessage } from './sync-suppor
  * (e.g. { chatLink: false }, { guid }, or { inlineReplyTo: before[k] }); nothing unless it says so.
  */
 export type SmallHistoryText = (nth: number, before: WrittenMessage[]) => Partial<HistoryText>;
-/** "A small history of <n> texts": n, and what the scenario changes about each text. */
-export type SmallHistoryOf = { texts: number; each?: SmallHistoryText };
-/** A small history as written: the fixture history's chats and expected messages, and every text in the order written. */
-export type SmallHistory = FixtureHistory & { written: WrittenMessage[] };
+/**
+ * "A small history of <n> texts": n, and what the scenario changes about each text; with `renamesFirst` (TS013), the
+ * group "Hiking Crew" whose first rows are that many renames (each to its own name) holds the texts.
+ */
+export type SmallHistoryOf = { texts: number; each?: SmallHistoryText; renamesFirst?: number };
+/**
+ * A small history as written: the fixture history's chats and expected messages, every text in the order written, and
+ * the group's renames before them (none unless asked for).
+ */
+export type SmallHistory = FixtureHistory & { written: WrittenMessage[]; renames: WrittenMessage[] };
 
 /**
- * Writes a small history of `texts` texts in one transaction into Jane's chat: text n reads "Small history text <n>",
- * every other one from the owner, sent a minute after the one before, with what `each` changes about it.
+ * Writes a small history of `texts` texts in one transaction into Jane's chat (or the renamed group, after its renames):
+ * text n reads "Small history text <n>", every other one from the owner, sent a minute after the one before, with what
+ * `each` changes about it.
  */
-export function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat, { texts, each = () => ({}) }: SmallHistoryOf): SmallHistory {
+export function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat, { texts, each = () => ({}), renamesFirst }: SmallHistoryOf): SmallHistory {
+  const chat = renamesFirst === undefined ? jane : fixture.groupChat([JANE, GROUP_MEMBER], 'iMessage', HIKING_CREW);
   const firstSentAtMs = Date.now() - (texts + 1) * MINUTE_MS;
-  const written = fixture.transaction(() => {
+  const { renames, written } = fixture.transaction(() => {
+    const renamed = Array.from({ length: renamesFirst ?? 0 }, () => fixture.rename(chat, GROUP_MEMBER, HIKING_CREW));
     const rows: WrittenMessage[] = [];
     for (let nth = 1; nth <= texts; nth += 1) {
       const text: HistoryText = { text: `Small history text ${nth}`, fromMe: nth % 2 === 0, sentAtMs: firstSentAtMs + nth * MINUTE_MS };
-      rows.push(history.text(jane, { ...text, ...each(nth, rows) }));
+      rows.push(history.text(chat, { ...text, ...each(nth, rows) }));
     }
-    return rows;
+    return { renames: renamed, written: rows };
   });
-  return { chats: [jane], messages: history.texts, written };
+  return { chats: [chat], messages: history.texts, written, renames };
+}
+
+/** All of the rebuild's wipe calls (these calls, from when Rebuild was chosen) came before its first push call. */
+export function expectWipesBeforePushes(calls: SyncCall[]): void {
+  const firstPush = calls.findIndex(({ procedure }) => procedure === PUSH_PROCEDURE);
+  expect(firstPush).toBeGreaterThan(0);
+  expect(calls.slice(firstPush).filter(isWipeCall)).toEqual([]);
 }
 
 /**
@@ -45,7 +64,7 @@ export function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessag
 export function linkedWithSmallHistory<Extra extends object>(
   smallHistory: SmallHistoryOf,
   steps: (linked: RecordedLinkedApp, setup: WrittenHistory<SmallHistory> & Extra) => Promise<void>,
-  alsoBeforeLink: (app: BridgeApp, syncCalls: SyncCallRecord) => Extra,
+  alsoBeforeLink: (app: BridgeApp, syncCalls: SyncCallRecord) => Extra | Promise<Extra>,
   messageSync: Partial<MessageSyncPaths> = {},
 ): Promise<void> {
   return linkedWithHistory((history, fixture, jane) => writeSmallHistory(history, fixture, jane, smallHistory), steps, messageSync, alsoBeforeLink);

@@ -294,7 +294,8 @@ export class MessageSync {
   }
 
   // How this bridge call ended: a confirmed one resets the retry delay and is logged with its line; a failed call is
-  // logged as this action, and an abandoned one (timed out or stopped) by why it was abandoned.
+  // logged as this action, and an abandoned one (timed out or stopped) by why it was abandoned, and either leaves a
+  // rebuild unfinished until a call is confirmed.
   private async callBridge<T>(call: (signal: AbortSignal) => Promise<T>, action: string, line: (answer: T, durationMs: number) => string): Promise<Called<T>> {
     const startedAt = Date.now();
     const timeout = AbortSignal.timeout(this.options.callTimeoutMs ?? CALL_TIMEOUT_MS);
@@ -304,6 +305,7 @@ export class MessageSync {
       answer = await settledOrAbandoned(call(signal), timeout);
     } catch (error) {
       this.options.logger.error(syncFailureLine(callFailure(error, signal), action));
+      this.history.callFailed();
       // A call refused for another API version is not retried: sync holds until it is started anew.
       if (error instanceof ApiVersionMismatchError) this.stopped = true;
       return { outcome: timeout.aborted && !isRefusal(error) ? 'timedOut' : 'failed' };
@@ -331,10 +333,10 @@ export class MessageSync {
     return this.history.watermark ?? this.startingWatermark();
   }
 
-  // The bridge confirmed the chunk's rows (finding messages already stored, or not): the watermark passes them, saved
-  // with its row's Messages ID, and their chat-link waits are forgotten.
-  private advanceWatermark({ lastRowid, lastGuid }: Chunk, alreadyStored: boolean): void {
-    this.history.advance(lastRowid, lastGuid, alreadyStored);
+  // The bridge confirmed the chunk's rows (by its call, when it had one; finding messages already stored, or not): the
+  // watermark passes them, saved with its row's Messages ID, and their chat-link waits are forgotten.
+  private advanceWatermark({ lastRowid, lastGuid, input }: Chunk, alreadyStored: boolean): void {
+    this.history.advance(lastRowid, lastGuid, { called: input !== undefined, alreadyStored });
     for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= lastRowid) this.unlinkedSince.delete(unlinked);
   }
 
@@ -475,9 +477,7 @@ function isUnlinked(row: ChatDbRow): boolean {
 // signal), so a hung call holds up the pass, and stop(), no longer than the timeout. Stopping only cancels the call:
 // the pass waits for it to settle, so two passes never overlap.
 function settledOrAbandoned<T>(call: Promise<T>, timeout: AbortSignal): Promise<T> {
-  const abandoned = new Promise<never>((_resolve, reject) => {
-    timeout.addEventListener('abort', () => reject(timeout.reason as Error), { once: true });
-  });
+  const abandoned = new Promise<never>((_resolve, reject) => timeout.addEventListener('abort', () => reject(timeout.reason as Error), { once: true }));
   return Promise.race([call, abandoned]);
 }
 

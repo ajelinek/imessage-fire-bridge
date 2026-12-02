@@ -1,6 +1,7 @@
 // F003 TSM004: the menu-bar menu for each state. The menu is pure (menu.ts), so each state's menu is built
 // directly from its status, with recording intents standing in for main.ts's Electron wiring. F004's Connected Apps
-// section and (F007, Q-S1 A) the cloud-copy section, with the cloud copy up to date, are in each Linked menu.
+// section and (F007, Q-S1 A) the cloud-copy section, with the cloud copy up to date, are in each Linked menu; outside
+// Linked, only an unfinished rebuild adds a line (F007 TS014).
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
@@ -9,7 +10,7 @@ import type { AppStatus } from '../src/app.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
 import type { ConnectedAppsView } from '../src/connected-apps.js';
 import type { CloudCopyView } from '../src/history-state.js';
-import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, UP_TO_DATE_LINES } from './support.js';
+import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, RESUMES_WHEN_LINKED, UP_TO_DATE_LINES, type MenuLine } from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
@@ -237,6 +238,47 @@ test.each([
   expect(menuLines(withSection.items)).toEqual(menuLines(f003.items));
   expect([withSection.tooltip, withSection.icon]).toEqual([f003.tooltip, f003.icon]);
 });
+
+test.each([
+  {
+    state: 'signed out',
+    status: { state: 'signedOut', reason: 'bridgeEnded' },
+    linesBefore: [
+      { line: 'Signed out', canBeChosen: false },
+      { line: 'The bridge ended this sign-in.', canBeChosen: false },
+      { line: 'Sign In…', canBeChosen: true },
+    ],
+    icon: 'outline',
+  },
+  {
+    state: 'at the redeploy status',
+    status: { state: 'apiMismatch', appVersion: 4, bridgeVersion: 3 },
+    linesBefore: [
+      { line: 'Needs attention: redeploy the bridge', canBeChosen: false },
+      { line: 'App API v4, bridge API v3.', canBeChosen: false },
+    ],
+    icon: 'attention',
+  },
+] satisfies { state: string; status: AppStatus; linesBefore: MenuLine[]; icon: MenuIcon }[])(
+  'while $state with a rebuild unfinished, the menu says it resumes when linked, right after the state\'s lines, and keeps the state\'s icon and tooltip @TS014 @errorPath',
+  ({ status, linesBefore, icon }) => {
+    // Given the app is not linked, with a rebuild unfinished (F007); when the owner opens the menu.
+    const view: ConnectedAppsView = { kind: 'loaded', apps: [] };
+    const menu = menuFor(status, recordingIntents().intents, { view, nowMs: Date.now(), ...MENU_DATES }, { kind: 'unfinished' });
+
+    // Then the line right after the state's action (or its detail line) reads "Rebuild unfinished: resumes when
+    // linked" and cannot be chosen, and a separator follows it; no other cloud-copy line, no "Rebuild Cloud Copy…" and
+    // no "Rebuild Schedule".
+    expect(menuLines(menu.items)).toEqual([
+      ...linesBefore,
+      { line: RESUMES_WHEN_LINKED, canBeChosen: false },
+      { line: '(separator)' },
+      { line: 'Quit iMessage Fire Bridge', canBeChosen: true, shortcut: 'Command+Q' },
+    ]);
+    // And the menu-bar tooltip and icon are the state's own.
+    expect([menu.tooltip, menu.icon]).toEqual([`iMessage Fire Bridge: ${linesBefore[0]?.line}`, icon]);
+  },
+);
 
 /** Intents that record which one the owner chose, by name. */
 function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)[] } {

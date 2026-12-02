@@ -1,12 +1,12 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
 // cloud-copy section (F007, cloud-copy-menu.ts) and then the Connected Apps section (F004 overview "Menu structure")
-// sit before that separator. Also the confirmation alerts a revoke and (F007) a rebuild show. Pure, so each state is
-// tested without Electron.
+// sit before that separator; outside Linked, an unfinished rebuild's line does (F007 TS014). Also the confirmation
+// alerts a revoke and (F007) a rebuild show. Pure, so each state is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
-import { cloudCopyItems, type CloudCopySection } from './cloud-copy-menu.js';
+import { cloudCopyItems, unlinkedCloudCopyItems, type CloudCopySection } from './cloud-copy-menu.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 import type { RebuildSchedule } from './rebuild-schedule.js';
 
@@ -115,7 +115,8 @@ const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
 /**
  * The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined),
- * and while a rebuild is recommended (F007 TS007), the attention icon and a tooltip that says so.
+ * and while a rebuild is recommended (F007 TS007), the attention icon and a tooltip that says so; outside Linked, with
+ * an unfinished rebuild's line after the state's action (or detail line), keeping the state's icon and tooltip (TS014).
  */
 export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection, cloudCopy?: CloudCopySection): MenuView {
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
@@ -125,7 +126,7 @@ export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?:
       disabledLine(statusLine),
       disabledLine(detailLine),
       ...actions,
-      ...(status.state === 'linked' ? [...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)] : []),
+      ...(status.state === 'linked' ? [...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)] : unlinkedCloudCopyItems(cloudCopy)),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },

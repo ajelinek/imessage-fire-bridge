@@ -2,8 +2,8 @@
 // disabled cloud-copy line (a history load's percent, a rebuild's phase and progress or an unfinished one resuming, or
 // up to date), the disabled prompt line while a rebuild is recommended (TS007), "Rebuild Cloud Copy…" (disabled while
 // a rebuild runs, so enabled during a plain load), and the "Rebuild Schedule" submenu of radio items, the saved choice
-// selected, each enabled at all times (also during loads and rebuilds). Pure, so each state is tested without Electron;
-// menu.ts places it.
+// selected, each enabled at all times (also during loads and rebuilds). Outside Linked, only a disabled line saying an
+// unfinished rebuild resumes when linked (TS014). Pure, so each state is tested without Electron; menu.ts places them.
 import type { MenuItemConstructorOptions } from 'electron';
 import type { CloudCopyView } from './history-state.js';
 import type { MenuIntents } from './menu.js';
@@ -13,9 +13,15 @@ import { DEFAULT_SCHEDULE, type RebuildSchedule } from './rebuild-schedule.js';
 export type CloudCopySection = CloudCopyView & { schedule?: RebuildSchedule };
 
 const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
+const RESUMES_WHEN_LINKED = 'Rebuild unfinished: resumes when linked';
 const SCHEDULE_LABELS: Readonly<Record<RebuildSchedule, string>> = { off: 'Off', weekly: 'Weekly', monthly: 'Monthly' };
 // The menu's numbers are formatted for en-US (F007 specs), as "1,104 removed".
 const COUNT_FORMAT = new Intl.NumberFormat('en-US');
+
+/** Outside Linked (TS014): the disabled line saying an unfinished rebuild resumes when linked; none otherwise. */
+export function unlinkedCloudCopyItems(view: CloudCopyView | undefined): MenuItemConstructorOptions[] {
+  return view?.kind === 'unfinished' ? [{ label: RESUMES_WHEN_LINKED, enabled: false }] : [];
+}
 
 /** The section for this view, its schedule selected; none until the history state is known (undefined). */
 export function cloudCopyItems(view: CloudCopySection | undefined, intents: MenuIntents): MenuItemConstructorOptions[] {

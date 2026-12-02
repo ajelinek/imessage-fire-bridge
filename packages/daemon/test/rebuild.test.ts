@@ -28,11 +28,13 @@ import {
   bridgeLogSize,
   cloudCopy,
   cloudCopyLineShown,
+  numberShown,
   rebuildCanBeChosen,
   recordShown,
   registeredClientId,
   RELOADING_LINE,
   remainingBudgetMs,
+  REMOVED_LINE,
   REMOVING,
   UP_TO_DATE,
   waitForUpToDate,
@@ -44,7 +46,6 @@ import { answeredCounts, holdNthAnswer, isWipeCall, PUSH_PROCEDURE, stopAndStart
 const REBUILD_BUDGET_MS = 90_000;
 // The history load, the rebuild's budget and the text after it, with room to spare.
 const TEST_TIMEOUT_MS = 240_000;
-const REMOVED_LINE = /^Rebuilding: removing old copy… ([\d,]+) removed$/;
 const MAX_RELOADING_PERCENT = 99;
 // A wipe call deletes at most this many documents (F007 overview "The wipe procedure").
 const MAX_WIPED_PER_CALL = 400;
@@ -309,5 +310,5 @@ function expectRebuildProgress(shown: ShownSection[], removed: number): void {
 
 /** The number each recorded line of this pattern shows (a removed count, or a percent), in order. */
 function shownNumbers(shown: ShownSection[], pattern: RegExp): number[] {
-  return shown.flatMap(({ line }) => pattern.exec(line ?? '')?.[1] ?? []).map((count) => Number(count.replaceAll(',', '')));
+  return shown.map(({ line }) => numberShown(line, pattern)).filter((shownNumber) => !Number.isNaN(shownNumber));
 }

@@ -73,6 +73,8 @@ export type AlertStandIn = {
   shown: ConfirmAlert[];
   /** The owner chooses this button on the open alert; throws when no open alert has it. */
   choose(button: string): void;
+  /** The owner closes the open alert (presses Escape): it answers, as macOS does, with its cancel button. */
+  close(): void;
 };
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
@@ -221,7 +223,11 @@ export function alertStandIn(): AlertStandIn {
     answer(index);
     answer = undefined;
   }
-  return { confirm, shown, choose };
+  function close(): void {
+    const open = shown.at(-1);
+    choose(open?.buttons[open.cancelId] ?? '');
+  }
+  return { confirm, shown, choose, close };
 }
 
 /** The F002 sign-in for this client: the owner approves on the consent page and the client exchanges its code. */

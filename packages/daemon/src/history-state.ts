@@ -10,9 +10,9 @@
 // up to chat.db's highest ROWID; once the bridge's wipe calls have emptied the cloud copy, its phase is reloading, and
 // it finishes as any load does, clearing its phase. Also the cloud-copy line the menu shows (a load's percent, a
 // rebuild's phase with the documents its wipe removed in this run or the reload's percent, a rebuild resumed from the
-// file as unfinished until its first confirmed wipe call, or the first chunk or load finish the watermark passes, in
-// this run (TS005), or up to date), passed on only when it changes; and whether the rebuild schedule says a rebuild is
-// due, from when the last load finished (TS006).
+// file, or whose last call failed (TS012), as unfinished until its next confirmed wipe or push call, or its load's
+// finish, in this run (TS005, TS013), or up to date), passed on only when it changes; and whether the rebuild schedule
+// says a rebuild is due, from when the last load finished (TS006).
 // History that moved backwards (TS007): each pass checks chat.db against the watermark (its message sequence below it,
 // or the row at it now with another Messages ID than the one saved with it), and if so, one write saves the rebuild
 // prompt, the watermark 0 and a catch-up load (nothing is deleted); a fresh load saves the ROWID it has attempted up to
@@ -29,9 +29,9 @@ import { loadFinishedLine, loadStartedLine, MOVED_BACK_LINE, oldCopyRemovedLine,
 
 /**
  * What the menu's cloud-copy line shows (F007): a history load's whole percent while one runs; while a rebuild runs,
- * unfinished when it was resumed from the file and no wipe call of this run is confirmed yet and the watermark has
- * passed no chunk or load finish, else its wipe with the documents removed in this run (undefined until a wipe call of
- * this run is confirmed), or its reload's whole percent; else up to date.
+ * unfinished when it was resumed from the file or its last call failed (TS012), and no wipe or push call is confirmed
+ * since and its load has not finished (TS013), else its wipe with the documents removed in this run (undefined until a
+ * wipe call of this run is confirmed), or its reload's whole percent; else up to date.
  */
 export type CloudCopyView = (
   | { kind: 'loading' | 'reloading'; percent: number }
@@ -76,6 +76,8 @@ export type HistoryStateOptions = {
   /** Where a load's and a rebuild's transitions are logged (F007 TS008); none when omitted. */
   logger?: Pick<Logger, 'info'>;
 };
+/** Where a bridge's history state is saved: the app's data folder, and the bridge it belongs to. */
+export type StatePlace = Pick<HistoryStateOptions, 'userDataDir' | 'bridgeUrl'>;
 /**
  * Whether the rebuild schedule says a rebuild is due, given when the last load or rebuild finished (none yet:
  * undefined).
@@ -94,8 +96,8 @@ export class HistoryState {
   private shownLine: string | undefined;
   // The documents the rebuild's wipe calls removed in this run (memory only); undefined until one is confirmed.
   private removed: number | undefined;
-  // Whether this run resumed a rebuild from the file and has had no wipe call confirmed, and the watermark has passed
-  // no chunk or load finish, since (memory only).
+  // Whether this run resumed a rebuild from the file, or a rebuild's last call failed, and no wipe or push call has
+  // been confirmed and its load has not finished since (memory only).
   private unfinished = false;
   // When the load or the rebuild's removing phase in progress started or was resumed in this run (memory only), for
   // the duration its end logs.
@@ -144,14 +146,7 @@ export class HistoryState {
 
   /** This bridge's saved state; none for a missing or unreadable file, or another bridge's. */
   saved(): SavedHistory | undefined {
-    const saved = readJsonFile(this.path());
-    const rowid = safeInteger(saved?.['rowid']);
-    if (saved?.['baseUrl'] !== this.options.bridgeUrl.href || rowid === undefined) return undefined;
-    const load = savedLoad(saved);
-    const phase = load && REBUILD_PHASES.find((known) => known === saved['rebuildPhase']);
-    const watermarkId = typeof saved['watermarkMessagesId'] === 'string' ? saved['watermarkMessagesId'] : undefined;
-    const [changedAt, finishedAt] = [saved['changedAt'], saved['lastFinishedAt']].map(safeInteger);
-    return { rowid, watermarkId, changedAt, load, phase, finishedAt, recommended: saved['rebuildRecommended'] === true };
+    return savedHistory(this.options);
   }
 
   /** Sync goes on from this saved state as it was read. Returns the watermark. */
@@ -248,6 +243,16 @@ export class HistoryState {
   }
 
   /**
+   * A wipe or push call failed or was abandoned and waits to retry: while a rebuild runs, it shows as unfinished until
+   * the bridge confirms one of its calls (F007 TS012).
+   */
+  callFailed(): void {
+    if (!this.rebuilding) return;
+    this.unfinished = true;
+    this.publish();
+  }
+
+  /**
    * Whether this ROWID is in the load's backlog (at or below its target), so a row there with no chat link is not
    * waited for.
    */
@@ -258,11 +263,14 @@ export class HistoryState {
 
   /**
    * The bridge confirmed the rows up to this ROWID, whose row has this Messages ID: the watermark passes them (finishing
-   * a load at its target), saved; with alreadyStored, a fresh load's first attempt found messages already stored.
+   * a load at its target), saved; with called, the bridge confirmed a push call over them (rows with nothing to send
+   * need none), so a rebuild no longer shows as unfinished (TS013); with alreadyStored, a fresh load's first attempt
+   * found messages already stored.
    */
-  advance(rowid: number, watermarkId: string | undefined, alreadyStored = false): void {
+  advance(rowid: number, watermarkId: string | undefined, { called = false, alreadyStored = false } = {}): void {
     const state = this.state as History;
     Object.assign(state, { rowid, watermarkId });
+    if (called) this.unfinished = false;
     if (alreadyStored && state.load !== undefined) state.load.alreadyStored = true;
     this.finishIf(state.load !== undefined && rowid >= state.load.target);
   }
@@ -277,17 +285,17 @@ export class HistoryState {
     const { rowid, watermarkId, load, phase, finishedAt, recommended } = this.state as History;
     const loadFields = { loadKind: load?.kind, loadStart: load?.start, target: load?.target, attemptedUpTo: load?.attemptedUpTo, alreadyStored: load?.alreadyStored, rebuildPhase: phase };
     const watermark = { rowid, watermarkMessagesId: watermarkId, changedAt: this.options.changedAt() };
-    writeJsonFile(this.path(), { baseUrl: this.options.bridgeUrl.href, ...watermark, ...loadFields, lastFinishedAt: finishedAt, rebuildRecommended: recommended });
+    writeJsonFile(statePath(this.options), { baseUrl: this.options.bridgeUrl.href, ...watermark, ...loadFields, lastFinishedAt: finishedAt, rebuildRecommended: recommended });
   }
 
   // Ends the load (and a rebuild's reload) when it is done, in the write that saves its finish time, which also turns a
-  // fresh load's already-stored flag into the rebuild prompt; saves either way, and shows the change (a resumed rebuild
-  // no longer shows as unfinished).
+  // fresh load's already-stored flag into the rebuild prompt (and a finished rebuild no longer shows as unfinished);
+  // saves either way, and shows the change.
   private finishIf(done: boolean): void {
     const state = this.state as History;
-    this.unfinished = false;
     const { load } = state;
     const recommended = state.recommended || load?.alreadyStored === true;
+    if (done) this.unfinished = false;
     if (done) Object.assign(state, { load: undefined, phase: undefined, finishedAt: (this.options.now ?? Date.now)(), recommended });
     if (done && load !== undefined) this.options.logger?.info(loadFinishedLine(load.kind, rangeOf(load), Date.now() - this.phaseStartedAtMs));
     this.save();
@@ -315,10 +323,21 @@ export class HistoryState {
     this.shownLine = line;
     this.options.onCloudCopy?.(view);
   }
+}
 
-  private path(): string {
-    return join(this.options.userDataDir, STATE_FILE);
-  }
+/**
+ * This bridge's saved state in this data folder, also read while no sync runs (TS014: a rebuild unfinished outside
+ * Linked); none for a missing or unreadable file, or another bridge's.
+ */
+export function savedHistory(where: StatePlace): SavedHistory | undefined {
+  const saved = readJsonFile(statePath(where));
+  const rowid = safeInteger(saved?.['rowid']);
+  if (saved?.['baseUrl'] !== where.bridgeUrl.href || rowid === undefined) return undefined;
+  const load = savedLoad(saved);
+  const phase = load && REBUILD_PHASES.find((known) => known === saved['rebuildPhase']);
+  const watermarkId = typeof saved['watermarkMessagesId'] === 'string' ? saved['watermarkMessagesId'] : undefined;
+  const [changedAt, finishedAt] = [saved['changedAt'], saved['lastFinishedAt']].map(safeInteger);
+  return { rowid, watermarkId, changedAt, load, phase, finishedAt, recommended: saved['rebuildRecommended'] === true };
 }
 
 /** Whether this saved state is from F005 or F006: no load in progress and none finished, so history was never loaded. */
@@ -332,6 +351,11 @@ export function neverLoaded({ load, finishedAt }: SavedHistory): boolean {
  */
 export function storedFewer(input: PushMessagesInput | undefined, answer: PushMessagesResult | undefined): boolean {
   return (answer?.stored ?? 0) < (input?.messages.length ?? 0);
+}
+
+// The watermark file in the app's data folder.
+function statePath({ userDataDir }: StatePlace): string {
+  return join(userDataDir, STATE_FILE);
 }
 
 // The saved load in progress: its kind, start and target, with a fresh load's attempted-up-to ROWID and already-stored

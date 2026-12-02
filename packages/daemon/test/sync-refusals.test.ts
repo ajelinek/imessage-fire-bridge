@@ -7,81 +7,45 @@
 // is a fixture (sync-call-record's TSM004 setup, with the safety poll lengthened beyond the scenario); the cloud copy
 // is read as an administrator.
 import { expect, test } from 'vitest';
-import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
-import { clientRecordId, connectWith, expectNotSignedIn, jwtPayload, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestRevoke } from '../../function/test/support.js';
+import { API_VERSION, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
+import { jwtPayload, ownerIdToken } from '../../function/test/support.js';
 import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
 import { SENTINEL_LENGTH, Sentinels } from './sentinels.js';
 import {
-  appTestCredential,
-  appTestToken,
-  expectNotPushed,
-  sendSyncCall,
-  sentinelSyncCall,
-  SYNC_CALL_PATH,
-  TEST_TOKEN_LIFETIME_S,
-  wellFormedSyncCall,
-  withRecordedLinkedApp,
-  type SyncCredential,
-} from './sync-call-record.js';
-
-/**
- * The access tokens a row picks its credential from: the app's test token and Claude Code's (for the bridge's MCP
- * address).
- */
-type HeldTokens = { app: string; claudeCode: string };
-/** One row of @TS015's examples: the credential the test's sync call carries, and the answer the bridge gives it. */
-type Refusal = {
-  credential: string;
-  answer: string;
-  credentialFrom: (tokens: HeldTokens) => Promise<SyncCredential>;
-  expectAnswer: (response: Response) => Promise<void>;
-};
-
-const BRIDGE_VERSION = String(API_VERSION);
-
-const notSignedIn = async (response: Response): Promise<void> => expectNotSignedIn(response);
-
-async function apiMismatch(response: Response): Promise<void> {
-  expect(response.status).toBe(INCOMPATIBLE_API_VERSION_STATUS);
-  expect(await response.json()).toMatchObject({ error: INCOMPATIBLE_API_VERSION_ERROR, apiVersion: API_VERSION });
-}
+  API_MISMATCH,
+  apiMismatch,
+  BRIDGE_VERSION,
+  CLAUDE_CODE_REFUSAL,
+  NOT_SIGNED_IN,
+  notSignedIn,
+  REVOKED_APP_REFUSAL,
+  VERSION_BELOW_REFUSAL,
+  type Refusal,
+} from './refusal-support.js';
+import { appTestCredential, appTestToken, expectNotPushed, sendSyncCall, sentinelSyncCall, SYNC_CALL_PATH, wellFormedSyncCall, withRecordedLinkedApp } from './sync-call-record.js';
 
 async function badRequest(response: Response): Promise<void> {
   expect(response.status).toBe(400);
   expect(await response.json()).toMatchObject({ error: 'invalid_request' });
 }
 
+// @TS015's examples: the rows refusal-support shares with F007's refused wipe calls, and F005's own.
 const REFUSALS: Refusal[] = [
   {
     credential: "no access token, at the bridge's API version",
-    answer: 'not signed in (401)',
+    answer: NOT_SIGNED_IN,
     credentialFrom: async () => ({ apiVersion: BRIDGE_VERSION }),
     expectAnswer: notSignedIn,
   },
-  {
-    credential: "Claude Code's access token for the bridge's MCP address, at the bridge's API version",
-    answer: 'not signed in (401)',
-    credentialFrom: async ({ claudeCode }) => ({ accessToken: claudeCode, apiVersion: BRIDGE_VERSION }),
-    expectAnswer: notSignedIn,
-  },
-  {
-    credential: "the access token of an app the owner revoked, at the bridge's API version",
-    answer: 'not signed in (401)',
-    credentialFrom: async ({ app }) => ({ accessToken: await revokedAppToken(app), apiVersion: BRIDGE_VERSION }),
-    expectAnswer: notSignedIn,
-  },
+  CLAUDE_CODE_REFUSAL,
+  REVOKED_APP_REFUSAL,
   {
     credential: "the app's test token, at an API version one above the bridge's",
-    answer: "an API mismatch (409 incompatible_api_version) naming the bridge's version",
+    answer: API_MISMATCH,
     credentialFrom: async ({ app }) => ({ accessToken: app, apiVersion: String(API_VERSION + 1) }),
     expectAnswer: apiMismatch,
   },
-  {
-    credential: "the app's test token, at an API version one below the bridge's",
-    answer: "an API mismatch (409 incompatible_api_version) naming the bridge's version",
-    credentialFrom: async ({ app }) => ({ accessToken: app, apiVersion: String(API_VERSION - 1) }),
-    expectAnswer: apiMismatch,
-  },
+  VERSION_BELOW_REFUSAL,
   {
     credential: "the app's test token, with an API version that is not a whole number",
     answer: 'a bad request (400 invalid_request)',
@@ -212,16 +176,4 @@ function oversizedBody(s: Sentinels): string {
   const body = JSON.stringify(sentinelSyncCall(s, { messages: OVERSIZED_MESSAGES, textLength: MAX_TEXT_LENGTH }));
   expect(Buffer.byteLength(body)).toBeGreaterThan(BODY_LIMIT_BYTES);
   return body;
-}
-
-/**
- * The access token of an app the owner revoked: another app signs in for the bridge's public address, its access token
- * is re-signed to outlast the scenario, and the owner revokes it as the Mac app's menu does (with the app's test
- * token).
- */
-async function revokedAppToken(appToken: string): Promise<string> {
-  const other = await connectWith(await ownerIdToken(), PUBLIC_BASE_URL);
-  const token = await longLivedCopy(other.tokens.access_token, TEST_TOKEN_LIFETIME_S);
-  expect((await requestRevoke(appToken, clientRecordId(other.clientId))).status).toBe(200);
-  return token;
 }

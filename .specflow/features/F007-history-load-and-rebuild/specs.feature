@@ -307,7 +307,7 @@ Feature: History Load and Rebuild
       | removing old copy  | 1st confirmed wipe call of the rebuild | "Rebuilding: removing old copy… <n> removed", n counting only this run's deletes | all came before its first push call                 |
       | reload             | 2nd confirmed push call of the rebuild | "Rebuilding: reloading… <p>%", p at least the percent shown before the stop      | are none                                           |
 
-  @TS011 @errorPath @status_pending
+  @TS011 @errorPath @status_done
   Scenario Outline: When <dismissal>, nothing is deleted and no rebuild starts
     Given the bridge is running on the emulator suite behind its public address
     And Claude Code is connected
@@ -331,7 +331,7 @@ Feature: History Load and Rebuild
       | the owner chooses "Revoke…" in Claude Code's submenu, then "Rebuild Cloud Copy…" from the menu while that alert is open, and then "Cancel" in the open alert | exactly one alert was shown, with the message "Revoke “Claude Code”?", and the app made no revoke call |
       | the owner chooses "Rebuild Cloud Copy…" from the menu, then "Revoke…" in Claude Code's submenu while that alert is open, and then "Cancel" in the open alert | exactly one alert was shown, with the message "Rebuild the cloud copy?", and the app made no revoke call |
 
-  @TS012 @errorPath @status_pending
+  @TS012 @errorPath @status_done
   Scenario Outline: When <failure>, the menu says the rebuild is unfinished while the app retries that call alone, and the rebuild finishes once the bridge answers again
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a small history of 500 texts
@@ -359,7 +359,7 @@ Feature: History Load and Rebuild
       | a wipe call gets no answer                          | the bridge will hold the app's sync calls from the rebuild's 2nd wipe call on                    | "Rebuilding: removing old copy… <n> removed", n counting the documents the 1st wipe call deleted and more |
       | a push call of the reload fails                     | the bridge will answer the app's sync calls with a server error from the rebuild's 2nd push call on | "Rebuilding: reloading… <p>%", p at least the percent shown before the failure |
 
-  @TS013 @edgePath @status_pending
+  @TS013 @edgePath @status_done
   Scenario: After a restart mid-rebuild, the menu says the rebuild is unfinished until the bridge confirms a call, even while the rows it reads carry nothing to send
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds the group "Hiking Crew", whose first rows are 250 group renames, followed by 300 texts
@@ -376,7 +376,7 @@ Feature: History Load and Rebuild
     And within 60 seconds the menu shows "Cloud copy up to date"
     And the cloud copy matches the Mac's Messages database, and "Hiking Crew" has the display name of its last rename
 
-  @TS014 @errorPath @status_pending
+  @TS014 @errorPath @status_done
   Scenario Outline: While the app is <state> with a rebuild unfinished, the menu says it resumes when linked, and once linked again the rebuild finishes
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -408,7 +408,7 @@ Feature: History Load and Rebuild
       | signed out               | the app's registration is revoked at the bridge                  | Signed out                           | The bridge ended this sign-in. | the action "Sign In…"          | the outline envelope                  | the owner chooses "Sign In…" from the menu and signs in with their Google account |
       | at the redeploy status   | the bridge has moved back to an API version one below the app's  | Needs attention: redeploy the bridge | App API v4, bridge API v3.     | the detail line                | the attention envelope                | the bridge is back on the app's API version, and the app's main process is stopped and started again |
 
-  @TS015 @errorPath @status_pending
+  @TS015 @errorPath @status_done
   Scenario Outline: A wipe call made with <credential> is refused as <answer> and deletes nothing, while the app keeps syncing
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

@@ -2,7 +2,8 @@
 // the owner sees it (lines, whether each can be chosen, whether a radio item is selected, submenus, icon, tooltip), and
 // choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it (or
 // anything else read from the menu then), whether "Rebuild Cloud Copy…" can be chosen, the "Rebuild Schedule" submenu
-// with its selected choice, the cloud-copy section's lines and whether the rebuild prompt line shows.
+// with its selected choice, the cloud-copy section's lines, whether the rebuild prompt line shows, and the line outside
+// Linked while a rebuild is unfinished.
 // support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
@@ -45,6 +46,12 @@ export const REMOVING = 'Rebuilding: removing old copy…';
 export const LOADING_LINE = /^Loading history… (\d+)%$/;
 /** The cloud-copy line while a rebuild reloads the history (F007); capture group 1 is the percent. */
 export const RELOADING_LINE = /^Rebuilding: reloading… (\d+)%$/;
+/** The cloud-copy line while a rebuild removes the old copy, with a count (F007); capture group 1 is the en-US formatted count. */
+export const REMOVED_LINE = /^Rebuilding: removing old copy… ([\d,]+) removed$/;
+/** The number a cloud-copy line of this pattern shows in capture group 1 (a removed count, or a percent); NaN for a line of another kind. */
+export function numberShown(line: string | undefined, pattern: RegExp): number {
+  return Number((pattern.exec(line ?? '')?.[1] ?? 'NaN').replaceAll(',', ''));
+}
 /** The Linked menu's cloud-copy section when the cloud copy is up to date (F007), after the Bridge line's separator. */
 export const UP_TO_DATE_LINES: MenuLine[] = [
   { line: UP_TO_DATE, canBeChosen: false },
@@ -57,6 +64,8 @@ const CLOUD_COPY_LINE =
   /^(?:Loading history… \d+%|Rebuilding: removing old copy…(?: [\d,]+ removed)?|Rebuilding: reloading… \d+%|Rebuild unfinished: resuming…|Cloud copy up to date)$/;
 /** The Linked menu's prompt line while a rebuild is recommended (F007 overview "Menu"). */
 export const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
+/** The menu's line outside Linked while a rebuild is unfinished (F007 overview "Outside Linked", TS014). */
+export const RESUMES_WHEN_LINKED = 'Rebuild unfinished: resumes when linked';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */

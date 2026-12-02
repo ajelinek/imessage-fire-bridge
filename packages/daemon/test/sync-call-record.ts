@@ -5,7 +5,8 @@
 // (answerWith: with an HTTP error, or held: accepted and never answered or passed on), or have the stand-in itself
 // answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through
 // unrecorded. F007 adds each call's procedure (sync.pushMessages or sync.wipe) and when it was answered, and an answer
-// the stand-in keeps from the app until the test releases it (holdAnswer, holdNthAnswer). Also TSM004's setup for a scenario that
+// the stand-in keeps from the app until the test releases it (holdAnswer, holdNthAnswer), and the failing or held
+// answers from the nth call of a procedure on (answerFromNth). Also TSM004's setup for a scenario that
 // reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart,
 // tenSecondsAfterLinked), a replay's setback of the app's saved watermark (rewindWatermark), a first start's
 // replacement of it (replaceWatermark), and the sync calls a test sends straight to the bridge as the app
@@ -143,14 +144,14 @@ export type RecordedLinkedApp = {
  * stand-in and the outage retry shortened (as in F005's TS012, so the app recovers from the stand-in's outages within
  * the scenario), and the scenario's own sync settings (`messageSync`, e.g. a shortened sync call timeout) and Messages
  * database (`chatDb`, e.g. an older macOS's missing columns), and what it does before the app first links
- * (`beforeLink`: the rows it writes then, which F007's first-run load stores, what it starts watching on the app, and
- * how the app's first sync calls are answered).
+ * (`beforeLink`: the rows it writes then, which F007's first-run load stores, what it starts watching on the app, how
+ * the app's first sync calls are answered, and the apps it connects first, awaited before the link).
  */
 export async function withRecordedLinkedApp(
   body: (setup: RecordedLinkedApp) => Promise<void>,
   messageSync: Partial<MessageSyncPaths> = {},
   chatDb: FixtureMessagesOptions = {},
-  beforeLink: (mac: MacFixture, jane: FixtureChat, launched: LaunchedApp, syncCalls: SyncCallRecord) => void = () => undefined,
+  beforeLink: (mac: MacFixture, jane: FixtureChat, launched: LaunchedApp, syncCalls: SyncCallRecord) => void | Promise<void> = () => undefined,
 ): Promise<void> {
   await clearCloudCopy();
   const bridge = await switchableBridge();
@@ -166,7 +167,7 @@ export async function withRecordedLinkedApp(
       confirm: alerts.confirm,
     };
     await withLaunchedApp(async (launched, keychain) => {
-      beforeLink(mac, jane, launched, syncCalls);
+      await beforeLink(mac, jane, launched, syncCalls);
       await linkOwner(launched);
       await body({ mac, jane, syncCalls, bridge, alerts, launched, keychain, options });
     }, options);
@@ -323,6 +324,18 @@ export function holdNthAnswer(syncCalls: SyncCallRecord, procedure: string, nth:
   return answer;
 }
 
+/**
+ * Has the stand-in answer every sync call of the app's with this answer (an HTTP status, or HELD) from its nth call of
+ * this procedure from now on (F007's "from the rebuild's <n>th <kind> call on"); the calls before it pass on.
+ */
+export function answerFromNth(syncCalls: SyncCallRecord, procedure: string, nth: number, answer: number | typeof HELD): void {
+  let made = 0;
+  syncCalls.answerWith((_index, call) => {
+    if (call.procedure === procedure) made += 1;
+    return made >= nth ? answer : undefined;
+  });
+}
+
 // The ROWIDs of the messages a sync call's body carries (sync.pushMessages' input, as the app's tRPC client sends it;
 // a wipe call carries no body).
 function carriedRowids(body: string): number[] {
@@ -345,11 +358,11 @@ export async function appTestCredential(keychain: TestKeychain): Promise<SyncCre
 }
 
 /**
- * Sends this sync.pushMessages body straight to the bridge's public address, as the app's tRPC client does, with this
- * credential.
+ * Sends this sync.pushMessages body (or this procedure's, e.g. a sync.wipe call's empty one) straight to the bridge's
+ * public address, as the app's tRPC client does, with this credential.
  */
-export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: string): Promise<Response> {
-  return fetch(new URL(SYNC_CALL_PATH, PUBLIC_BASE_URL), {
+export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: string, procedure = PUSH_PROCEDURE): Promise<Response> {
+  return fetch(new URL(`${TRPC_PATH_PREFIX}${procedure}`, PUBLIC_BASE_URL), {
     method: 'POST',
     headers: { 'content-type': 'application/json', [API_VERSION_HEADER]: apiVersion, ...(accessToken && { authorization: `Bearer ${accessToken}` }) },
     body,

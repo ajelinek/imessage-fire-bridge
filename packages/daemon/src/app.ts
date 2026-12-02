@@ -97,7 +97,7 @@ export class BridgeApp {
     return this.connectedAppsSection.revoking;
   }
 
-  /** What the menu's cloud-copy line shows while linked (F007); undefined until the sync's history state is known. */
+  /** What the menu's cloud-copy line shows (F007): see LinkedSync.cloudCopy, also outside Linked (TS014). */
   get cloudCopy(): CloudCopyView | undefined {
     return this.messageSync.cloudCopy;
   }
