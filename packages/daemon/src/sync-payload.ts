@@ -1,8 +1,9 @@
 // What live message sync (F005, sync.ts) sends for chat.db's rows: each row's stored services and text, each tapback's
 // reaction on its message (F006), and one sync call's input (sync.pushMessages) of messages, their chats and those
 // reactions, or (F006, sync-changes.ts) of updates to stored messages (edits, unsends and receipts), within the call
-// body's byte limit. Nothing here logs.
-import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
+// body's byte limit, within the bridge's insert limits (Q1: a handle it would refuse is left out, a name over its limit
+// is cut, a chat keeps its first participants, each counted for the log). Nothing here logs.
+import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
 import type { ChatDb, ChatDbRow } from './chat-db.js';
@@ -35,6 +36,15 @@ type ReplyLink = { storedReplyToGuid: string | null; replyWithheld: boolean };
 type StoredState = { text: string | null; isOtp: boolean; editedAt?: number; retractedAt?: number; deliveredAt?: number; readAt?: number };
 /** One item a call may carry: the bytes it adds to the call's body, and how it is put in the call once it fits. */
 type CallItem = { bytes: number; add(): void };
+/**
+ * What one message a call carries left out or cut to the bridge's insert limits (Q1), with its chat when the call
+ * carries that chat for it: its sender's handle, the names cut, and the chat's participants left out.
+ */
+export type RowTrims = { rowid: number; handles: number; names: number; participants: number };
+/** One call (sync.pushMessages's input), and what each of its messages left out or cut to the bridge's limits. */
+export type PushCall = { input: PushMessagesInput; trims: RowTrims[] };
+/** A Contacts name for a handle, cut to the bridge's limit. */
+type NameFor = (handle: string) => string | null;
 
 // A call's body (its input as JSON, in UTF-8, as the app's tRPC client sends it) is at most 1 MiB.
 const MAX_CALL_BODY_BYTES = 1_048_576;
@@ -57,26 +67,30 @@ const TARGET_PREFIX = /^(?:p:\d+\/|bp:)/;
  * One call: the first of these messages and reactions, in order, whose call body stays within the limit (always at
  * least one), and each of their messages' chats, with the chat's newest sentAt in the call (reactions only when there
  * are tapback rows); namesUnknown when the Contacts couldn't be read, so the bridge keeps the names it has. The body is
- * counted as it grows (callBytesAdded).
+ * counted as it grows (callBytesAdded). Each message's trims are counted as it and its chat are built.
  */
-export function pushInput(rows: (SentRow | ReactionRow)[], chatDb: ChatDb, names: ContactNames): PushMessagesInput {
+export function pushInput(rows: (SentRow | ReactionRow)[], chatDb: ChatDb, names: ContactNames): PushCall {
   const reactions: SyncedReaction[] = [];
   const input: PushMessagesInput = { messages: [], chats: [], ...(rows.some(isReactionRow) ? { reactions } : {}), ...(names.readable ? {} : { namesUnknown: true }) };
+  const trims: RowTrims[] = [];
   const chats = new Map<string, SyncedChat>();
   const messageItem = (row: SentRow): CallItem => {
-    const message = syncedMessage(row, names);
+    const rowTrims = { rowid: row.rowid, handles: senderLeftOut(row) ? 1 : 0, names: 0, participants: 0 };
+    const nameFor = cutNames(names, rowTrims);
+    const message = syncedMessage(row, nameFor);
     const known = chats.get(row.chatGuid);
-    const chat = known ?? syncedChat(row, chatDb.participants(row.chatId).map(storedHandle), names);
+    const chat = known ?? syncedChat(row, chatDb.participants(row.chatId), nameFor, rowTrims);
     const add = (): void => {
       chat.lastMessageAt = Math.max(chat.lastMessageAt ?? 0, row.sentAt ?? 0) || null;
       chats.set(row.chatGuid, chat);
       input.messages.push(message);
+      trims.push(rowTrims);
     };
     return { bytes: callBytesAdded(message, chat, known === undefined), add };
   };
   fillCall(input, rows, (row) => (isReactionRow(row) ? listItem(reactions, row.reaction) : messageItem(row)));
   input.chats = [...chats.values()];
-  return input;
+  return { input, trims };
 }
 
 /**
@@ -118,9 +132,8 @@ function isReactionRow(row: SentRow | ReactionRow): row is ReactionRow {
 // Whether the bridge takes a reaction's Messages ID (a document id), sender and emoji (when it has one): each non-empty
 // and within its limit.
 function withinLimits({ messageGuid, from, emoji }: SyncedReaction): boolean {
-  const limits: [string, number][] = [[from, MAX_HANDLE_LENGTH]];
-  if (emoji !== undefined) limits.push([emoji, MAX_EMOJI_LENGTH]);
-  return isDocumentId(messageGuid) && limits.every(([value, max]) => value.length > 0 && value.length <= max);
+  const emojiTaken = emoji === undefined || (emoji.length > 0 && emoji.length <= MAX_EMOJI_LENGTH);
+  return isDocumentId(messageGuid) && isHandle(from) && emojiTaken;
 }
 
 // Whether the bridge takes this Messages ID as a document id: non-empty, within its limit, and no "/".
@@ -185,7 +198,7 @@ function jsonBytes(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value));
 }
 
-function syncedMessage(row: SentRow, names: ContactNames): SyncedMessage {
+function syncedMessage(row: SentRow, nameFor: NameFor): SyncedMessage {
   const senderHandle = senderOf(row);
   return {
     messageGuid: row.guid,
@@ -193,7 +206,7 @@ function syncedMessage(row: SentRow, names: ContactNames): SyncedMessage {
     rowid: row.rowid,
     isFromMe: row.isFromMe !== 0,
     senderHandle,
-    senderName: senderHandle === null ? null : names.nameFor(senderHandle),
+    senderName: senderHandle === null ? null : nameFor(senderHandle),
     service: row.messageService,
     ...messageState(row, senderHandle),
     replyToGuid: row.storedReplyToGuid,
@@ -205,9 +218,38 @@ function syncedMessage(row: SentRow, names: ContactNames): SyncedMessage {
 }
 
 // The message's sender as stored: the owner's own messages carry none (Messages still sets the other person's handle on
-// them).
-function senderOf({ isFromMe, handle }: ChatDbRow): string | null {
-  return isFromMe !== 0 || handle === null ? null : storedHandle(handle);
+// them), nor does one whose handle the bridge would refuse (left out).
+function senderOf(row: ChatDbRow): string | null {
+  return row.isFromMe !== 0 || row.handle === null || senderLeftOut(row) ? null : storedHandle(row.handle);
+}
+
+// Whether this row's sender has a handle the bridge would refuse as stored, so it is left out (Q1).
+function senderLeftOut({ isFromMe, handle }: ChatDbRow): boolean {
+  return isFromMe === 0 && handle !== null && !isHandle(storedHandle(handle));
+}
+
+// Whether the bridge takes this handle (as stored: lowercasing can lengthen an email): non-empty and within its limit.
+function isHandle(handle: string): boolean {
+  return handle.length > 0 && handle.length <= MAX_HANDLE_LENGTH;
+}
+
+// The Contacts names, each cut to the bridge's limit and counted in these trims when cut (Q1).
+function cutNames(names: ContactNames, trims: RowTrims): NameFor {
+  return (handle) => cutName(names.nameFor(handle), trims);
+}
+
+// A name within the bridge's limit: one over it is cut to its first MAX_NAME_LENGTH UTF-16 code units (one fewer when
+// the cut would split a surrogate pair) and counted.
+function cutName(name: string | null, trims: RowTrims): string | null {
+  if (name === null || name.length <= MAX_NAME_LENGTH) return name;
+  trims.names += 1;
+  const splitsPair = isHighSurrogate(name.charCodeAt(MAX_NAME_LENGTH - 1));
+  return name.slice(0, splitsPair ? MAX_NAME_LENGTH - 1 : MAX_NAME_LENGTH);
+}
+
+// Whether this UTF-16 code unit starts a surrogate pair.
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff;
 }
 
 // A handle as the cloud copy stores it: chat.db's handle.id, with an email (it holds an @) lowercased; phones as-is.
@@ -269,17 +311,21 @@ function unsentAtOf({ text, attributedBody, editedAt, retractedAt }: ChatDbRow):
   return retractedAt ?? (emptied ? editedAt : null);
 }
 
-// A group is named by its own name; a one-to-one chat by the other person's Contacts name.
-function syncedChat(row: SentRow, handles: string[], names: ContactNames): SyncedChat {
+// A group is named by its own name; a one-to-one chat by the other person's Contacts name; either cut to the bridge's
+// limit. Its participants are chat.db's handles (as read, in handle order), as stored, that the bridge takes, up to its
+// limit; the rest are left out and counted in these trims (Q1).
+function syncedChat(row: SentRow, chatDbHandles: string[], nameFor: NameFor, trims: RowTrims): SyncedChat {
   const isGroup = row.chatStyle === GROUP_STYLE;
+  const handles = chatDbHandles.map(storedHandle).filter(isHandle).slice(0, MAX_PARTICIPANTS);
+  trims.participants += chatDbHandles.length - handles.length;
   const [onlyHandle] = handles;
-  const displayName = isGroup ? row.chatName || null : onlyHandle === undefined ? null : names.nameFor(onlyHandle);
+  const displayName = isGroup ? cutName(row.chatName || null, trims) : onlyHandle === undefined ? null : nameFor(onlyHandle);
   return {
     chatGuid: row.chatGuid,
     service: row.chatStoredService,
     isGroup,
     displayName,
-    participants: handles.map((handle) => ({ handle, name: names.nameFor(handle) })),
+    participants: handles.map((handle) => ({ handle, name: nameFor(handle) })),
     participantHandles: handles,
     lastMessageAt: null,
   };

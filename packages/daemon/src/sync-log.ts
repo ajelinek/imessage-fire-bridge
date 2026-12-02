@@ -3,7 +3,7 @@
 // handles, names, GUIDs or emoji.
 import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
 import type { ChatDbRow } from './chat-db.js';
-import type { SentRow } from './sync-payload.js';
+import type { RowTrims, SentRow } from './sync-payload.js';
 
 /** The first and last ROWIDs a call covers. */
 export type RowRange = { firstRowid: number; lastRowid: number };
@@ -52,6 +52,24 @@ export function withheldLines(rows: SentRow[]): string[] {
     [rows.filter((row) => row.replyWithheld), 'reply without the message it answers', 'replies without the messages they answer'],
   ];
   return withheld.flatMap(([withheldRows, one, many]) => (withheldRows.length === 0 ? [] : [`message sync stored ${counted(withheldRows.length, one, many)}: rows ${rowidsOf(withheldRows)}`]));
+}
+
+/**
+ * A message whose sender's handle the bridge would refuse, a name over its limit, or a chat's participants beyond its
+ * limits (Q1) are left out or cut, so the message never stalls sync; each kind is counted, with the ROWIDs of the
+ * messages it was left out or cut for (none: no line).
+ */
+export function trimmedLines(trims: RowTrims[]): string[] {
+  const kinds: [Exclude<keyof RowTrims, 'rowid'>, string, string, string][] = [
+    ['handles', 'left out', 'handle', 'the bridge would refuse'],
+    ['names', 'cut', 'name', "to the bridge's limit"],
+    ['participants', 'left out', 'participant', 'the bridge would refuse'],
+  ];
+  return kinds.flatMap(([kind, done, one, why]) => {
+    const trimmed = trims.filter((rowTrims) => rowTrims[kind] > 0);
+    const count = trimmed.reduce((sum, rowTrims) => sum + rowTrims[kind], 0);
+    return count === 0 ? [] : [`message sync ${done} ${counted(count, one, kind)} ${why}: rows ${rowidsOf(trimmed)}`];
+  });
 }
 
 /** A ROWID range, as "rows 12-15". */

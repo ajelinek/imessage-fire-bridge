@@ -16,6 +16,11 @@ export const MAX_TEXT_LENGTH = 100_000;
 export const MAX_DOCUMENT_ID_LENGTH = 1_500;
 export const MAX_HANDLE_LENGTH = 320;
 export const MAX_EMOJI_LENGTH = 32;
+// The longest name (a chat's displayName, a sender's or participant's Contacts name) the bridge accepts, in UTF-16 code
+// units, and the most participants a chat carries (far above any group chat's member count); the app cuts a longer
+// name and keeps a chat's first participants (Q1).
+export const MAX_NAME_LENGTH = 1_000;
+export const MAX_PARTICIPANTS = 200;
 // One call carries at most this many messages and chats (D02: chunks of up to 200), so its batch stays under 400
 // writes.
 export const MAX_MESSAGES_PER_CALL = 200;

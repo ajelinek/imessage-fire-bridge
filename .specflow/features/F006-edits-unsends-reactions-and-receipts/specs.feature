@@ -634,7 +634,7 @@ Feature: Edits, Unsends, Reactions and Receipts
   # TSM008: A Row the Bridge Would Refuse No Longer Stalls Sync
   #---------------------------------------------------------------------------
 
-  @TS025 @errorPath @status_pending
+  @TS025 @errorPath @status_done
   Scenario Outline: A text <row> is stored with <stored>, counted with no content, and the next text after it syncs within seconds
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"

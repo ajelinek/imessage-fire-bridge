@@ -22,7 +22,7 @@ import { ContactsBook } from './contacts.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
-import { pushedLine, rowsOf, skippedLines, unlinkedLines, withheldLines, type RowRange } from './sync-log.js';
+import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, withheldLines, type RowRange } from './sync-log.js';
 import { isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
 /** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
@@ -52,8 +52,8 @@ export type MessageSyncOptions = MessageSyncPaths & {
 };
 /**
  * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
- * messages and the rows of the messages it sends, and its skipped and withheld count lines, logged once that call is
- * confirmed.
+ * messages and the rows of the messages it sends, and its skipped, withheld and trimmed count lines, logged once that
+ * call is confirmed.
  */
 type Chunk = RowRange & { more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; lines: string[] };
 /** How a pass (or one of its calls) ended: confirmed, failed, or abandoned at the sync call timeout. */
@@ -291,7 +291,8 @@ export class MessageSync {
     const linked = rows.filter(isLinked).filter(isMessageRow);
     const messages = linked.flatMap((row) => sentRow(row) ?? []);
     const items = [...messages, ...rows.flatMap((row) => reactionRow(row) ?? [])].sort((a, b) => a.rowid - b.rowid);
-    const input = items.length > 0 ? pushInput(items, chatDb, this.contacts.current()) : undefined;
+    const call = items.length > 0 ? pushInput(items, chatDb, this.contacts.current()) : undefined;
+    const input = call?.input;
     const sentMessageCount = input?.messages.length ?? 0;
     const sentReactionCount = input?.reactions?.length ?? 0;
     const sent = items.slice(0, sentMessageCount + sentReactionCount);
@@ -305,6 +306,7 @@ export class MessageSync {
       ...skippedLines(rows.filter((row) => isTapback(row) && covered(row)).length - sentReactionCount, "beyond the bridge's limits", range, 'tapback'),
       ...unlinkedLines(rows.filter((row) => isUnlinked(row) && covered(row))),
       ...withheldLines(sentMessages),
+      ...trimmedLines(call?.trims ?? []),
     ];
     return { ...range, more: cut || more, input, sentMessages, lines };
   }

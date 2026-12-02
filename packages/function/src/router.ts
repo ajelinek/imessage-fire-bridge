@@ -7,7 +7,7 @@
 // write (message-store.ts).
 import { initTRPC } from '@trpc/server';
 import { z } from 'zod';
-import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_TEXT_LENGTH } from './api-contract.js';
+import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from './api-contract.js';
 import { storeMessages, type Stored } from './message-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
@@ -20,8 +20,6 @@ export type SyncedReaction = NonNullable<PushMessagesInput['reactions']>[number]
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 
-// Far above any group chat's member count.
-const MAX_PARTICIPANTS = 200;
 // Firestore document ids: never a path separator.
 const documentId = z
   .string()
@@ -29,7 +27,7 @@ const documentId = z
   .max(MAX_DOCUMENT_ID_LENGTH)
   .refine((id) => !id.includes('/'));
 const handle = z.string().min(1).max(MAX_HANDLE_LENGTH);
-const name = z.string().max(1_000).nullable();
+const name = z.string().max(MAX_NAME_LENGTH).nullable();
 const service = z.enum(['iMessage', 'SMS', 'MMS', 'RCS']);
 // Times are epoch milliseconds; null when chat.db has none.
 const time = z.number().int().nonnegative();
