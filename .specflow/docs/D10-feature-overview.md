@@ -90,7 +90,7 @@ New texts on the Mac appear in the cloud copy within seconds, decoded and labell
 
 ---
 
-### 🔵 F006 — Edits, Unsends, Reactions and Receipts
+### 🟢 F006 — Edits, Unsends, Reactions and Receipts
 
 Changes to an existing message update its cloud copy instead of creating new ones.
 
