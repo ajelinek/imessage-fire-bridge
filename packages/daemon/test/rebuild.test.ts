@@ -11,11 +11,13 @@
 // unfinished and finishes it.
 import { expect, test, vi } from 'vitest';
 import {
+  chooseRebuildInAlert,
   expectCloudCopyRebuilt,
+  expectNewTextSyncedOnce,
   expectOtherRecordsUnchanged,
   heldAfterConfirmedCalls,
-  withHistoryLoaded,
   wipedCountsLogged,
+  withHistoryLoaded,
   withOutboxListener,
   writeOtherRecords,
   writeStrayDocuments,
@@ -24,41 +26,28 @@ import {
 } from './history-support.js';
 import {
   bridgeLogSize,
-  chooseFromMenu,
   cloudCopy,
   cloudCopyLineShown,
   rebuildCanBeChosen,
-  REBUILD_ITEM,
   recordShown,
   registeredClientId,
+  RELOADING_LINE,
   remainingBudgetMs,
-  syncedWithinBudget,
-  type AlertStandIn,
+  REMOVING,
+  UP_TO_DATE,
+  waitForUpToDate,
   type LaunchedApp,
 } from './support.js';
-import { answeredCounts, holdAnswer, PUSH_PROCEDURE, stopAndStart, WIPE_PROCEDURE, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
+import { answeredCounts, holdAnswer, isWipeCall, PUSH_PROCEDURE, stopAndStart, WIPE_PROCEDURE, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 
 // From choosing Rebuild, the menu shows the cloud copy up to date within this long.
 const REBUILD_BUDGET_MS = 90_000;
 // The history load, the rebuild's budget and the text after it, with room to spare.
 const TEST_TIMEOUT_MS = 240_000;
-const UP_TO_DATE = 'Cloud copy up to date';
-const REMOVING = 'Rebuilding: removing old copy…';
 const REMOVED_LINE = /^Rebuilding: removing old copy… ([\d,]+) removed$/;
-const RELOADING_LINE = /^Rebuilding: reloading… (\d+)%$/;
 const MAX_RELOADING_PERCENT = 99;
 // A wipe call deletes at most this many documents (F007 overview "The wipe procedure").
 const MAX_WIPED_PER_CALL = 400;
-// The rebuild alert (F007 overview "Rebuild alert").
-const REBUILD_ALERT = {
-  type: 'warning',
-  message: 'Rebuild the cloud copy?',
-  detail:
-    'Every message and chat in the cloud copy is deleted, then loaded again from this Mac. This takes a few minutes, and the copy is empty or incomplete until it finishes. Send requests, settings, the trusted list and connected apps are not changed.',
-  buttons: ['Cancel', 'Rebuild'],
-  defaultId: 0,
-  cancelId: 0,
-};
 // The app's 2nd wipe call of the rebuild is the one whose answer is held.
 const HELD_WIPE_CALL = 2;
 // The first cloud-copy line after a start that finds a rebuild unfinished (TS005).
@@ -95,6 +84,8 @@ const REBUILD_STOPS: RebuildStop[] = [
     procedure: WIPE_PROCEDURE,
     confirmed: 1,
     expectNextLine: expectRemovingResumed,
+    // This stop reuses TS004's stricter expectWipesFirst on purpose. It holds for the fixture: after one confirmed wipe
+    // of at most 400 documents about 700 of about 1,100 remain, so at least two more wipe calls follow.
     expectWipeCalls: (calls) => void expectWipesFirst(calls),
   },
   {
@@ -103,7 +94,7 @@ const REBUILD_STOPS: RebuildStop[] = [
     procedure: PUSH_PROCEDURE,
     confirmed: 2,
     expectNextLine: expectReloadingResumed,
-    expectWipeCalls: (calls) => expect(calls.filter(({ procedure }) => procedure === WIPE_PROCEDURE)).toEqual([]),
+    expectWipeCalls: (calls) => expect(calls.filter(isWipeCall)).toEqual([]),
   },
 ];
 
@@ -171,7 +162,7 @@ test.each(REBUILD_STOPS)(
             await vi.waitFor(() => expect(shown.length).toBeGreaterThan(1), { timeout: remainingBudgetMs(resumedAtMs, REBUILD_BUDGET_MS), interval: 50 });
             expect(shown[0]).toEqual({ line: UNFINISHED, rebuildCanBeChosen: false });
             // And within 90 seconds the menu shows "Cloud copy up to date".
-            await vi.waitFor(() => expect(cloudCopyLineShown(restarted.app)).toBe(UP_TO_DATE), { timeout: remainingBudgetMs(resumedAtMs, REBUILD_BUDGET_MS), interval: 50 });
+            await waitForUpToDate(restarted.app, remainingBudgetMs(resumedAtMs, REBUILD_BUDGET_MS));
             // And the next cloud-copy line the menu shows is <resumed line>.
             const calls = syncCalls.calls.slice(callsFrom);
             stop.expectNextLine({ shownBeforeStop, shown, calls });
@@ -201,24 +192,22 @@ async function rebuildFromMenu({ launched: { app }, alerts, syncCalls, history, 
   const [storedMessages, storedChats] = await Promise.all([cloudCopy('messages'), cloudCopy('chats')]);
   const logOffset = await bridgeLogSize();
   // When the owner chooses "Rebuild Cloud Copy…" from the menu.
-  const rebuilding = chooseFromMenu(app, REBUILD_ITEM);
   // Then a confirmation alert of type warning shows the message "Rebuild the cloud copy?".
   // And its detail reads "Every message and chat in the cloud copy is deleted, then loaded again from this Mac. …".
   // And its buttons are "Cancel", the default and cancel button, and "Rebuild".
-  await expectRebuildAlert(alerts);
   // When the owner chooses "Rebuild".
+  let callsBefore = 0;
+  const { chosenAtMs, setup: answer } = await chooseRebuildInAlert(app, alerts, () => {
+    callsBefore = syncCalls.calls.length;
+    return holdWipeAnswer(syncCalls, HELD_WIPE_CALL);
+  });
   // And "+15551234567" texts the owner "During the rebuild" while the bridge's answer to the app's 2nd wipe call is
   // held, and that answer is then released.
-  const callsBefore = syncCalls.calls.length;
-  const answer = holdWipeAnswer(syncCalls, HELD_WIPE_CALL);
-  const chosenAtMs = Date.now();
-  alerts.choose('Rebuild');
-  await rebuilding;
   await answer.reached;
   history.text(jane, { text: 'During the rebuild' });
   answer.release();
   // Then within 90 seconds the menu shows "Cloud copy up to date".
-  await vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: remainingBudgetMs(chosenAtMs, REBUILD_BUDGET_MS), interval: 50 });
+  await waitForUpToDate(app, remainingBudgetMs(chosenAtMs, REBUILD_BUDGET_MS));
   return { removed: storedMessages.size + storedChats.size, rebuildCalls: syncCalls.calls.slice(callsBefore), shown, logOffset };
 }
 
@@ -229,11 +218,7 @@ async function rebuildFromMenu({ launched: { app }, alerts, syncCalls, history, 
  */
 async function rebuildUntilStopped({ launched: { app }, alerts, syncCalls }: LoadedHistory, { procedure, confirmed }: RebuildStop): Promise<ShownSection[]> {
   const shown = recordShownSections(app);
-  const rebuilding = chooseFromMenu(app, REBUILD_ITEM);
-  await expectRebuildAlert(alerts);
-  const held = heldAfterConfirmedCalls(syncCalls, confirmed, REBUILD_BUDGET_MS, procedure);
-  alerts.choose('Rebuild');
-  await rebuilding;
+  const { setup: held } = await chooseRebuildInAlert(app, alerts, () => heldAfterConfirmedCalls(syncCalls, confirmed, REBUILD_BUDGET_MS, procedure));
   await held;
   return [...shown];
 }
@@ -258,21 +243,13 @@ async function expectRebuildRecorded({ keychain }: LoadedHistory, { removed, reb
  * After the rebuild, live sync goes on: a new text is stored within 5 seconds, exactly once, and the menu shows the
  * cloud copy up to date with "Rebuild Cloud Copy…" enabled again.
  */
-async function expectSyncingAfterRebuild({ launched: { app }, history, jane }: LoadedHistory): Promise<void> {
+async function expectSyncingAfterRebuild(loaded: LoadedHistory): Promise<void> {
+  const { app } = loaded.launched;
   // When "+15551234567" texts the owner "After the rebuild".
-  const after = history.text(jane, { text: 'After the rebuild' });
   // Then within 5 seconds the cloud copy holds "After the rebuild" exactly once.
-  await syncedWithinBudget('messages', after.guid, after.writtenAtMs);
-  const texts = [...(await cloudCopy('messages')).values()].filter(({ text }) => text === 'After the rebuild');
-  expect(texts).toHaveLength(1);
+  await expectNewTextSyncedOnce(loaded, 'After the rebuild');
   // And the menu shows "Cloud copy up to date" and "Rebuild Cloud Copy…" can be chosen again.
   expect([cloudCopyLineShown(app), rebuildCanBeChosen(app)]).toEqual([UP_TO_DATE, true]);
-}
-
-/** The rebuild alert, shown once, as the overview words it. */
-async function expectRebuildAlert(alerts: AlertStandIn): Promise<void> {
-  await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
-  expect(alerts.shown[0]).toEqual(REBUILD_ALERT);
 }
 
 /** Has the stand-in keep the bridge's answer to the app's nth wipe call from now on, until it is released. */
@@ -289,7 +266,7 @@ function holdWipeAnswer(syncCalls: SyncCallRecord, nth: number): ReturnType<type
  * this run's deletes count.
  */
 function expectRemovingResumed({ shown, calls }: ResumedRecord): void {
-  const deleted = calls.filter(({ procedure }) => procedure === WIPE_PROCEDURE).map((call) => answeredCounts(call)['deleted'] ?? 0);
+  const deleted = calls.filter(isWipeCall).map((call) => answeredCounts(call)['deleted'] ?? 0);
   expect(shown[1]?.line).toBe(`${REMOVING} ${(deleted[0] ?? 0).toLocaleString(COUNT_LOCALE)} removed`);
   expect(shownNumbers(shown, REMOVED_LINE).at(-1)).toBe(deleted.reduce((sum, count) => sum + count, 0));
 }
@@ -310,7 +287,7 @@ function expectReloadingResumed({ shownBeforeStop, shown }: ResumedRecord): void
  * every one before the first push call. Gives the wipe calls.
  */
 function expectWipesFirst(calls: SyncCall[]): SyncCall[] {
-  const wipes = calls.filter(({ procedure }) => procedure === WIPE_PROCEDURE);
+  const wipes = calls.filter(isWipeCall);
   const firstPush = calls.findIndex(({ procedure }) => procedure === PUSH_PROCEDURE);
   expect(wipes.length).toBeGreaterThan(1);
   expect(calls.slice(0, firstPush)).toEqual(wipes);

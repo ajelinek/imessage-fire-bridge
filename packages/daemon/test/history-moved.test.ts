@@ -9,23 +9,25 @@
 // copy (menu-support's recordShown); the cloud copy is compared with the one the fixture's rows should give
 // (HistoryWriter).
 import { expect, test, vi } from 'vitest';
-import { withHistoryLoaded, type LoadedHistory } from './history-support.js';
+import { chooseRebuildInAlert, expectNewTextSyncedOnce, withHistoryLoaded, type LoadedHistory } from './history-support.js';
 import {
-  chooseFromMenu,
   cloudCopy,
   cloudCopyLineShown,
   cloudCopySectionShown,
+  LOADING_LINE,
   menuIconShown,
   menuShown,
   rebuildCanBeChosen,
-  rebuildPromptShown,
-  recordShown,
   REBUILD_ITEM,
   REBUILD_PROMPT,
+  rebuildPromptShown,
+  recordShown,
   remainingBudgetMs,
+  REMOVING,
   SCHEDULE_ITEM,
-  syncedWithinBudget,
+  UP_TO_DATE,
   waitForMenuLines,
+  waitForUpToDate,
   type LaunchedApp,
   type WrittenMessage,
 } from './support.js';
@@ -41,9 +43,6 @@ const SECTION_WAIT_MS = 5_000;
 const TEST_TIMEOUT_MS = 300_000;
 // The older backup holds only the fixture history's first rows (F007 specs).
 const BACKUP_ROWS = 900;
-const LOADING_LINE = /^Loading history… \d+%$/;
-const UP_TO_DATE = 'Cloud copy up to date';
-const REMOVING = 'Rebuilding: removing old copy…';
 const LINKED_TOOLTIP = 'iMessage Fire Bridge: Linked';
 const PROMPTED_TOOLTIP = 'iMessage Fire Bridge: Linked, rebuild recommended';
 // The menu's lines after the first separator while the rebuild is recommended and the cloud copy is up to date.
@@ -184,7 +183,8 @@ function expectPromptFromFirstLoadingLine(shown: ShownMenu[]): void {
  * The opened menu prompts the rebuild with the attention envelope and its tooltip, and a new text still reaches the
  * cloud copy, exactly once, within 5 seconds.
  */
-async function expectPromptedWhileSyncing({ launched: { app }, history, jane }: LoadedHistory): Promise<void> {
+async function expectPromptedWhileSyncing(loaded: LoadedHistory): Promise<void> {
+  const { app } = loaded.launched;
   // When the owner opens the menu-bar menu.
   // Then the menu's lines after the first separator read, in order: "Cloud copy up to date", "Messages on this Mac
   // changed. Rebuild recommended.", "Rebuild Cloud Copy…", "Rebuild Schedule" (only the last two can be chosen).
@@ -194,9 +194,7 @@ async function expectPromptedWhileSyncing({ launched: { app }, history, jane }: 
   expect([menuIconShown(app), menuShown(app).tooltip]).toEqual(['attention', PROMPTED_TOOLTIP]);
   // When "+15551234567" texts the owner "After the change".
   // Then within 5 seconds the cloud copy holds "After the change" exactly once.
-  const after = history.text(jane, { text: 'After the change' });
-  await syncedWithinBudget('messages', after.guid, after.writtenAtMs);
-  expect([...(await cloudCopy('messages')).values()].filter(({ text }) => text === 'After the change')).toHaveLength(1);
+  await expectNewTextSyncedOnce(loaded, 'After the change');
 }
 
 /**
@@ -207,17 +205,13 @@ async function expectPromptedWhileSyncing({ launched: { app }, history, jane }: 
 async function expectRebuildClearsPrompt({ launched: { app }, alerts, history }: LoadedHistory): Promise<void> {
   const shown = recordShown(app, shownMenu);
   // When the owner chooses "Rebuild Cloud Copy…" from the menu and then "Rebuild" in the alert.
-  const rebuilding = chooseFromMenu(app, REBUILD_ITEM);
-  await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
-  const chosenAtMs = Date.now();
-  alerts.choose('Rebuild');
-  await rebuilding;
+  const { chosenAtMs } = await chooseRebuildInAlert(app, alerts);
   // Then the first menu the app's core publishes after that shows "Rebuilding: removing old copy…" and no rebuild
   // prompt, with the solid envelope and the tooltip "iMessage Fire Bridge: Linked".
   await vi.waitFor(() => expect(shown.length).toBeGreaterThan(0), { timeout: SECTION_WAIT_MS, interval: 50 });
   expect(shown[0]).toMatchObject({ line: REMOVING, prompted: false, icon: 'solid', tooltip: LINKED_TOOLTIP });
   // And within 90 seconds the menu shows "Cloud copy up to date", still with no rebuild prompt.
-  await vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: remainingBudgetMs(chosenAtMs, REBUILD_BUDGET_MS), interval: 50 });
+  await waitForUpToDate(app, remainingBudgetMs(chosenAtMs, REBUILD_BUDGET_MS));
   expect([rebuildPromptShown(app), shown.filter(({ prompted }) => prompted)]).toEqual([false, []]);
   // And the cloud copy matches the Mac's Messages database, "After the change" included.
   await history.expectCloudCopyMatches();

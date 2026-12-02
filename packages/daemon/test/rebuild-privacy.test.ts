@@ -5,21 +5,22 @@
 // menu (the alert stand-in choosing Rebuild). The app's log, the bridge's emulator log and every recorded answer are
 // searched for any part of any sentinel (a run of SENTINEL_RUN of its characters), as F005's and F006's privacy specs do.
 import { expect, test, vi } from 'vitest';
-import { HistoryWriter, wipedCountsLogged } from './history-support.js';
+import { chooseRebuildInAlert, HistoryWriter, wipedCountsLogged } from './history-support.js';
 import { runsFoundIn, sentinel, SENTINEL_RUN } from './sentinels.js';
 import {
   bridgeLogLinesWithin,
   bridgeLogSize,
-  chooseFromMenu,
   cloudCopyLineShown,
   LOG_WAIT_MS,
-  REBUILD_ITEM,
+  MINUTE_MS,
   recordShown,
   registeredClientId,
   remainingBudgetMs,
+  UP_TO_DATE,
+  waitForUpToDate,
   type MacFixture,
 } from './support.js';
-import { ANSWERED_STATUS, pushedLines, total, WIPE_PROCEDURE, withRecordedLinkedApp, type SyncCall } from './sync-call-record.js';
+import { ANSWERED_STATUS, isWipeCall, pushedLines, total, withRecordedLinkedApp, type SyncCall } from './sync-call-record.js';
 
 // From the link, the menu shows the cloud copy up to date within this long; from choosing Rebuild, within this long.
 const LOAD_BUDGET_MS = 30_000;
@@ -30,10 +31,8 @@ const TEST_TIMEOUT_MS = 180_000;
 // before the history is written; every so many kept only in attributedBody.
 const TEXTS = 250;
 const ATTRIBUTED_BODY_EVERY = 10;
-const MINUTE_MS = 60 * 1_000;
 // The rebuild removes every text and the group chat.
 const REMOVED = TEXTS + 1;
-const UP_TO_DATE = 'Cloud copy up to date';
 const REBUILDING = 'Rebuilding:';
 
 /** The sentinel history as written before the link: its writer, every sentinel planted, and when the link started. */
@@ -51,7 +50,7 @@ test(
         const { history, secrets, linkedFromMs } = written as SentinelHistory;
         // Then within 30 seconds the menu shows "Cloud copy up to date", and the cloud copy matches the Mac's Messages
         // database.
-        await vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: remainingBudgetMs(linkedFromMs, LOAD_BUDGET_MS), interval: 50 });
+        await waitForUpToDate(app, remainingBudgetMs(linkedFromMs, LOAD_BUDGET_MS));
         await history.expectCloudCopyMatches();
         // (The texts are chat.db's only rows, so its highest ROWID is their count.)
         const target = TEXTS;
@@ -61,11 +60,7 @@ test(
         const shown = recordShown(app, cloudCopyLineShown);
         const logsBefore = logs.length;
         const callsBefore = syncCalls.calls.length;
-        const rebuilding = chooseFromMenu(app, REBUILD_ITEM);
-        await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
-        const chosenAtMs = Date.now();
-        alerts.choose('Rebuild');
-        await rebuilding;
+        const { chosenAtMs } = await chooseRebuildInAlert(app, alerts);
         // Then within 60 seconds the menu shows "Cloud copy up to date", and the cloud copy matches the Mac's Messages
         // database.
         await vi.waitFor(
@@ -79,7 +74,7 @@ test(
 
         // And the app's log holds lines for the load and the rebuild that carry counts, ROWID ranges, phases and
         // durations.
-        const wipes = syncCalls.calls.slice(callsBefore).filter(({ procedure }) => procedure === WIPE_PROCEDURE);
+        const wipes = syncCalls.calls.slice(callsBefore).filter(isWipeCall);
         await loggedRebuild(logs.slice(logsBefore), target, wipes);
 
         // And the bridge's log holds a "sync wiped: messages=<n> chats=<n> client=<the app's client ID>" line for each

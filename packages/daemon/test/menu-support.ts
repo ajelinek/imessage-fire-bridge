@@ -35,18 +35,26 @@ export function scheduleSubmenu(selected: ScheduleChoice): MenuLine[] {
 }
 /** The "Rebuild Schedule" submenu with no schedule chosen (F007): "Off", selected, then "Weekly" and "Monthly". */
 export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = scheduleSubmenu('Off');
+/** The Linked menu's rebuild item (F007). */
+export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
+/** The cloud-copy line once the cloud copy is up to date (F007). */
+export const UP_TO_DATE = 'Cloud copy up to date';
+/** The cloud-copy line while a rebuild removes the old copy (F007); a count of documents removed may follow. */
+export const REMOVING = 'Rebuilding: removing old copy…';
+/** The cloud-copy line while a history load runs (F007); capture group 1 is the percent. */
+export const LOADING_LINE = /^Loading history… (\d+)%$/;
+/** The cloud-copy line while a rebuild reloads the history (F007); capture group 1 is the percent. */
+export const RELOADING_LINE = /^Rebuilding: reloading… (\d+)%$/;
 /** The Linked menu's cloud-copy section when the cloud copy is up to date (F007), after the Bridge line's separator. */
 export const UP_TO_DATE_LINES: MenuLine[] = [
-  { line: 'Cloud copy up to date', canBeChosen: false },
-  { line: 'Rebuild Cloud Copy…', canBeChosen: true },
+  { line: UP_TO_DATE, canBeChosen: false },
+  { line: REBUILD_ITEM, canBeChosen: true },
   { line: SCHEDULE_ITEM, canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
 ];
 // The cloud-copy line's texts (F007): a history load's percent, a rebuild's phase and progress, an unfinished rebuild
 // resuming, or up to date.
 const CLOUD_COPY_LINE =
   /^(?:Loading history… \d+%|Rebuilding: removing old copy…(?: [\d,]+ removed)?|Rebuilding: reloading… \d+%|Rebuild unfinished: resuming…|Cloud copy up to date)$/;
-/** The Linked menu's rebuild item (F007). */
-export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
 /** The Linked menu's prompt line while a rebuild is recommended (F007 overview "Menu"). */
 export const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
 /** The emulator build's bridge host, which the Linked menu names. */
@@ -161,6 +169,11 @@ export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean]
 /** The cloud-copy line the menu shows for the app's current status (F007), or undefined when it shows none. */
 export function cloudCopyLineShown(app: BridgeApp): string | undefined {
   return menuLinesShown(app).find(({ line }) => CLOUD_COPY_LINE.test(line))?.line;
+}
+
+/** Resolves once the menu's cloud-copy line reads "Cloud copy up to date" (F007), failing after `timeoutMs`. */
+export function waitForUpToDate(app: BridgeApp, timeoutMs: number): Promise<void> {
+  return vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: timeoutMs, interval: 50 });
 }
 
 /** Whether the menu's "Rebuild Cloud Copy…" can be chosen (F007); undefined when the menu shows none. */

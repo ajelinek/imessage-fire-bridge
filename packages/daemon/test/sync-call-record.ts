@@ -53,6 +53,10 @@ const TRPC_PATH_PREFIX = '/trpc/';
 /** The app's sync calls' procedures on the bridge's tRPC router: its push calls and (F007) its wipe calls. */
 export const PUSH_PROCEDURE = 'sync.pushMessages';
 export const WIPE_PROCEDURE = 'sync.wipe';
+/** Whether this sync call is a wipe call (F007), one that removes documents from the cloud copy. */
+export function isWipeCall({ procedure }: SyncCall): boolean {
+  return procedure === WIPE_PROCEDURE;
+}
 /** The path of the app's sync call (sync.pushMessages on the bridge's tRPC router). */
 export const SYNC_CALL_PATH = `${TRPC_PATH_PREFIX}${PUSH_PROCEDURE}`;
 /** The HTTP status of a sync call the bridge answered. */

@@ -26,15 +26,18 @@ import {
   cloudCopyLineShown,
   DAY_MS,
   recordCloudCopyLines,
+  RELOADING_LINE,
   remainingBudgetMs,
+  REMOVING,
   SCHEDULE_ITEM,
   scheduleSubmenu,
   scheduleSubmenuShown,
+  UP_TO_DATE,
   waitForMenuLines,
   type LaunchedApp,
   type ScheduleChoice,
 } from './support.js';
-import { PUSH_PROCEDURE, sleepAndWake, stopAndStart, WIPE_PROCEDURE, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
+import { isWipeCall, PUSH_PROCEDURE, sleepAndWake, stopAndStart, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 
 // The schedule's check timer (the safety poll), shortened for the test.
 const SCHEDULE_CHECK_MS = 1_000;
@@ -46,9 +49,6 @@ const NOTHING_STARTED_MS = 10_000;
 const REBUILD_BUDGET_MS = 90_000;
 // The history load, both waits, the restart, the rebuild's budget and the wait after it, with room to spare.
 const TEST_TIMEOUT_MS = 300_000;
-const UP_TO_DATE = 'Cloud copy up to date';
-const REMOVING = 'Rebuilding: removing old copy…';
-const RELOADING_LINE = /^Rebuilding: reloading… \d+%$/;
 
 /**
  * One of TS006's Examples: the choice, how far the clock moves just short of its interval, and how it then passes the
@@ -138,7 +138,7 @@ async function expectOneScheduledRebuild(
   clock.moveForward(justShortDays * DAY_MS);
   // Then 10 seconds later the app has made no wipe call, and the menu still shows "Cloud copy up to date".
   await expectNothingStarted(app, syncCalls, shortFrom);
-  expect(syncCalls.calls.slice(restartedFrom).filter(isWipe)).toEqual([]);
+  expect(syncCalls.calls.slice(restartedFrom).filter(isWipeCall)).toEqual([]);
   // When <advance>.
   const lines = recordCloudCopyLines(app);
   const passedAtMs = Date.now();
@@ -164,17 +164,13 @@ async function expectOneScheduledRebuild(
 /** 10 seconds after a step, the app has made no wipe call since `from`, and the menu still shows the cloud copy up to date. */
 async function expectNothingStarted(app: LaunchedApp['app'], { calls }: SyncCallRecord, from: number): Promise<void> {
   await delay(NOTHING_STARTED_MS);
-  expect([calls.slice(from).filter(isWipe), cloudCopyLineShown(app)]).toEqual([[], UP_TO_DATE]);
+  expect([calls.slice(from).filter(isWipeCall), cloudCopyLineShown(app)]).toEqual([[], UP_TO_DATE]);
 }
 
 /** The app's calls hold exactly one run of wipe calls: at least one, with no push call between the first and the last. */
 function expectOneWipeRun(calls: SyncCall[]): void {
-  const first = calls.findIndex(isWipe);
-  const last = calls.findLastIndex(isWipe);
+  const first = calls.findIndex(isWipeCall);
+  const last = calls.findLastIndex(isWipeCall);
   expect(first).toBeGreaterThanOrEqual(0);
   expect(calls.slice(first, last + 1).filter(({ procedure }) => procedure === PUSH_PROCEDURE)).toEqual([]);
-}
-
-function isWipe({ procedure }: SyncCall): boolean {
-  return procedure === WIPE_PROCEDURE;
 }

@@ -5,15 +5,18 @@
 // from the fixture's own inputs, not from the app's code), and the check that the cloud copy matches it. Built on
 // sync-support's FixtureMessages; nothing here opens the real chat.db. Also the stand-in for an app stopped after its
 // nth confirmed push call, or a rebuild's nth confirmed call of one procedure (heldAfterConfirmedCalls), on
-// sync-call-record's script of how the app's calls are answered,
-// and a test reader on the cloud copy's chats that keeps each lastMessageAt it saw (withChatsReader, on sync-support's
-// withTestReader). For the rebuild (F007 TSM002): "the app's history load has finished" (withHistoryLoaded), "the cloud
-// copy's stray documents" (writeStrayDocuments), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the
-// bridge's other records" (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged), "an outbox
-// listener" (withOutboxListener) and the bridge's "sync wiped" lines for the app's client (wipedCountsLogged). For the
-// rebuild schedule (F007 TS006): "the Mac's clock", which a step moves forward (testClock). For history that moved backwards (F007 TS007), the writer also restores an older backup of chat.db and
-// replaces its newest row at the same ROWID, recomputing the cloud copy the remaining rows should give. For the
-// privacy check (F007 TS008), the writer can be given the Contacts names and group name its sentinels expect.
+// sync-call-record's script of how the app's calls are answered, and a test reader on the cloud copy's chats that keeps
+// each lastMessageAt it saw (withChatsReader, on sync-support's withTestReader). For the app linked with the fixture
+// history written first (linkedWithFixtureHistory), the owner's choosing Rebuild in the alert (chooseRebuildInAlert,
+// REBUILD_ALERT) and a new text's reaching the cloud copy once (expectNewTextSyncedOnce). For the rebuild (F007
+// TSM002): "the app's history load has finished" (withHistoryLoaded), "the cloud copy's stray documents"
+// (writeStrayDocuments), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the bridge's other records"
+// (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged), "an outbox listener"
+// (withOutboxListener) and the bridge's "sync wiped" lines for the app's client (wipedCountsLogged). For the rebuild
+// schedule (F007 TS006): "the Mac's clock", which a step moves forward (testClock). For history that moved backwards
+// (F007 TS007), the writer also restores an older backup of chat.db and replaces its newest row at the same ROWID,
+// recomputing the cloud copy the remaining rows should give. For the privacy check (F007 TS008), the writer can be
+// given the Contacts names and group name its sentinels expect.
 import { randomUUID } from 'node:crypto';
 import type { QuerySnapshot, Timestamp } from 'firebase/firestore';
 import { expect, onTestFinished, vi } from 'vitest';
@@ -28,7 +31,8 @@ import {
   type FirestoreDocument,
 } from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
-import { bridgeLogLinesWithin, cloudCopyLineShown, createSendRequest, timestamp } from './support.js';
+import { bridgeLogLinesWithin, chooseFromMenu, createSendRequest, MINUTE_MS, REBUILD_ITEM, syncedWithinBudget, timestamp, waitForUpToDate, type AlertStandIn } from './support.js';
+import type { BridgeApp } from '../src/app.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import { ANSWERED_STATUS, HELD, withRecordedLinkedApp, type RecordedLinkedApp, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 import {
@@ -62,7 +66,7 @@ export type HistoryText = {
 export type FixtureHistory = { chats: FixtureChat[]; messages: WrittenMessage[] };
 /** Each lastMessageAt a test reader saw on each chat, by chat GUID, in order, as epoch ms (null for none). */
 export type ChatsSeen = Map<string, (number | null)[]>;
-/** "The app's history load has finished": TSM004's recorded setup, with the fixture history as written and its writer. */
+/** "The app's history load has finished": sync-call-record's recorded setup, with the fixture history as written and its writer. */
 export type LoadedHistory = RecordedLinkedApp & { history: HistoryWriter; fixture: FixtureHistory };
 /**
  * "The cloud copy's stray documents", by Messages ID or chat GUID: the forged message, the message whose row was then
@@ -90,8 +94,8 @@ const EDITED = 20;
 const UNSENT = 5;
 const WITH_RECEIPTS = 300;
 // The SMS chat's other person, and the group's name.
-export const SMS_FRIEND = '+15552223333';
-export const HIKING_CREW = 'Hiking Crew';
+const SMS_FRIEND = '+15552223333';
+const HIKING_CREW = 'Hiking Crew';
 // Every so many texts, one kept only in attributedBody, one inline reply, one tapback (on Jane's newest text) and one
 // system row in the group; every so many tapbacks, its take-back right after it.
 const ATTRIBUTED_BODY_EVERY = 10;
@@ -101,7 +105,6 @@ const SYSTEM_ROW_EVERY = Math.floor(TEXTS / SYSTEM_ROWS);
 const TAKE_BACK_EVERY = TAPBACKS / TAKE_BACKS;
 // The texts are a minute apart, the newest a minute before the history is written; receipts follow their text by
 // seconds.
-const MINUTE_MS = 60 * 1_000;
 const DELIVERED_AFTER_MS = 1_000;
 const READ_AFTER_MS = 5_000;
 // The tapback kinds the history uses, in turn.
@@ -115,10 +118,9 @@ const NEXT_CALL_POLL_MS = 5;
 // none has followed the last answer for this long (the change scan after the load has ended).
 const LOAD_BUDGET_MS = 60_000;
 const SETTLED_MS = 1_000;
-const UP_TO_DATE = 'Cloud copy up to date';
 // The stray documents' forged message and stale chat name (F007 specs), and the trusted handles of the other records.
 const FORGED_TEXT = 'Forged text';
-export const STALE_NAME = 'Stale Name';
+const STALE_NAME = 'Stale Name';
 const TRUSTED_HANDLES = ['+15553334444', 'trusted@example.com'];
 
 /**
@@ -405,27 +407,47 @@ export function withChatsReader<T>(body: (seen: ChatsSeen) => Promise<T>): Promi
   return withTestReader('chats', record, () => body(seen));
 }
 
+/** What a test finds written before the app first links: the fixture history as written, and its writer. */
+export type WrittenHistory = Pick<LoadedHistory, 'history' | 'fixture'>;
+
 /**
- * Runs the steps once "the app's history load has finished": the Mac's Messages database holds the fixture history,
- * written before the app first links (with no connected app but this Mac), and once linked as TSM004 records it, with
- * the scenario's own sync settings (`messageSync`, e.g. F007 TS006's clock), its menu shows the cloud copy up to date
- * and its sync calls have settled.
+ * Runs the steps with the Mac's Messages database holding the fixture history, written before the app first links (with
+ * no connected app but this Mac), and the app linked as sync-call-record's recorded setup has it, with the scenario's
+ * own sync settings (`messageSync`, e.g. F007 TS006's clock); `alsoBeforeLink` gives what the test also starts
+ * recording on the app before it links, which the steps get with the history as written.
  */
-export async function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>, messageSync: Partial<MessageSyncPaths> = {}): Promise<void> {
+export async function linkedWithFixtureHistory<Extra extends object>(
+  steps: (linked: RecordedLinkedApp, setup: WrittenHistory & Extra) => Promise<void>,
+  messageSync: Partial<MessageSyncPaths>,
+  alsoBeforeLink: (app: BridgeApp) => Extra,
+): Promise<void> {
   await clearClientRecords();
-  let written: Pick<LoadedHistory, 'history' | 'fixture'> | undefined;
+  let setup: (WrittenHistory & Extra) | undefined;
   await withRecordedLinkedApp(
-    async (linked) => {
-      await vi.waitFor(() => expect(cloudCopyLineShown(linked.launched.app)).toBe(UP_TO_DATE), { timeout: LOAD_BUDGET_MS, interval: 50 });
-      await syncCallsSettled(linked.syncCalls);
-      await steps({ ...linked, ...(written as Pick<LoadedHistory, 'history' | 'fixture'>) });
-    },
+    (linked) => steps(linked, setup as WrittenHistory & Extra),
     messageSync,
     {},
-    (mac, jane) => {
+    (mac, jane, { app }) => {
       const history = new HistoryWriter(mac.messages);
-      written = { history, fixture: writeFixtureHistory(history, mac.messages, jane) };
+      setup = { history, fixture: writeFixtureHistory(history, mac.messages, jane), ...alsoBeforeLink(app) };
     },
+  );
+}
+
+/**
+ * Runs the steps once "the app's history load has finished": the Mac's Messages database holds the fixture history,
+ * written before the app first links (linkedWithFixtureHistory, with the scenario's own sync settings `messageSync`),
+ * its menu shows the cloud copy up to date and its sync calls have settled.
+ */
+export function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>, messageSync: Partial<MessageSyncPaths> = {}): Promise<void> {
+  return linkedWithFixtureHistory(
+    async (linked, written) => {
+      await waitForUpToDate(linked.launched.app, LOAD_BUDGET_MS);
+      await syncCallsSettled(linked.syncCalls);
+      await steps({ ...linked, ...written });
+    },
+    messageSync,
+    () => ({}),
   );
 }
 
@@ -554,4 +576,38 @@ export function testClock(): TestClock {
       aheadMs += ms;
     },
   };
+}
+
+/** The rebuild alert (F007 overview "Rebuild alert"), deliberately not imported from the app's menu. */
+const REBUILD_ALERT = {
+  type: 'warning',
+  message: 'Rebuild the cloud copy?',
+  detail:
+    'Every message and chat in the cloud copy is deleted, then loaded again from this Mac. This takes a few minutes, and the copy is empty or incomplete until it finishes. Send requests, settings, the trusted list and connected apps are not changed.',
+  buttons: ['Cancel', 'Rebuild'],
+  defaultId: 0,
+  cancelId: 0,
+};
+
+/**
+ * The owner chooses "Rebuild Cloud Copy…" from the menu, the alert shows once as the overview words it, and (after
+ * `beforeChoosing`, which gives what a step sets up first) the owner chooses Rebuild; resolves once the app has acted on
+ * the menu choice, with when Rebuild was chosen and what `beforeChoosing` gave.
+ */
+export async function chooseRebuildInAlert<Setup = undefined>(app: BridgeApp, alerts: AlertStandIn, beforeChoosing?: () => Setup): Promise<{ chosenAtMs: number; setup: Setup }> {
+  const rebuilding = chooseFromMenu(app, REBUILD_ITEM);
+  await vi.waitFor(() => expect(alerts.shown).toHaveLength(1));
+  expect(alerts.shown[0]).toEqual(REBUILD_ALERT);
+  const setup = beforeChoosing?.() as Setup;
+  const chosenAtMs = Date.now();
+  alerts.choose('Rebuild');
+  await rebuilding;
+  return { chosenAtMs, setup };
+}
+
+/** A new text, "+15551234567" texting the owner this text, is in the cloud copy within 5 seconds, exactly once. */
+export async function expectNewTextSyncedOnce({ history, jane }: Pick<LoadedHistory, 'history' | 'jane'>, text: string): Promise<void> {
+  const written = history.text(jane, { text });
+  await syncedWithinBudget('messages', written.guid, written.writtenAtMs);
+  expect([...(await cloudCopy('messages')).values()].filter(({ text: stored }) => stored === text)).toHaveLength(1);
 }

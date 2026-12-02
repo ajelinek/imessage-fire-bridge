@@ -10,7 +10,7 @@
 import { expect, test, vi } from 'vitest';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import { clearClientRecords } from '../../function/test/support.js';
-import { heldAfterConfirmedCalls, HistoryWriter, withChatsReader, writeFixtureHistory, type FixtureHistory } from './history-support.js';
+import { heldAfterConfirmedCalls, HistoryWriter, linkedWithFixtureHistory, withChatsReader, type FixtureHistory } from './history-support.js';
 import {
   caughtUp,
   clearCloudCopy,
@@ -21,6 +21,7 @@ import {
   expectEachStoredOnceInOrder,
   HOUR_MS,
   LIST_WAIT_MS,
+  LOADING_LINE,
   menuIconShown,
   menuLinesShown,
   menuShown,
@@ -31,7 +32,9 @@ import {
   SYNC_BUDGET_MS,
   syncedWithinBudget,
   THIS_MAC_ROW,
+  UP_TO_DATE,
   waitForLinkedMenu,
+  waitForUpToDate,
   withCloudCopyReader,
   type CloudCopyReader,
   type WrittenMessage,
@@ -54,8 +57,6 @@ const MAX_CALL_BODY_BYTES = 1_048_576;
 const TEST_TIMEOUT_MS = 120_000;
 // How often the test checks for the bridge's answer to the app's first push call.
 const FIRST_ANSWER_POLL_MS = 5;
-const LOADING_LINE = /^Loading history… (\d+)%$/;
-const UP_TO_DATE = 'Cloud copy up to date';
 const MAX_LOADING_PERCENT = 99;
 // The app is stopped after this many confirmed push calls (TS002).
 const CONFIRMED_BEFORE_STOP = 3;
@@ -67,9 +68,12 @@ const EARLIER_TEXTS = 300;
 const LIVE_TEXTS = 20;
 const LIVE_TEXT_GAP_MS = 1_000;
 
-/** What the test sets up before the app first links: the history as written, its writer, and the menu's recorded cloud-copy lines. */
+/**
+ * What the test sets up before the app first links: the history as written, its writer, the menu's recorded cloud-copy
+ * lines and when the link started.
+ */
 type BeforeLink = { history: HistoryWriter; fixture: FixtureHistory; lines: (string | undefined)[]; linkedFromMs: number };
-/** A history scenario's steps once the app is linked: the test reader, TSM004's recorded setup, and what was set up before the link. */
+/** A history scenario's steps once the app is linked: the test reader, sync-call-record's recorded setup, and what was set up before the link. */
 type LinkedWithHistory = (reader: CloudCopyReader, linked: RecordedLinkedApp, setup: BeforeLink) => Promise<void>;
 
 test(
@@ -88,7 +92,7 @@ test(
       const duringLoad = history.text(jane, { text: 'Written during the load' });
 
       // Then within 60 seconds the menu shows "Cloud copy up to date".
-      await vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: remainingBudgetMs(linkedFromMs, LOAD_BUDGET_MS), interval: 50 });
+      await waitForUpToDate(app, remainingBudgetMs(linkedFromMs, LOAD_BUDGET_MS));
       // And the cloud copy matches the Mac's Messages database, "Written during the load" included.
       const messages = await caughtUp(reader, [duringLoad], Date.now(), SYNC_BUDGET_MS);
       await history.expectCloudCopyMatches();
@@ -147,7 +151,7 @@ test(
             // first view is published as it starts, before the start resolves, and no call has been answered yet).
             expect(loadingPercent(cloudCopyLineShown(app))).toBeGreaterThanOrEqual(shownAtStop);
             // And within 60 seconds the menu shows "Cloud copy up to date".
-            await vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: remainingBudgetMs(resumedAtMs, LOAD_BUDGET_MS), interval: 50 });
+            await waitForUpToDate(app, remainingBudgetMs(resumedAtMs, LOAD_BUDGET_MS));
             // And the app's first push call after the start carries, first, the lowest ROWID of a fixture message above
             // the highest ROWID the 3rd call carried.
             const pushCalls = syncCalls.calls.filter((call) => call !== held);
@@ -220,7 +224,7 @@ test(
             resumed: async (resumedAtMs, restarted) => {
               // Then the cloud-copy lines the menu shows include "Loading history… <p>%".
               // And within 30 seconds the menu shows "Cloud copy up to date".
-              await vi.waitFor(() => expect(cloudCopyLineShown(restarted.app)).toBe(UP_TO_DATE), { timeout: remainingBudgetMs(resumedAtMs, UPGRADE_BUDGET_MS), interval: 50 });
+              await waitForUpToDate(restarted.app, remainingBudgetMs(resumedAtMs, UPGRADE_BUDGET_MS));
               expect(lines.filter((line) => LOADING_LINE.test(line ?? ''))).not.toEqual([]);
               // And the cloud copy holds the 300 earlier texts, each exactly once under its Messages ID, and holds
               // exactly 320 messages (each with the fields its row gives, and the chat with its own).
@@ -275,24 +279,14 @@ async function afterQuietRestart(restart: Parameters<typeof stopAndStart>[0], sy
 /**
  * Runs a history scenario's steps with an empty cloud copy (and no connected app but this Mac, for the menu's rows), a
  * test reader watching it, the Mac's Messages database holding the fixture history (written before the app first
- * links, with the menu's cloud-copy lines recorded from then) and the app linked to the bridge as TSM004 records it.
+ * links, with the menu's cloud-copy lines recorded from then) and the app linked to the bridge as sync-call-record's
+ * recorded setup has it.
  */
 async function withFixtureHistoryLinked(steps: LinkedWithHistory): Promise<void> {
   await clearCloudCopy();
-  await clearClientRecords();
-  await withCloudCopyReader(async (reader) => {
-    let setup: BeforeLink | undefined;
-    await withRecordedLinkedApp(
-      (linked) => steps(reader, linked, setup as BeforeLink),
-      {},
-      {},
-      (mac, jane, { app }) => {
-        const history = new HistoryWriter(mac.messages);
-        const fixture = writeFixtureHistory(history, mac.messages, jane);
-        setup = { history, fixture, lines: recordCloudCopyLines(app), linkedFromMs: Date.now() };
-      },
-    );
-  });
+  await withCloudCopyReader((reader) =>
+    linkedWithFixtureHistory<Pick<BeforeLink, 'lines' | 'linkedFromMs'>>((linked, setup) => steps(reader, linked, setup), {}, (app) => ({ lines: recordCloudCopyLines(app), linkedFromMs: Date.now() })),
+  );
 }
 
 // This text, just written, is in the cloud copy within 5 seconds, and the test reader saw it stored exactly once.
