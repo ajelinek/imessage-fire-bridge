@@ -544,7 +544,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And neither the app's log, the bridge's log nor any recorded answer contains any sentinel text (old or new), the sentinel emoji, the sentinel email address, or either message's or the chat's Messages ID
     And the owner-claim session is denied a read of either message and of the chat, and a query of the messages collection and of the chats collection
 
-  @TS021 @errorPath @status_pending
+  @TS021 @errorPath @status_done
   Scenario: Against a bridge one API version behind, as an F005 bridge is, the app shows the redeploy status and keeps its changes until the versions match, then sends them all
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -565,7 +565,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And within 10 seconds "Dinner at 6?" in the cloud copy has text "Dinner at 7?", editedAt and readAt the row's times, reactions exactly the love from "me", and a new updatedAt
     And the cloud copy holds exactly 1 message, and no tapback is a message
 
-  @TS022 @errorPath @status_pending
+  @TS022 @errorPath @status_done
   Scenario: A sync call carrying an update and a love for a stored text, made with Claude Code's access token, is refused as not signed in and changes nothing
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
@@ -580,7 +580,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And the bridge's log holds no "sync pushed" line for that call
     And when "+15551234567" next texts the owner, that text reaches the cloud copy within 5 seconds
 
-  @TS023 @errorPath @status_pending
+  @TS023 @errorPath @status_done
   Scenario Outline: A sync call with <problem> is refused as <answer>, changes nothing, and neither the answer nor the bridge's log quotes any of it, while a call of updates alone is applied
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

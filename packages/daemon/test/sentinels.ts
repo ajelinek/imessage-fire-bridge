@@ -1,6 +1,7 @@
 // Random strings a test plants in what the app handles and then searches the logs and answers for: sentinels, the
-// runs of N characters of a secret that a text may hold, the random phone numbers the F005 specs use as handles, and
-// the random emoji sequences the F006 specs use as a tapback's emoji.
+// runs of N characters of a secret that a text may hold, the random phone numbers the F005 specs use as handles,
+// the random emoji sequences the F006 specs use as a tapback's emoji, and the sentinels one sync call is made of
+// (Sentinels), each kept for the search.
 import { randomInt } from 'node:crypto';
 
 /** The length of the random part of a sentinel. */
@@ -28,9 +29,9 @@ const SENTINEL_EMOJI_COUNT = 6;
 const EMOTICONS_FIRST = 0x1f600;
 const EMOTICONS_COUNT = 0x50;
 
-/** A new random emoji sequence, as a tapback's emoji. */
-export function sentinelEmoji(): string {
-  return Array.from({ length: SENTINEL_EMOJI_COUNT }, () => String.fromCodePoint(EMOTICONS_FIRST + randomInt(EMOTICONS_COUNT))).join('');
+/** A new random emoji sequence of this many emoji (each 2 UTF-16 code units), as a tapback's emoji. */
+export function sentinelEmoji(count = SENTINEL_EMOJI_COUNT): string {
+  return Array.from({ length: count }, () => String.fromCodePoint(EMOTICONS_FIRST + randomInt(EMOTICONS_COUNT))).join('');
 }
 
 /** The length of the runs of a sentinel searched for in a log or answer: shorter runs can match the ids in the bridge's
@@ -51,4 +52,42 @@ export function runsFoundIn(text: string, values: string[], length: number): str
     if (runs.has(run)) found.add(run);
   }
   return [...found];
+}
+
+// An emoji of one UTF-16 code unit (U+263A), which ends a sentinel emoji sequence of an odd length.
+const ONE_UNIT_EMOJI = '\u263a';
+
+/** The sentinels one sync call is made of, each kept as the text whose runs are searched for. */
+export class Sentinels {
+  readonly #searched: string[] = [];
+
+  /** A new sentinel. */
+  next(): string {
+    return this.#kept(sentinel());
+  }
+
+  /**
+   * A text of this length repeating a new sentinel: its runs are those of one cycle of the sentinel, wrapping round.
+   */
+  text(length: number): string {
+    const unit = sentinel();
+    this.#searched.push(unit + unit.slice(0, SENTINEL_RUN - 1));
+    return sentinelOfLength(length, unit);
+  }
+
+  /** A new sentinel emoji sequence exactly this many UTF-16 code units long, as a tapback's emoji. */
+  emoji(length: number): string {
+    return this.#kept(sentinelEmoji(Math.floor(length / 2)) + (length % 2 === 1 ? ONE_UNIT_EMOJI : ''));
+  }
+
+  /** The runs of SENTINEL_RUN characters from any sentinel that this text holds. */
+  runsIn(text: string): string[] {
+    return runsFoundIn(text, this.#searched, SENTINEL_RUN);
+  }
+
+  /** This value, kept for the search. */
+  #kept(value: string): string {
+    this.#searched.push(value);
+    return value;
+  }
 }

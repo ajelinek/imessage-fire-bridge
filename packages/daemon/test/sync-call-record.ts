@@ -7,22 +7,28 @@
 // for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart),
 // a replay's setback of the app's saved watermark (rewindWatermark), a first start's replacement of it
 // (replaceWatermark), and the sync calls a test sends straight to the
-// bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall).
+// bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall), with the bodies they carry
+// (wellFormedSyncCall, sentinelSyncCall) and the check that a refused one is never logged as pushed (expectNotPushed).
+import { randomInt, randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect } from 'vitest';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
+import type { PushMessagesInput } from '../../function/src/router.js';
 import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
 import type { MessageSyncPaths } from '../src/sync.js';
+import { randomPhone, SENTINEL_LENGTH, type Sentinels } from './sentinels.js';
 import {
+  bridgeLogLinesWithin,
   clearCloudCopy,
   JANE,
   linkOwner,
   OUTAGE_RETRY_MS,
   storedTokens,
   switchableBridge,
+  SYNC_PUSHED_PREFIX,
   withLaunchedApp,
   withMacFixture,
   withRestartedApp,
@@ -255,6 +261,18 @@ export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: 
 }
 
 /**
+ * Checks the bridge's log since `logOffset` holds no "sync pushed" line for this refused sync call (read once it holds
+ * the call's request line, with the status it was answered with); gives back that log, for the caller's own search.
+ */
+export function expectNotPushed(logOffset: number, response: Response): Promise<string> {
+  return bridgeLogLinesWithin(logOffset, (lines) => {
+    expect(lines).toContainEqual(expect.stringContaining(`http POST ${SYNC_CALL_PATH} ${response.status} `));
+    expect(lines.filter((line) => line.includes(SYNC_PUSHED_PREFIX))).toEqual([]);
+    return lines.join('\n');
+  });
+}
+
+/**
  * Sends the body of the app's last recorded sync call to the bridge again, unchanged, with this credential, and checks
  * the bridge accepts it; gives back that call, for the caller's own check on what it carried.
  */
@@ -263,4 +281,52 @@ export async function resendLastSyncCall({ calls }: Pick<SyncCallRecord, 'calls'
   const response = await sendSyncCall(credential, last?.body ?? '');
   expect(response.status).toBe(200);
   return last;
+}
+
+/**
+ * The well-formed sync call's shape with sentinel texts, handles, names and Messages IDs: its message repeated
+ * `messages` times, varied as given.
+ */
+export function sentinelSyncCall(
+  s: Sentinels,
+  { messages = 1, textLength = SENTINEL_LENGTH, service = 'iMessage', messageGuid = () => s.next() }: { messages?: number; textLength?: number; service?: string; messageGuid?: () => string } = {},
+): { messages: object[]; chats: object[] } {
+  const call = wellFormedSyncCall();
+  const handle = s.next();
+  const chatGuid = `iMessage;-;${handle}`;
+  return {
+    messages: call.messages.flatMap((message) =>
+      Array.from({ length: messages }, (_, index) => ({ ...message, messageGuid: messageGuid(), chatGuid, rowid: message.rowid + index, senderHandle: handle, senderName: s.next(), service, text: s.text(textLength) })),
+    ),
+    chats: call.chats.map((chat) => ({ ...chat, chatGuid, displayName: s.next(), participants: [{ handle, name: s.next() }], participantHandles: [handle] })),
+  };
+}
+
+/**
+ * A sync call of one new message (with this text) in a new one-to-one chat, as the app builds them from chat.db's rows.
+ */
+export function wellFormedSyncCall(text = 'A refused text'): PushMessagesInput {
+  const handle = randomPhone();
+  const chatGuid = `iMessage;-;${handle}`;
+  const sentAt = Date.now();
+  return {
+    messages: [
+      {
+        messageGuid: randomUUID().toUpperCase(),
+        chatGuid,
+        rowid: randomInt(1_000_000, 2_000_000),
+        isFromMe: false,
+        senderHandle: handle,
+        senderName: null,
+        service: 'iMessage',
+        text,
+        isOtp: false,
+        sentAt,
+        deliveredAt: null,
+        readAt: null,
+        error: 0,
+      },
+    ],
+    chats: [{ chatGuid, service: 'iMessage', isGroup: false, displayName: null, participants: [{ handle, name: null }], participantHandles: [handle], lastMessageAt: sentAt }],
+  };
 }

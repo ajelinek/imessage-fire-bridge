@@ -3,28 +3,53 @@
 // ROWID range, once per confirmed call, the bridge's log holds a counts-only line per call, each answer holds only the
 // counts stored, updated, reacted and dropped, neither log nor any answer holds a text, the emoji, the handle or a
 // Messages ID, and the owner's own (owner-claim) session still can't read the cloud copy (TS009); and a chunk's skipped
-// and withheld counts are logged once, when its call is confirmed, not again on each retry of a failed call. The Mac is
-// a fixture (sync-call-record's TSM004 setup, whose stand-in records each sync call and its answer); the cloud copy is
-// read as an administrator on the Firestore emulator.
+// and withheld counts are logged once, when its call is confirmed, not again on each retry of a failed call; and against
+// a bridge one API version behind (as an F005 bridge is), an edit and a love are refused with F003's redeploy status and
+// kept, the app syncs nothing more, and once the versions match a restart sends them all, with a read made meanwhile
+// (TS021); and a sync call carrying an update and a love, made with Claude Code's access token (for the bridge's MCP
+// address), is refused as not signed in, changes nothing and is not logged as pushed, while the app keeps syncing
+// (TS022); and a sync call with the app's test token carrying too many items, an update with no field or a too-long
+// emoji is refused as a bad request, changes nothing, is not logged as pushed and is quoted by neither the answer nor
+// the bridge's log, while a call of updates alone is applied (TS023). The Mac is a fixture (sync-call-record's TSM004 setup, whose stand-in records each sync call and its answer,
+// and answers as another API version's bridge when a step says so); the cloud copy is read as an administrator on the
+// Firestore emulator.
+import { setTimeout as sleep } from 'node:timers/promises';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { expect, test, vi } from 'vitest';
-import { ownerClaimSession } from '../../function/test/support.js';
+import { API_VERSION, MAX_EMOJI_LENGTH } from '../../function/src/api-contract.js';
+import { expectNotSignedIn, ownerClaimSession, ownerIdToken } from '../../function/test/support.js';
 import { TINY_BLOB } from './attributed-body-fixtures.js';
-import { randomPhone, sentinel, sentinelEmoji } from './sentinels.js';
+import { randomPhone, sentinel, sentinelEmoji, Sentinels } from './sentinels.js';
 import {
   bridgeLogLinesWithin,
   bridgeLogSize,
+  CLAUDE_ID,
+  cloudCopy,
+  JANE,
   LOG_WAIT_MS,
+  menuShown,
   registeredClientId,
   SERVER_ERROR_STATUS,
+  signIn,
   storedMatching,
   storedTokens,
   storedWithText,
   SYNC_BUDGET_MS,
   SYNC_PUSHED_PREFIX,
   syncedWithinBudget,
+  waitForMenuLines,
+  type LaunchedApp,
 } from './support.js';
-import { withRecordedLinkedApp, type SyncCall } from './sync-call-record.js';
+import {
+  appTestCredential,
+  expectNotPushed,
+  sendSyncCall,
+  sentinelSyncCall,
+  stopAndStart,
+  SYNC_CALL_PATH,
+  withRecordedLinkedApp,
+  type SyncCall,
+} from './sync-call-record.js';
 
 const DENIED = { code: 'permission-denied' };
 const ANSWERED_STATUS = 200;
@@ -37,6 +62,47 @@ const WITHHELD_LINE = /stored (\d+) messages? without (?:its|their) text: rows (
 const SKIPPED_LINE = 'skipped 1 message with an unknown service';
 // The retry after the first failed call (5 seconds), and from it the cloud copy holds the text within the sync budget.
 const RETRY_BUDGET_MS = 5_000 + SYNC_BUDGET_MS;
+// The bridge moved back one API version below the app's (which speaks API_VERSION, the emulator bridge's own), as an
+// F005 bridge is.
+const BEHIND_VERSION = API_VERSION - 1;
+// From the changes, the menu shows the API mismatch within this long.
+const MISMATCH_BUDGET_MS = 5_000;
+// After the mismatch, the app makes no sync call for at least this long.
+const NO_CALL_WINDOW_MS = 10_000;
+// From the restart, the cloud copy holds the kept changes within this long.
+const RECOVERY_BUDGET_MS = 10_000;
+// Linking, the mismatch, the quiet window and the restart's catch-up, with room to spare.
+const MISMATCH_TEST_TIMEOUT_MS = 60_000;
+
+/**
+ * One row of @TS023's examples: the problem with the test's sync call, and its body, made of sentinels, on the stored
+ * message with this Messages ID.
+ */
+type BadChanges = { problem: string; body: (sentinels: Sentinels, messageGuid: string) => object };
+
+// @TS023's first row: 201 items in all, one over the bridge's limit, and no kind over it alone.
+const OVER_LIMIT = { messages: 100, updates: 60, reactions: 41 };
+// The text the well-formed call after the refused one gives the stored message.
+const UPDATED_TEXT = 'Before, updated';
+
+const BAD_CHANGES: BadChanges[] = [
+  {
+    problem: '201 items in all: 100 new messages with their chat, 60 updates of "Before" and 41 reactions on it',
+    body: (s, messageGuid) => ({
+      ...sentinelSyncCall(s, { messages: OVER_LIMIT.messages }),
+      updates: Array.from({ length: OVER_LIMIT.updates }, () => ({ messageGuid, text: s.next() })),
+      reactions: Array.from({ length: OVER_LIMIT.reactions }, () => ({ messageGuid, from: s.next(), type: 'love', at: Date.now() })),
+    }),
+  },
+  {
+    problem: 'an update of "Before" that carries nothing but its Messages ID',
+    body: (_s, messageGuid) => ({ messages: [], chats: [], updates: [{ messageGuid }] }),
+  },
+  {
+    problem: `an emoji tapback on "Before" whose emoji is ${MAX_EMOJI_LENGTH + 1} characters`,
+    body: (s, messageGuid) => ({ messages: [], chats: [], reactions: [{ messageGuid, from: s.next(), type: 'emoji', emoji: s.emoji(MAX_EMOJI_LENGTH + 1), at: Date.now() }] }),
+  },
+];
 
 /** A confirmed sync call's line in the app's log: the ROWID range it covers and its counts, by name. */
 type PushedLine = { first: number; last: number; counts: Record<string, number> };
@@ -218,3 +284,160 @@ test("a chunk whose first sync call fails logs its skipped and withheld counts o
     expect(launched.logs.flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? [])).toEqual(['1', String(withheld.rowid)]);
   });
 });
+
+test(
+  'against a bridge one API version behind, the app shows the redeploy status and keeps its changes until the versions match, then sends them all @TS021 @errorPath',
+  { timeout: MISMATCH_TEST_TIMEOUT_MS },
+  async () => {
+    // Given the bridge is running on the emulator suite behind its public address (through the test's stand-in).
+    // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
+    // And the app is linked as the owner.
+    await withRecordedLinkedApp(async ({ mac, jane, syncCalls, bridge, launched, keychain, options }) => {
+      // And "+15551234567" texted the owner "Dinner at 6?", which is in the cloud copy with no reactions.
+      // And the test records every field of "Dinner at 6?".
+      const dinner = mac.messages.write(jane, { text: 'Dinner at 6?' });
+      const { document: recorded } = await syncedWithinBudget('messages', dinner.guid, dinner.writtenAtMs);
+      expect(recorded['reactions']).toBeUndefined();
+
+      // When the bridge has moved back to an API version one below the app's.
+      bridge.answerAsApiVersion(BEHIND_VERSION, SYNC_CALL_PATH);
+      // And "+15551234567" edits "Dinner at 6?" to "Dinner at 7?".
+      const editedAtMs = mac.messages.edit(dinner, { text: 'Dinner at 7?' });
+      // And the owner loves "Dinner at 6?" with a tapback from the Mac.
+      const love = mac.messages.tapback(jane, JANE, dinner, { quoting: 'Dinner at 6?', fromMe: true });
+      // Then within 5 seconds the menu shows "Needs attention: redeploy the bridge".
+      // And the detail reads "App API vN, bridge API vM.", where N is the app's API version and M is the bridge's, one
+      // below it.
+      await waitForMenuLines(launched.app, ['Needs attention: redeploy the bridge', `App API v${API_VERSION}, bridge API v${BEHIND_VERSION}.`], MISMATCH_BUDGET_MS);
+      // And "Dinner at 6?" still has every field as recorded.
+      expect((await cloudCopy('messages')).get(dinner.guid)).toEqual(recorded);
+
+      // When Messages records "Dinner at 6?" read by the owner on the Mac.
+      const callsBefore = syncCalls.calls.length;
+      const readAtMs = mac.messages.markReceipt(dinner, 'read');
+      // Then the app makes no further sync call within 10 seconds.
+      await sleep(NO_CALL_WINDOW_MS);
+      expect(syncCalls.calls).toHaveLength(callsBefore);
+
+      // When the bridge is back on the app's API version.
+      // And the app's main process is stopped and started again.
+      await stopAndStart(
+        { launched, keychain, options },
+        {
+          whilePaused: async () => bridge.answerAgain(),
+          resumed: async (startedAtMs, restarted) => {
+            // Then the menu shows "Linked".
+            expect(menuShown((restarted as LaunchedApp).app).lines[0]).toBe('Linked');
+            // And within 10 seconds "Dinner at 6?" in the cloud copy has text "Dinner at 7?", editedAt and readAt the
+            // row's times, reactions exactly the love from "me", and a new updatedAt.
+            const loveEntry = { from: 'me', type: 'love', at: new Date(love.sentAtMs) };
+            const caughtUp = await storedMatching(
+              dinner.guid,
+              { text: 'Dinner at 7?', editedAt: new Date(editedAtMs), readAt: new Date(readAtMs), reactions: [loveEntry] },
+              startedAtMs,
+              { before: recorded, budgetMs: RECOVERY_BUDGET_MS },
+            );
+            expect(caughtUp['reactions']).toEqual([loveEntry]);
+            // And the cloud copy holds exactly 1 message, and no tapback is a message.
+            expect([...(await cloudCopy('messages')).keys()]).toEqual([dinner.guid]);
+          },
+        },
+      );
+    });
+  },
+);
+
+test(
+  "a sync call carrying an update and a love for a stored text, made with Claude Code's access token, is refused as not signed in and changes nothing @TS022 @errorPath",
+  { timeout: 30_000 },
+  async () => {
+    // Given the bridge is running on the emulator suite behind its public address.
+    // And the owner's account exists and is enabled (the suite's emulator owner).
+    // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
+    // And the app is linked as the owner.
+    await withRecordedLinkedApp(async ({ mac, jane }) => {
+      // And Claude Code is connected and holds an access token issued for the bridge's MCP address (its F002 sign-in).
+      const claudeCode = (await signIn(CLAUDE_ID, await ownerIdToken())).access_token;
+      // And "+15551234567" texted the owner "Before", which is in the cloud copy with no reactions.
+      const before = mac.messages.write(jane, { text: 'Before' });
+      const { document: recorded } = await syncedWithinBudget('messages', before.guid, before.writtenAtMs);
+      expect(recorded['reactions']).toBeUndefined();
+      // And the test records every field of "Before" and of its chat.
+      const recordedChat = (await cloudCopy('chats')).get(jane.guid);
+      expect(recordedChat).toBeDefined();
+
+      // When the test sends a well-formed sync call carrying an update of its text to a sentinel text and a love from
+      // "+15551234567" for "Before", with Claude Code's access token for the bridge's MCP address, at the bridge's API
+      // version.
+      const body = JSON.stringify({
+        messages: [],
+        chats: [],
+        updates: [{ messageGuid: before.guid, text: sentinel('Sentinel ') }],
+        reactions: [{ messageGuid: before.guid, from: JANE, type: 'love', at: Date.now() }],
+      });
+      const logOffset = await bridgeLogSize();
+      const response = await sendSyncCall({ accessToken: claudeCode, apiVersion: String(API_VERSION) }, body);
+
+      // Then the answer is not signed in (401).
+      expectNotSignedIn(response);
+      // And "Before" and its chat have every field as recorded, updatedAt included.
+      expect((await cloudCopy('messages')).get(before.guid)).toEqual(recorded);
+      expect((await cloudCopy('chats')).get(jane.guid)).toEqual(recordedChat);
+      // And the bridge's log holds no "sync pushed" line for that call (read once it holds the call's request line).
+      await expectNotPushed(logOffset, response);
+
+      // And when "+15551234567" next texts the owner, that text reaches the cloud copy within 5 seconds.
+      const next = mac.messages.write(jane, { text: 'After the refused call' });
+      await syncedWithinBudget('messages', next.guid, next.writtenAtMs);
+    });
+  },
+);
+
+test.each(BAD_CHANGES)(
+  "a sync call with $problem is refused as a bad request (400), changes nothing, and neither the answer nor the bridge's log quotes any of it, while a call of updates alone is applied @TS023 @errorPath",
+  { timeout: 30_000 },
+  async ({ body }) => {
+    // Given the bridge is running on the emulator suite behind its public address.
+    // And the owner's account exists and is enabled (the suite's emulator owner).
+    // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
+    // And the app is linked as the owner.
+    await withRecordedLinkedApp(async ({ mac, jane, keychain }) => {
+      // And the test holds the app's test token for the bridge's public address (minted while the app's access token
+      // from the sign-in is still live).
+      const credential = await appTestCredential(keychain);
+      // And "+15551234567" texted the owner "Before", which is in the cloud copy with no reactions.
+      // And the test records every field of "Before".
+      const before = mac.messages.write(jane, { text: 'Before' });
+      const { document: recorded } = await syncedWithinBudget('messages', before.guid, before.writtenAtMs);
+      expect(recorded['reactions']).toBeUndefined();
+
+      // When the test sends, with the app's test token at the bridge's API version, a sync call with <problem>, whose
+      // texts, handles, emoji and new Messages IDs are sentinels.
+      const sentinels = new Sentinels();
+      const logOffset = await bridgeLogSize();
+      const response = await sendSyncCall(credential, JSON.stringify(body(sentinels, before.guid)));
+      const answer = await response.text();
+
+      // Then the answer is a bad request (400).
+      expect(response.status).toBe(400);
+      // And "Before" has every field as recorded, and the cloud copy holds exactly 1 message.
+      const messages = await cloudCopy('messages');
+      expect(messages.get(before.guid)).toEqual(recorded);
+      expect([...messages.keys()]).toEqual([before.guid]);
+      // And the bridge's log holds no "sync pushed" line (read once it holds the call's request line).
+      const bridgeLog = await expectNotPushed(logOffset, response);
+      // And neither the answer nor the bridge's log contains any part of any sentinel, nor "Before"'s Messages ID.
+      for (const searched of [answer, bridgeLog]) {
+        expect(sentinels.runsIn(searched)).toEqual([]);
+        expect(searched).not.toContain(before.guid);
+      }
+
+      // And a well-formed sync call carrying only an update of "Before"'s text, sent next with the same token, is
+      // applied: "Before" has that text and a new updatedAt.
+      const sentAtMs = Date.now();
+      const update = JSON.stringify({ messages: [], chats: [], updates: [{ messageGuid: before.guid, text: UPDATED_TEXT }] });
+      expect((await sendSyncCall(credential, update)).status).toBe(ANSWERED_STATUS);
+      await storedWithText(before.guid, UPDATED_TEXT, sentAtMs, { before: recorded });
+    });
+  },
+);

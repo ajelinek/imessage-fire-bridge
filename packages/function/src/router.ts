@@ -78,13 +78,17 @@ const update = z
   .refine(({ messageGuid: _id, ...fields }) => Object.values(fields).some((value) => value !== undefined));
 // A tapback on a stored message (F006): who sent it ("me" for the owner, else their handle), its type, its emoji (only,
 // and always, for the emoji type), when it was sent, and removed when it takes back its sender's tapback of that type
-// (and emoji).
+// (and emoji). The emoji's limit is in UTF-16 code units, as the app measures it: zod's max counts code points.
 const reaction = z
   .object({
     messageGuid: documentId,
     from: handle,
     type: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji']),
-    emoji: z.string().min(1).max(MAX_EMOJI_LENGTH).optional(),
+    emoji: z
+      .string()
+      .min(1)
+      .refine((emoji) => emoji.length <= MAX_EMOJI_LENGTH)
+      .optional(),
     at: time,
     removed: z.literal(true).optional(),
   })
