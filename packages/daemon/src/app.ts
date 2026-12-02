@@ -4,8 +4,8 @@
 // holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, publish the status the menu
 // shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
 // (app-status.ts), the options (app-options.ts), the connected apps (F004, connected-apps-section.ts), the sync with its
-// cloud-copy view and rebuild (F007, linked-sync.ts), and the one-alert gate they share (alert-gate.ts). The status is a
-// latest-value snapshot with listeners; the link's open send requests and their changes pass through as they arrive.
+// cloud-copy view, rebuild and schedule (F007, linked-sync.ts), and the one-alert gate they share (alert-gate.ts). The
+// status is a latest-value snapshot with listeners; the link's open send requests and their changes pass through.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -100,6 +100,11 @@ export class BridgeApp {
   /** What the menu's cloud-copy line shows while linked (F007); undefined until the sync's history state is known. */
   get cloudCopy(): CloudCopyView | undefined {
     return this.messageSync.cloudCopy;
+  }
+
+  /** The rebuild schedule kept on this Mac (F007): the owner's choice, saved at once; none without message sync. */
+  get rebuildSchedule(): LinkedSync['schedule'] {
+    return this.messageSync.schedule;
   }
 
   /** The open send requests the link holds, by requestId; empty while unlinked. */
@@ -233,14 +238,11 @@ export class BridgeApp {
     // opens is closed here; one a start opens, that start closes.
     this.running = false;
     clearTimeout(this.refreshTimer);
-    this.refreshTimer = undefined;
     await this.refreshing;
     await this.messageSync.stop();
     // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
     this.accessToken = undefined;
-    const link = this.link;
-    this.link = undefined;
-    await link?.close();
+    await this.closeLink();
   }
 
   /**
@@ -304,9 +306,7 @@ export class BridgeApp {
   // One timer for the next refresh and for a retry, so stop() cancels either the same way; once stopped, none is set.
   private refreshAfter(delayMs: number): void {
     if (!this.running) return;
-    this.refreshTimer = setTimeout(() => {
-      void this.refreshNow();
-    }, delayMs);
+    this.refreshTimer = setTimeout(() => void this.refreshNow(), delayMs);
   }
 
   // Runs a bridge-session refresh (or outage retry) now, as the one in progress that stop() waits for. Any refresh or

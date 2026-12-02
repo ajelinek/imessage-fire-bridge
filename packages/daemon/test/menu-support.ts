@@ -1,7 +1,7 @@
 // Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
 // the owner sees it (lines, whether each can be chosen, whether a radio item is selected, submenus, icon, tooltip), and
-// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it, and
-// whether "Rebuild Cloud Copy…" can be chosen.
+// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it,
+// whether "Rebuild Cloud Copy…" can be chosen, and the "Rebuild Schedule" submenu with its selected choice.
 // support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
@@ -23,17 +23,22 @@ const NO_INTENTS: MenuIntents = {
   rebuild: () => {},
   setRebuildSchedule: () => {},
 };
+/** The "Rebuild Schedule" submenu's choices (F007), in order. */
+export type ScheduleChoice = (typeof SCHEDULE_CHOICES)[number];
+const SCHEDULE_CHOICES = ['Off', 'Weekly', 'Monthly'] as const;
+/** The Linked menu's rebuild schedule submenu (F007). */
+export const SCHEDULE_ITEM = 'Rebuild Schedule';
+/** The "Rebuild Schedule" submenu with this choice selected (F007): "Off", "Weekly" and "Monthly", each of which can be chosen. */
+export function scheduleSubmenu(selected: ScheduleChoice): MenuLine[] {
+  return SCHEDULE_CHOICES.map((line) => ({ line, canBeChosen: true, selected: line === selected }));
+}
 /** The "Rebuild Schedule" submenu with no schedule chosen (F007): "Off", selected, then "Weekly" and "Monthly". */
-export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = [
-  { line: 'Off', canBeChosen: true, selected: true },
-  { line: 'Weekly', canBeChosen: true, selected: false },
-  { line: 'Monthly', canBeChosen: true, selected: false },
-];
+export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = scheduleSubmenu('Off');
 /** The Linked menu's cloud-copy section when the cloud copy is up to date (F007), after the Bridge line's separator. */
 export const UP_TO_DATE_LINES: MenuLine[] = [
   { line: 'Cloud copy up to date', canBeChosen: false },
   { line: 'Rebuild Cloud Copy…', canBeChosen: true },
-  { line: 'Rebuild Schedule', canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
+  { line: SCHEDULE_ITEM, canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
 ];
 // The cloud-copy line's texts (F007): a history load's percent, a rebuild's phase and progress, an unfinished rebuild
 // resuming, or up to date.
@@ -106,6 +111,7 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
     unlockKeychain: () => actions.push(app.unlockKeychain()),
     revoke: (connected) => actions.push(app.revoke(connected)),
     rebuild: () => actions.push(app.rebuild()),
+    setRebuildSchedule: (schedule) => app.rebuildSchedule?.choose(schedule),
   });
   const item = enabledItem(items, label);
   clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
@@ -159,6 +165,11 @@ export function rebuildCanBeChosen(app: BridgeApp): boolean | undefined {
   return menuLinesShown(app).find(({ line }) => line === REBUILD_ITEM)?.canBeChosen;
 }
 
+/** The "Rebuild Schedule" submenu the menu shows (F007), read as the owner sees it; undefined when the menu shows none. */
+export function scheduleSubmenuShown(app: BridgeApp): MenuLine[] | undefined {
+  return menuLinesShown(app).find(({ line }) => line === SCHEDULE_ITEM)?.submenu;
+}
+
 /** The cloud-copy line the menu shows each time the core publishes a change to the cloud copy's view, in order (F007). */
 export function recordCloudCopyLines(app: BridgeApp): (string | undefined)[] {
   const lines: (string | undefined)[] = [];
@@ -174,5 +185,6 @@ function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuIt
 
 function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
   if (app.status === undefined) throw new Error('the app has published no status yet');
-  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES }, app.cloudCopy);
+  const cloudCopy = app.cloudCopy && { ...app.cloudCopy, schedule: app.rebuildSchedule?.choice };
+  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES }, cloudCopy);
 }

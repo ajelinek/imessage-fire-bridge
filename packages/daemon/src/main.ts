@@ -1,6 +1,6 @@
-// Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu
-// follows the core's status and, while linked, its cloud-copy and connected-apps views. No window, preload or renderer in F003;
-// the Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
+// Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu follows the
+// core's status and, while linked, its cloud-copy and connected-apps views and the rebuild schedule chosen. No window,
+// preload or renderer in F003; the Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -37,8 +37,11 @@ async function start(): Promise<void> {
     unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
     revoke: (connected) => void core.revoke(connected).catch(logFailure('revoking a connected app')),
     rebuild: () => void core.rebuild().catch(logFailure('rebuilding the cloud copy')),
-    // F007: the saved schedule (TS006) is wired when it is built.
-    setRebuildSchedule: () => undefined,
+    // F007: saved at once, with no alert, and the menu shows the new choice.
+    setRebuildSchedule: (schedule) => {
+      core.rebuildSchedule?.choose(schedule);
+      show();
+    },
   };
   const show = () => showMenu(core, intents);
   core.onStatus(show);
@@ -59,7 +62,9 @@ function fixedBridge(): BridgeTarget {
 // time it opens asks the core to refetch the connected apps (which the core skips within a minute of the last fetch).
 function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
-  const view = menuFor(core.status, intents, { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() }, core.cloudCopy);
+  const connectedApps = { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() };
+  const cloudCopy = core.cloudCopy && { ...core.cloudCopy, schedule: core.rebuildSchedule?.choice };
+  const view = menuFor(core.status, intents, connectedApps, cloudCopy);
   const image = iconImage(view.icon);
   if (tray) tray.setImage(image);
   else tray = new Tray(image);

@@ -11,9 +11,9 @@
 // unfinished and finishes it.
 import { expect, test, vi } from 'vitest';
 import {
+  expectCloudCopyRebuilt,
   expectOtherRecordsUnchanged,
   heldAfterConfirmedCalls,
-  STALE_NAME,
   withHistoryLoaded,
   withOutboxListener,
   writeOtherRecords,
@@ -235,21 +235,6 @@ async function rebuildUntilStopped({ launched: { app }, alerts, syncCalls }: Loa
   await rebuilding;
   await held;
   return [...shown];
-}
-
-/**
- * The cloud copy matches the Mac's Messages database (every text written meanwhile included), and every stray document
- * is gone or replaced by what chat.db holds.
- */
-async function expectCloudCopyRebuilt({ history }: LoadedHistory, { forged, deletedFromChatDb, staleChat, emptied }: StrayDocuments): Promise<void> {
-  // And the cloud copy matches the Mac's Messages database, "During the rebuild" included.
-  await history.expectCloudCopyMatches();
-  // And the forged message and the message deleted from chat.db are gone, "Hiking Crew" has its display name from
-  // chat.db, and the emptied text has its love again.
-  const [messages, chats] = await Promise.all([cloudCopy('messages'), cloudCopy('chats')]);
-  expect([messages.has(forged), messages.has(deletedFromChatDb)]).toEqual([false, false]);
-  expect(chats.get(staleChat)?.['displayName']).not.toBe(STALE_NAME);
-  expect((messages.get(emptied)?.['reactions'] as { type: string }[] | undefined)?.map(({ type }) => type)).toContain('love');
 }
 
 /** What the rebuild's steps recorded: the menu's lines, the app's wipe calls before its push calls, and the bridge's lines. */

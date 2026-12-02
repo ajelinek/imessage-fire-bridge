@@ -219,7 +219,7 @@ Feature: History Load and Rebuild
   # TSM003: Rebuilding the Cloud Copy on a Schedule
   #---------------------------------------------------------------------------
 
-  @TS006 @happyPath @status_pending
+  @TS006 @happyPath @status_done
   Scenario Outline: With the schedule set to <choice>, choosing it starts nothing, and once <advance> one rebuild runs with no alert
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds the fixture history

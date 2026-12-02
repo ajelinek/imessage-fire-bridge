@@ -8,8 +8,10 @@
 // sync-call-record's script of how the app's calls are answered,
 // and a test reader on the cloud copy's chats that keeps each lastMessageAt it saw (withChatsReader, on sync-support's
 // withTestReader). For the rebuild (F007 TSM002): "the app's history load has finished" (withHistoryLoaded), "the cloud
-// copy's stray documents" (writeStrayDocuments), "the bridge's other records" (writeOtherRecords, compared field for
-// field by expectOtherRecordsUnchanged) and "an outbox listener" (withOutboxListener).
+// copy's stray documents" (writeStrayDocuments), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the
+// bridge's other records" (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged) and "an outbox
+// listener" (withOutboxListener). For the rebuild schedule (F007 TS006): "the Mac's clock", which a step moves forward
+// (testClock).
 import { randomUUID } from 'node:crypto';
 import type { QuerySnapshot, Timestamp } from 'firebase/firestore';
 import { expect, onTestFinished, vi } from 'vitest';
@@ -25,6 +27,7 @@ import {
 } from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
 import { cloudCopyLineShown, createSendRequest, timestamp } from './support.js';
+import type { MessageSyncPaths } from '../src/sync.js';
 import { ANSWERED_STATUS, HELD, withRecordedLinkedApp, type RecordedLinkedApp, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 import {
   cloudCopy,
@@ -63,6 +66,8 @@ export type LoadedHistory = RecordedLinkedApp & { history: HistoryWriter; fixtur
  * deleted from chat.db, the "Hiking Crew" chat whose displayName was changed, and the text whose reactions were emptied.
  */
 export type StrayDocuments = { forged: string; deletedFromChatDb: string; staleChat: string; emptied: string };
+/** "The Mac's clock": the time the app reads as now (its message sync's `now`), which a step moves forward. */
+export type TestClock = { now(): number; moveForward(ms: number): void };
 /** "The bridge's other records" as read just after the test wrote them: each document as listed, by its path. */
 export type OtherRecords = Map<string, FirestoreDocument | undefined>;
 /** A reaction as the cloud copy stores it on its message. */
@@ -339,10 +344,11 @@ export function withChatsReader<T>(body: (seen: ChatsSeen) => Promise<T>): Promi
 
 /**
  * Runs the steps once "the app's history load has finished": the Mac's Messages database holds the fixture history,
- * written before the app first links (with no connected app but this Mac), and once linked as TSM004 records it, its
- * menu shows the cloud copy up to date and its sync calls have settled.
+ * written before the app first links (with no connected app but this Mac), and once linked as TSM004 records it, with
+ * the scenario's own sync settings (`messageSync`, e.g. F007 TS006's clock), its menu shows the cloud copy up to date
+ * and its sync calls have settled.
  */
-export async function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>): Promise<void> {
+export async function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>, messageSync: Partial<MessageSyncPaths> = {}): Promise<void> {
   await clearClientRecords();
   let written: Pick<LoadedHistory, 'history' | 'fixture'> | undefined;
   await withRecordedLinkedApp(
@@ -351,7 +357,7 @@ export async function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promis
       await syncCallsSettled(linked.syncCalls);
       await steps({ ...linked, ...(written as Pick<LoadedHistory, 'history' | 'fixture'>) });
     },
-    {},
+    messageSync,
     {},
     (mac, jane) => {
       const history = new HistoryWriter(mac.messages);
@@ -391,6 +397,21 @@ export async function writeStrayDocuments(history: HistoryWriter, { chats, messa
   const seen = [storedMessages.get(forged)?.['text'], storedMessages.has(deleted.guid), storedChats.get(crew.guid)?.['displayName'], storedMessages.get(emptied)?.['reactions']];
   expect(seen).toEqual([FORGED_TEXT, true, STALE_NAME, []]);
   return { forged, deletedFromChatDb: deleted.guid, staleChat: crew.guid, emptied };
+}
+
+/**
+ * The cloud copy matches the Mac's Messages database (every text written meanwhile included), and every stray document
+ * is gone or replaced by what chat.db holds.
+ */
+export async function expectCloudCopyRebuilt({ history }: Pick<LoadedHistory, 'history'>, { forged, deletedFromChatDb, staleChat, emptied }: StrayDocuments): Promise<void> {
+  // And the cloud copy matches the Mac's Messages database, every text written meanwhile included.
+  await history.expectCloudCopyMatches();
+  // And the forged message and the message deleted from chat.db are gone, "Hiking Crew" has its display name from
+  // chat.db, and the emptied text has its love again.
+  const [messages, chats] = await Promise.all([cloudCopy('messages'), cloudCopy('chats')]);
+  expect([messages.has(forged), messages.has(deletedFromChatDb)]).toEqual([false, false]);
+  expect(chats.get(staleChat)?.['displayName']).not.toBe(STALE_NAME);
+  expect((messages.get(emptied)?.['reactions'] as { type: string }[] | undefined)?.map(({ type }) => type)).toContain('love');
 }
 
 /**
@@ -443,4 +464,15 @@ export function withOutboxListener<T>(body: (changes: QuerySnapshot[]) => Promis
     first = false;
   };
   return withTestReader('outbox', record, () => body(changes));
+}
+
+/** "The Mac's clock", starting at the real time; moving it forward moves the time the app reads as now. */
+export function testClock(): TestClock {
+  let aheadMs = 0;
+  return {
+    now: () => Date.now() + aheadMs,
+    moveForward: (ms) => {
+      aheadMs += ms;
+    },
+  };
 }

@@ -11,9 +11,10 @@
 // it finishes as any load does, clearing its phase. Also the cloud-copy line the menu shows (a load's percent, a
 // rebuild's phase with the documents its wipe removed in this run or the reload's percent, a rebuild resumed from the
 // file as unfinished until its first wipe or push call of this run is confirmed (TS005), or up to date), passed on
-// only when it changes. Its fields are ROWIDs, times and counts only, and nothing here logs.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+// only when it changes; and whether the rebuild schedule says a rebuild is due, from when the last load finished (TS006).
+// Its fields are ROWIDs, times and counts only, and nothing here logs.
 import { join } from 'node:path';
+import { readJsonFile, writeJsonFile } from './json-file.js';
 
 /**
  * What the menu's cloud-copy line shows (F007): a history load's whole percent while one runs; while a rebuild runs,
@@ -47,7 +48,11 @@ export type HistoryStateOptions = {
   changedAt: () => number | undefined;
   /** Each change to the cloud-copy line the menu shows. */
   onCloudCopy?: (view: CloudCopyView) => void;
+  /** The time the app reads as now, saved as a load's finish time (F007); Date.now when omitted. */
+  now?: () => number;
 };
+/** Whether the rebuild schedule says a rebuild is due, given when the last load or rebuild finished (none yet: undefined). */
+export type RebuildDue = (lastFinishedAt: number | undefined) => boolean;
 
 const STATE_FILE = 'message-sync.json';
 const LOAD_KINDS = ['fresh', 'upgrade', 'reload'] as const;
@@ -81,6 +86,12 @@ export class HistoryState {
     return this.state?.phase === 'wiping';
   }
 
+  /** Whether this schedule says a rebuild is due (F007 TS006): never while one runs, or before the state is known. */
+  rebuildDue(isDue: RebuildDue | undefined): boolean {
+    const state = this.state;
+    return state !== undefined && state.phase === undefined && isDue?.(state.finishedAt) === true;
+  }
+
   /** What the menu's cloud-copy line shows; undefined until the state is known. */
   get view(): CloudCopyView | undefined {
     if (this.state === undefined) return undefined;
@@ -95,17 +106,13 @@ export class HistoryState {
 
   /** This bridge's saved state; none for a missing or unreadable file, or another bridge's. */
   saved(): SavedHistory | undefined {
-    try {
-      const saved = JSON.parse(readFileSync(this.path(), 'utf8')) as Record<string, unknown>;
-      const [rowid, start, target] = [saved['rowid'], saved['loadStart'], saved['target']].map(safeInteger);
-      if (saved['baseUrl'] !== this.options.bridgeUrl.href || rowid === undefined) return undefined;
-      const kind = LOAD_KINDS.find((known) => known === saved['loadKind']);
-      const load = kind !== undefined && start !== undefined && target !== undefined ? { kind, start, target } : undefined;
-      const phase = load && REBUILD_PHASES.find((known) => known === saved['rebuildPhase']);
-      return { rowid, changedAt: safeInteger(saved['changedAt']), load, phase, finishedAt: safeInteger(saved['lastFinishedAt']) };
-    } catch {
-      return undefined;
-    }
+    const saved = readJsonFile(this.path());
+    const [rowid, start, target] = [saved?.['rowid'], saved?.['loadStart'], saved?.['target']].map(safeInteger);
+    if (saved?.['baseUrl'] !== this.options.bridgeUrl.href || rowid === undefined) return undefined;
+    const kind = LOAD_KINDS.find((known) => known === saved['loadKind']);
+    const load = kind !== undefined && start !== undefined && target !== undefined ? { kind, start, target } : undefined;
+    const phase = load && REBUILD_PHASES.find((known) => known === saved['rebuildPhase']);
+    return { rowid, changedAt: safeInteger(saved['changedAt']), load, phase, finishedAt: safeInteger(saved['lastFinishedAt']) };
   }
 
   /** Sync goes on from this saved state as it was read. Returns the watermark. */
@@ -182,10 +189,7 @@ export class HistoryState {
   save(): void {
     const { rowid, load, phase, finishedAt } = this.state as History;
     const loadFields = { loadKind: load?.kind, loadStart: load?.start, target: load?.target, rebuildPhase: phase };
-    const fields = { baseUrl: this.options.bridgeUrl.href, rowid, changedAt: this.options.changedAt(), ...loadFields, lastFinishedAt: finishedAt };
-    const path = this.path();
-    writeFileSync(`${path}.tmp`, JSON.stringify(fields));
-    renameSync(`${path}.tmp`, path);
+    writeJsonFile(this.path(), { baseUrl: this.options.bridgeUrl.href, rowid, changedAt: this.options.changedAt(), ...loadFields, lastFinishedAt: finishedAt });
   }
 
   // Ends the load (and a rebuild's reload) when it is done, in the write that saves its finish time; saves either way,
@@ -193,7 +197,7 @@ export class HistoryState {
   private finishIf(done: boolean): void {
     const state = this.state as History;
     this.unfinished = false;
-    if (done) Object.assign(state, { load: undefined, phase: undefined, finishedAt: Date.now() });
+    if (done) Object.assign(state, { load: undefined, phase: undefined, finishedAt: (this.options.now ?? Date.now)() });
     this.save();
     this.publish();
   }

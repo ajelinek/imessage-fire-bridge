@@ -11,7 +11,7 @@
 // the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
 // bridge, or one from F005 or F006 (history never loaded), sync loads the whole history (F007, history-state.ts): the
 // same passes from ROWID 0, where a row at or below the load's target is not waited for; rows written meanwhile follow
-// the backlog. A rebuild (F007) asked for starts at the next pass: once history-state.ts has saved its wiping phase
+// the backlog. A rebuild (F007) asked for, or one the rebuild schedule says is due, starts at the next pass: once history-state.ts has saved its wiping phase
 // with the watermark 0, the pass makes the bridge's wipe calls (sync.wipe), one at a time, until the cloud copy is
 // empty, before any push call; then the reload runs as a load does. After the new rows, each pass sends the changes to
 // rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the change cursor is saved with the
@@ -23,7 +23,7 @@ import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import { ChatDb, type ChangePosition, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
-import { HistoryState, neverLoaded, type CloudCopyView } from './history-state.js';
+import { HistoryState, neverLoaded, type CloudCopyView, type RebuildDue } from './history-state.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
@@ -37,7 +37,8 @@ export type PowerEvents = {
 };
 /**
  * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, the sync call
- * timeout and the wait for a chat link, which tests set; and the system's power notices (no sleep hold when omitted).
+ * timeout and the wait for a chat link, which tests set; the system's power notices (no sleep hold when omitted); and
+ * the time the app reads as now for the rebuild schedule and a load's finish time (F007; Date.now when omitted).
  */
 export type MessageSyncPaths = {
   messagesDir: string;
@@ -47,6 +48,7 @@ export type MessageSyncPaths = {
   callTimeoutMs?: number;
   chatLinkWaitMs?: number;
   power?: PowerEvents;
+  now?: () => number;
 };
 export type MessageSyncOptions = MessageSyncPaths & {
   /** The bridge the watermark belongs to. */
@@ -58,6 +60,8 @@ export type MessageSyncOptions = MessageSyncPaths & {
   wipe: (signal: AbortSignal) => Promise<WipeResult>;
   /** Each change to the cloud-copy line the menu shows (F007). */
   onCloudCopy?: (view: CloudCopyView) => void;
+  /** Whether the rebuild schedule says a rebuild is due (F007), checked at each pass's start; never when omitted. */
+  rebuildDue?: RebuildDue;
 };
 /**
  * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
@@ -118,8 +122,8 @@ export class MessageSync {
 
   constructor(private readonly options: MessageSyncOptions) {
     this.contacts = new ContactsBook(options.contactsDir);
-    const { userDataDir, bridgeUrl, onCloudCopy } = options;
-    this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, changedAt: () => this.changes.cursor });
+    const { userDataDir, bridgeUrl, onCloudCopy, now } = options;
+    this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, now, changedAt: () => this.changes.cursor });
   }
 
   /** What the menu's cloud-copy line shows (F007); undefined until the watermark is known. */
@@ -203,10 +207,11 @@ export class MessageSync {
     }
   }
 
-  // A rebuild asked for starts, and while its wipe is pending, only wipe calls are made; then the new rows, then the
-  // changes, unless the calls before did not all go through or sync stopped meanwhile.
+  // A rebuild asked for, or one the schedule says is due (with no alert), starts, and while its wipe is pending, only
+  // wipe calls are made; then the new rows, then the changes, unless the calls before did not all go through or sync
+  // stopped meanwhile.
   private async pass(): Promise<Outcome> {
-    if (this.rebuildAsked) this.startRebuild();
+    if (this.rebuildAsked || this.history.rebuildDue(this.options.rebuildDue)) this.startRebuild();
     const wiped = await this.wipeCopy();
     if (wiped !== 'confirmed' || this.history.wiping) return wiped;
     const outcome = await this.sendNewRows();

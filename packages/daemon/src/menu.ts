@@ -6,9 +6,9 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
-import { cloudCopyItems, type RebuildSchedule } from './cloud-copy-menu.js';
-import type { CloudCopyView } from './history-state.js';
+import { cloudCopyItems, type CloudCopySection } from './cloud-copy-menu.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
+import type { RebuildSchedule } from './rebuild-schedule.js';
 
 /**
  * The template icon variant: hollow envelope while signed out or signing in, solid once linked, and solid with a
@@ -113,8 +113,8 @@ export const REBUILD_CHOSEN = REBUILD_BUTTONS.indexOf('Rebuild');
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
-/** The menu for this status; while linked, with the cloud-copy section for this view (none when undefined). */
-export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection, cloudCopy?: CloudCopyView): MenuView {
+/** The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined). */
+export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection, cloudCopy?: CloudCopySection): MenuView {
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
   return {
     items: [

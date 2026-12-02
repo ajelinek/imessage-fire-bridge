@@ -2,13 +2,15 @@
 // stops it when it leaves. Each sync waits for the stop of every earlier one, so one pass runs at a time and the
 // watermark it reads is the last one saved. Its push and wipe calls (trpc.ts) go through the app's sync call, which
 // renews an expired session and holds at an API mismatch. Also the cloud-copy view the menu shows for the sync running
-// (none while none runs, or until its history state is known), with a listener for each change, and the owner's
-// rebuild, confirmed in an alert through the app's one-alert gate (F007).
+// (none while none runs, or until its history state is known), with a listener for each change, the owner's rebuild,
+// confirmed in an alert through the app's one-alert gate, and the rebuild schedule kept on this Mac, which each sync
+// checks on its passes, so only while Linked, starting a rebuild that falls due with no alert (F007).
 import type { AlertGate } from './alert-gate.js';
 import type { AppOptions } from './app-options.js';
 import type { CloudCopyView } from './history-state.js';
 import type { BridgeCallOptions } from './link.js';
 import { rebuildAlert, REBUILD_CHOSEN } from './menu.js';
+import { RebuildScheduleSetting } from './rebuild-schedule.js';
 import { MessageSync, type MessageSyncOptions } from './sync.js';
 import { pushMessages, wipeCloudCopy } from './trpc.js';
 
@@ -22,12 +24,17 @@ export type LinkedSyncOptions = Pick<AppOptions, 'messageSync' | 'logger'> &
 type CloudCopyListener = (view: CloudCopyView) => void;
 
 export class LinkedSync {
+  /** The rebuild schedule the owner chose (only with options.messageSync), read once from this Mac's file. */
+  readonly schedule: RebuildScheduleSetting | undefined;
   private readonly listeners = new Set<CloudCopyListener>();
   // The sync running (only with options.messageSync), and the stop of every earlier one.
   private sync: MessageSync | undefined;
   private stopped: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly options: LinkedSyncOptions) {}
+  constructor(private readonly options: LinkedSyncOptions) {
+    const { messageSync } = options;
+    if (messageSync !== undefined) this.schedule = new RebuildScheduleSetting({ userDataDir: messageSync.userDataDir, now: messageSync.now ?? Date.now });
+  }
 
   /** What the menu's cloud-copy line shows; undefined while no sync runs or its history state is not known yet. */
   get cloudCopy(): CloudCopyView | undefined {
@@ -48,6 +55,7 @@ export class LinkedSync {
       ...messageSync,
       bridgeUrl,
       logger,
+      rebuildDue: (lastFinishedAt) => this.schedule?.isDue(lastFinishedAt) ?? false,
       push: (input, signal) => syncCall((call) => pushMessages(call, input, signal)),
       wipe: (signal) => syncCall((call) => wipeCloudCopy(call, signal)),
       onCloudCopy: (view) => {
