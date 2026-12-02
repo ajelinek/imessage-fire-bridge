@@ -409,6 +409,17 @@ export async function expectSignInStartsAgain({ app, browser }: LaunchedApp, ope
   await expect(signingIn).rejects.toThrow('the browser sign-in timed out');
 }
 
+/**
+ * The owner chooses "Sign In…" from the menu and signs in with their Google account on the one page the browser opens
+ * since its first `opensBefore` pages; resolves once the app has acted on the sign-in.
+ */
+export async function signInFromMenu({ app, browser }: LaunchedApp, opensBefore = browser.opened.length): Promise<void> {
+  const signingIn = chooseFromMenu(app, 'Sign In…');
+  const consentUrl = await vi.waitFor(() => onlyPageOpenedAfter(browser, opensBefore), { timeout: UNFINISHED_SIGN_IN_TIMEOUT_MS });
+  await approveOnConsentPage(await (await fetch(consentUrl)).text(), await ownerIdToken());
+  await signingIn;
+}
+
 /** The one page the browser was asked to open after its first `count`; throws unless there is exactly one. */
 export function onlyPageOpenedAfter({ opened }: LaunchedApp['browser'], count: number): URL {
   const [page, ...more] = opened.slice(count);

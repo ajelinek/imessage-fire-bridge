@@ -463,7 +463,7 @@ Feature: History Load and Rebuild
       | Monthly | 29 days    | the Mac's clock moves forward 3 days more while the Mac sleeps, and the Mac wakes |
       | Weekly  | 6 days     | the Mac's clock moves forward 16 days more while the Mac sleeps, and the Mac wakes |
 
-  @TS016 @edgePath @status_pending
+  @TS016 @edgePath @status_done
   Scenario: A scheduled rebuild that falls due twice while the app is signed out runs once, with no alert, after the owner signs in again, and the interval starts over from its finish
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled

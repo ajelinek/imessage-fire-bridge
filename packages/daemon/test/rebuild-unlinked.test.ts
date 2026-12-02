@@ -11,26 +11,24 @@
 // sees it (menu-support), and the bridge's log from its emulator log.
 import { expect, test, vi } from 'vitest';
 import { API_VERSION } from '../../function/src/api-contract.js';
-import { deleteClientRecord, ownerIdToken } from '../../function/test/support.js';
+import { deleteClientRecord } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
 import type { MenuIcon } from '../src/menu.js';
 import { chooseRebuildInAlert, expectOtherRecordsUnchanged, heldAfterConfirmedCalls, historyLoaded, wipedCountsLogged, writeForgedMessage, writeOtherRecords } from './history-support.js';
 import { expectWipesBeforePushes, linkedWithSmallHistory } from './small-history.js';
 import {
-  approveOnConsentPage,
   bridgeLogSize,
-  chooseFromMenu,
   cloudCopy,
   cloudCopyLineShown,
   menuIconShown,
   menuLinesShown,
   menuShown,
-  onlyPageOpenedAfter,
   rebuildCanBeChosen,
   registeredClientId,
   remainingBudgetMs,
   RESUMES_WHEN_LINKED,
   scheduleSubmenuShown,
+  signInFromMenu,
   UNFINISHED_SIGN_IN_TIMEOUT_MS,
   waitForMenuLines,
   waitForUpToDate,
@@ -211,15 +209,11 @@ async function restartedAgain({ launched, keychain, options }: Restart, steps: (
 }
 
 /** The owner chooses "Sign In…" from the menu and signs in with their Google account. */
-async function signInAgain({ launched: { app, browser } }: Restart, _bridge: SwitchableBridge, { beforeLink, linked }: LinkedAgain): Promise<void> {
-  beforeLink(app);
-  const opensBefore = browser.opened.length;
+async function signInAgain({ launched }: Restart, _bridge: SwitchableBridge, { beforeLink, linked }: LinkedAgain): Promise<void> {
+  beforeLink(launched.app);
   const recoveredAtMs = Date.now();
-  const signingIn = chooseFromMenu(app, 'Sign In…');
-  const consentUrl = await vi.waitFor(() => onlyPageOpenedAfter(browser, opensBefore), { timeout: UNFINISHED_SIGN_IN_TIMEOUT_MS });
-  await approveOnConsentPage(await (await fetch(consentUrl)).text(), await ownerIdToken());
-  await signingIn;
-  await linked(app, recoveredAtMs);
+  await signInFromMenu(launched);
+  await linked(launched.app, recoveredAtMs);
 }
 
 /** The bridge is back on the app's API version, and the app's main process is stopped and started again. */

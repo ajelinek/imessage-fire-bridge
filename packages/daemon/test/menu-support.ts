@@ -219,6 +219,17 @@ export function recordCloudCopyLines(app: BridgeApp): (string | undefined)[] {
   return recordShown(app, cloudCopyLineShown);
 }
 
+/** When the app first publishes Signed out from now on, which the menu shows from that moment (F005, F007). */
+export function whenSignedOut(app: BridgeApp): Promise<number> {
+  return new Promise((resolve) => {
+    const stopListening = app.onStatus(({ state }) => {
+      if (state !== 'signedOut') return;
+      stopListening();
+      resolve(Date.now());
+    });
+  });
+}
+
 function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuItemConstructorOptions {
   const item = items.find((candidate) => candidate.label === label && candidate.enabled !== false);
   if (!item) throw new Error(`the menu has no enabled "${label}" item`);

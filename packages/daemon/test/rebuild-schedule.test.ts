@@ -7,33 +7,45 @@
 // for the test. "The app is restarted" and "while the Mac sleeps" are sync-call-record's stopAndStart and sleepAndWake
 // (a stand-in for the system's power notices). The app's sync calls are read from the stand-in's record of each
 // (sync-call-record), the menu's cloud-copy lines as recorded at each change the core publishes (menu-support), and
-// alerts from support's alert stand-in.
+// alerts from support's alert stand-in. Round 2 (TS016): with "a small history of 500 texts" (small-history.ts) and
+// "a forged message" (history-support), the schedule falls due while the app is signed out (F005's stand-in: its
+// registration revoked at the bridge as an administrator) and runs once the owner signs in again (the Google stand-in).
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
+import { deleteClientRecord } from '../../function/test/support.js';
 import {
   expectCloudCopyRebuilt,
   expectOtherRecordsUnchanged,
+  historyLoaded,
   testClock,
   withHistoryLoaded,
+  writeForgedMessage,
   writeOtherRecords,
   writeStrayDocuments,
   type LoadedHistory,
   type TestClock,
 } from './history-support.js';
+import { linkedWithSmallHistory } from './small-history.js';
 import {
   chooseFromMenu,
+  cloudCopy,
   cloudCopyLineShown,
   DAY_MS,
+  menuLinesShown,
+  menuShown,
   recordCloudCopyLines,
+  registeredClientId,
   RELOADING_LINE,
   remainingBudgetMs,
   REMOVING,
   SCHEDULE_ITEM,
   scheduleSubmenu,
   scheduleSubmenuShown,
+  signInFromMenu,
   UP_TO_DATE,
   waitForMenuLines,
+  whenSignedOut,
   type LaunchedApp,
   type ScheduleChoice,
 } from './support.js';
@@ -47,8 +59,16 @@ const BEFORE_CHOICE_DAYS = 40;
 const NOTHING_STARTED_MS = 10_000;
 // From the clock passing the interval, the menu shows the cloud copy up to date within this long.
 const REBUILD_BUDGET_MS = 90_000;
-// The history load, both waits, the restart, the rebuild's budget and the wait after it, with room to spare.
+// The history load, both waits, the restart (or the sign-out and sign-in), the rebuild's budget and the waits after
+// it, with room to spare.
 const TEST_TIMEOUT_MS = 300_000;
+const SMALL_HISTORY_TEXTS = 500;
+// TS016: how far the Mac's clock moves forward while the app is signed out (the Weekly rebuild due twice over), and
+// after the rebuild that then runs (just short of the interval from its finish).
+const SIGNED_OUT_DAYS = 15;
+const AFTER_RUN_DAYS = 6;
+// The start of each line the menu shows outside Linked while a rebuild is unfinished.
+const UNFINISHED_PREFIX = 'Rebuild unfinished';
 
 /**
  * One of TS006's Examples: the choice, how far the clock moves just short of its interval, and how it then passes the
@@ -123,6 +143,72 @@ test.each(SCHEDULED_RUNS)(
   },
 );
 
+test(
+  'a scheduled rebuild that falls due twice while the app is signed out runs once, with no alert, after the owner signs in again, and the interval starts over from its finish @TS016 @edgePath',
+  { timeout: TEST_TIMEOUT_MS },
+  () => {
+    const clock = testClock();
+    // Given the bridge is running on the emulator suite behind its public address.
+    // And the owner's account exists and is enabled.
+    // And the Mac's Messages database holds a small history of 500 texts.
+    // And the app is linked as the owner, and its history load has finished.
+    return linkedWithSmallHistory(
+      { texts: SMALL_HISTORY_TEXTS },
+      async (linked, { history }) => {
+        const { launched, keychain, syncCalls, alerts, jane } = linked;
+        const { app } = launched;
+        await historyLoaded(linked);
+        // And the cloud copy holds a forged message.
+        const forged = await writeForgedMessage(jane);
+        // And the owner chose "Weekly" in the menu's "Rebuild Schedule" submenu.
+        await chooseFromMenu(app, SCHEDULE_ITEM, 'Weekly');
+        // And the app's registration is revoked at the bridge, and the menu then showed "Signed out".
+        const signedOut = whenSignedOut(app);
+        await deleteClientRecord(await registeredClientId(keychain));
+        await waitForMenuLines(app, ['Signed out']);
+        const signedOutAtMs = await signedOut;
+        // When the Mac's clock moves forward 15 days.
+        clock.moveForward(SIGNED_OUT_DAYS * DAY_MS);
+        // Then 10 seconds later the app has made no sync call since the menu showed "Signed out".
+        await delay(NOTHING_STARTED_MS);
+        expect(syncCalls.calls.filter(({ atMs }) => atMs >= signedOutAtMs)).toEqual([]);
+        // And the menu shows no "Rebuild unfinished" line, and the forged message is still in the cloud copy.
+        expect(menuLinesShown(app).filter(({ line }) => line.startsWith(UNFINISHED_PREFIX))).toEqual([]);
+        expect((await cloudCopy('messages')).has(forged)).toBe(true);
+        // When the owner chooses "Sign In…" from the menu and signs in with their Google account.
+        const lines = recordCloudCopyLines(app);
+        const signInFrom = syncCalls.calls.length;
+        await signInFromMenu(launched);
+        const linkedAtMs = Date.now();
+        // Then the menu shows "Linked".
+        expect(menuShown(app).lines[0]).toBe('Linked');
+        // And within 90 seconds the cloud-copy lines the menu showed include "Rebuilding: removing old copy…" and
+        // "Rebuilding: reloading… <p>%", and then "Cloud copy up to date".
+        await expectRebuildShown(lines, linkedAtMs);
+        // And no alert was shown.
+        expect(alerts.shown).toEqual([]);
+        // And the cloud copy matches the Mac's Messages database, and the forged message is gone.
+        await history.expectCloudCopyMatches();
+        expect((await cloudCopy('messages')).has(forged)).toBe(false);
+        // And 10 seconds after the menu shows "Cloud copy up to date", the app has made exactly one run of wipe calls
+        // since the sign-in.
+        await delay(NOTHING_STARTED_MS);
+        expectOneWipeRun(syncCalls.calls.slice(signInFrom));
+        // And the "Rebuild Schedule" submenu still has "Weekly" selected.
+        expect(scheduleSubmenuShown(app)).toEqual(scheduleSubmenu('Weekly'));
+        // When the Mac's clock moves forward 6 days.
+        const afterRunFrom = syncCalls.calls.length;
+        clock.moveForward(AFTER_RUN_DAYS * DAY_MS);
+        // Then 10 seconds later the app has made no wipe call since that run, and the menu still shows "Cloud copy up
+        // to date".
+        await expectNothingStarted(app, syncCalls, afterRunFrom);
+      },
+      () => ({}),
+      { now: clock.now, pollMs: SCHEDULE_CHECK_MS },
+    );
+  },
+);
+
 /**
  * The restarted app's steps from the clock moving just short of the interval: nothing starts; then once the clock
  * passes it (awake, or while the Mac sleeps and then wakes), the menu shows the rebuild's lines and then the cloud copy
@@ -149,16 +235,21 @@ async function expectOneScheduledRebuild(
   }
   // Then within 90 seconds the cloud-copy lines the menu showed include "Rebuilding: removing old copy…" and
   // "Rebuilding: reloading… <p>%", and then "Cloud copy up to date".
-  await vi.waitFor(
+  await expectRebuildShown(lines, passedAtMs);
+  // And no alert was shown.
+  expect(alerts.shown).toEqual([]);
+}
+
+/** Within 90 seconds of `fromMs`, these cloud-copy lines include the rebuild's removing and reloading lines, then up to date. */
+function expectRebuildShown(lines: (string | undefined)[], fromMs: number): Promise<void> {
+  return vi.waitFor(
     () => {
       const removing = lines.indexOf(REMOVING);
       const reloading = lines.findIndex((line, index) => index > removing && RELOADING_LINE.test(line ?? ''));
       expect([removing >= 0, reloading > removing, lines.at(-1)]).toEqual([true, true, UP_TO_DATE]);
     },
-    { timeout: remainingBudgetMs(passedAtMs, REBUILD_BUDGET_MS), interval: 50 },
+    { timeout: remainingBudgetMs(fromMs, REBUILD_BUDGET_MS), interval: 50 },
   );
-  // And no alert was shown.
-  expect(alerts.shown).toEqual([]);
 }
 
 /** 10 seconds after a step, the app has made no wipe call since `from`, and the menu still shows the cloud copy up to date. */
