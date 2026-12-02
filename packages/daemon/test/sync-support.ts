@@ -219,10 +219,12 @@ export class FixtureMessages {
 
   /**
    * Messages records this message delivered (date_delivered) or read (date_read) at this time, now unless given, in
-   * Apple-epoch nanoseconds. Returns the receipt time (epoch ms).
+   * Apple-epoch nanoseconds, or with null sets that time back to unset (0). Returns the receipt time (epoch ms), or null.
    */
-  markReceipt({ rowid }: WrittenMessage, receipt: Receipt, atMs = Date.now()): number {
-    this.db.prepare(`UPDATE message SET ${RECEIPT_COLUMNS[receipt]} = ? WHERE ROWID = ?`).run(appleTime(atMs, 'nanoseconds'), rowid);
+  markReceipt(message: WrittenMessage, receipt: Receipt, atMs?: number): number;
+  markReceipt(message: WrittenMessage, receipt: Receipt, atMs: null): null;
+  markReceipt({ rowid }: WrittenMessage, receipt: Receipt, atMs: number | null = Date.now()): number | null {
+    this.db.prepare(`UPDATE message SET ${RECEIPT_COLUMNS[receipt]} = ? WHERE ROWID = ?`).run(appleTime(atMs ?? undefined, 'nanoseconds'), rowid);
     return atMs;
   }
 

@@ -315,7 +315,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And both messages still have their text, sentAt and isOtp as first stored, and no editedAt or retractedAt
     And the cloud copy holds exactly 2 messages
 
-  @TS014 @edgePath @status_pending
+  @TS014 @edgePath @status_done
   Scenario: A read time stamped in the future by another device's clock is stored, and the changes made after it, before and after a restart, still arrive
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -332,7 +332,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And "On my way" still has readAt the stamped time and the same updatedAt as after its read time arrived
     And the cloud copy holds exactly 2 messages
 
-  @TS015 @edgePath @status_pending
+  @TS015 @edgePath @status_done
   Scenario: Delivered and read times that later read as unset in Messages are never cleared, while an edit to the same text still arrives and the chat is not rewritten
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
