@@ -4,7 +4,6 @@
 // are left as they were (TS008). The Mac is a fixture (sync-call-record's TSM004 setup); the cloud copy is read as an
 // administrator.
 import { expect, test } from 'vitest';
-import { writeLinked } from './change-support.js';
 import {
   caughtUp,
   expectEachStoredOnceInOrder,
@@ -34,9 +33,9 @@ test(
 
       await withCloudCopyReader(async (reader) => {
         // When the owner replies inline to "Trailhead at 8?" with "Yes, 8 works" from the owner's iPhone.
-        const yes = writeLinked(mac.messages, jane, { previous: bringWater, inlineReplyTo: trailhead }, { text: 'Yes, 8 works', fromMe: true });
+        const yes = mac.messages.writeLinked(jane, { previous: bringWater, inlineReplyTo: trailhead }, { text: 'Yes, 8 works', fromMe: true });
         // And "+15551234567" then texts the owner "Great", after it.
-        const great = writeLinked(mac.messages, jane, { previous: yes }, { text: 'Great' });
+        const great = mac.messages.writeLinked(jane, { previous: yes }, { text: 'Great' });
 
         // Then within 5 seconds the cloud copy holds both new messages, each exactly once.
         // And the cloud copy holds exactly 4 messages.

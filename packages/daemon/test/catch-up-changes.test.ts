@@ -7,17 +7,15 @@
 // notices); the cloud copy is read as an administrator.
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 import {
   caughtUp,
-  CLOUD_COPY_POLL_MS,
   cloudCopy,
   HOUR_MS,
   JANE,
-  remainingBudgetMs,
+  storedMatching,
   storedWithText,
   syncedWithinBudget,
-  updatedAtMs,
   withCloudCopyReader,
   type SyncedDocument,
   type WrittenMessage,
@@ -48,19 +46,9 @@ const PAUSES = [
  * The cloud copy's messages once each expected one holds its expected fields and (for one stored before the pause) an
  * updatedAt newer than it had then, failing if that is not within the catch-up budget of `sinceMs`.
  */
-function caughtUpWith(expected: Expected[], sinceMs: number): Promise<Map<string, SyncedDocument>> {
-  return vi.waitFor(
-    async () => {
-      const messages = await cloudCopy('messages');
-      for (const { message, fields, before } of expected) {
-        const stored = messages.get(message.guid);
-        expect(stored).toMatchObject(fields);
-        if (before !== undefined) expect(updatedAtMs(stored as SyncedDocument)).toBeGreaterThan(updatedAtMs(before));
-      }
-      return messages;
-    },
-    { timeout: remainingBudgetMs(sinceMs, CATCH_UP_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
-  );
+async function caughtUpWith(expected: Expected[], sinceMs: number): Promise<Map<string, SyncedDocument>> {
+  for (const { message, fields, before } of expected) await storedMatching(message.guid, fields, sinceMs, { before, budgetMs: CATCH_UP_BUDGET_MS });
+  return cloudCopy('messages');
 }
 
 test.each(PAUSES)(

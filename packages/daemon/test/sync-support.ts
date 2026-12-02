@@ -1,7 +1,8 @@
-// F005 fixtures: the Mac's Messages database and Contacts as the app reads them, built with node:sqlite in temp
+// F005 and F006 fixtures: the Mac's Messages database and Contacts as the app reads them, built with node:sqlite in temp
 // folders the app is pointed at in place of ~/Library/Messages and ~/Library/Application Support/AddressBook, and the
-// bridge's cloud copy (messages, chats) read as an administrator on the Firestore emulator. Only the tables and
-// columns the app reads are created. No fixture opens the real chat.db or Contacts.
+// bridge's cloud copy (messages, chats) read as an administrator on the Firestore emulator; F006's writers (edits, unsends,
+// receipts, tapbacks, linked replies) are FixtureMessages methods, and storedMatching waits for a stored message's
+// changed fields. Only the tables and columns the app reads are created. No fixture opens the real chat.db or Contacts.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -40,9 +41,9 @@ export type MacFixture = {
  * it (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
  * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them), and chatLink false to write the
  * row with no chat link yet (no chat_message_join row; addChatLink writes it), and any other chat.db columns it holds
- * (change-support's reply links).
+ * (writeLinked's reply links).
  */
-export type MessageOptions = {
+type MessageOptions = {
   text: string | null;
   attributedBody?: Uint8Array;
   attachment?: boolean;
@@ -56,6 +57,11 @@ export type MessageOptions = {
   chatLink?: boolean;
   columns?: RowColumns;
 };
+/**
+ * A message's links to earlier ones in its chat: the chat's previous message, which Messages names on most rows
+ * (reply_to_guid), and for an inline reply the message it answers (thread_originator_guid).
+ */
+type MessageLinks = { previous: WrittenMessage; inlineReplyTo?: WrittenMessage };
 /** A tapback's kind, as the cloud copy names it. */
 export type TapbackKind = 'love' | 'like' | 'dislike' | 'laugh' | 'emphasize' | 'question' | 'emoji';
 /** How a tapback addresses its message in associated_message_guid: before its Messages ID ("" for the bare ID). */
@@ -70,7 +76,7 @@ export type FixtureMessagesOptions = { missingColumns?: string[] };
 /** An edit's new body (its text column and attributedBody blob) and its edit time (epoch ms). */
 type EditOptions = { text?: string | null; attributedBody?: Uint8Array | null; editedAtMs?: number };
 /** A receipt Messages records on a message row: delivered or read. */
-export type Receipt = 'delivered' | 'read';
+type Receipt = 'delivered' | 'read';
 /** The unit of chat.db's times: Apple-epoch nanoseconds, or seconds in older rows. */
 export type AppleTimeUnit = 'nanoseconds' | 'seconds';
 /** A value node:sqlite binds to a statement parameter or reads from a column. */
@@ -178,6 +184,15 @@ export class FixtureMessages {
       date_read: appleTime(readAtMs, timeUnit),
     };
     return this.row(chat, from, columns, { sentAtMs, unit: timeUnit, chatLink });
+  }
+
+  /**
+   * Writes a message into this chat as write does, linked as Messages links it: reply_to_guid the previous message's
+   * Messages ID, and thread_originator_guid the answered message's for an inline reply (none for a plain text).
+   */
+  writeLinked(chat: FixtureChat, { previous, inlineReplyTo }: MessageLinks, options: MessageOptions): WrittenMessage {
+    const links = { reply_to_guid: previous.guid, ...(inlineReplyTo === undefined ? {} : { thread_originator_guid: inlineReplyTo.guid }) };
+    return this.write(chat, { ...options, columns: { ...options.columns, ...links } });
   }
 
   /**
@@ -481,21 +496,38 @@ function appleTime(epochMs: number | undefined, unit: AppleTimeUnit): bigint {
   return unit === 'seconds' ? BigInt(Math.floor(sinceEpochMs / MS_PER_SECOND)) : BigInt(sinceEpochMs) * NS_PER_MS;
 }
 
-/** The stored message once it holds this text, failing if it does not within the sync budget of `sinceMs`. */
-export function storedWithText(guid: string, text: string | null, sinceMs: number): Promise<SyncedDocument> {
+/** How a wait for a stored message is bounded: updatedAt past this earlier document's, and the budget (the sync budget unless given). */
+type StoredWait = { before?: SyncedDocument; budgetMs?: number };
+
+/**
+ * The stored message once it holds these fields (as toMatchObject reads them) and, given how it was stored before, an
+ * updatedAt past that one's, failing if that is not within the budget of `sinceMs`.
+ */
+export function storedMatching(guid: string, fields: SyncedDocument, sinceMs: number, { before, budgetMs = SYNC_BUDGET_MS }: StoredWait = {}): Promise<SyncedDocument> {
   return vi.waitFor(
     async () => {
       const document = (await cloudCopy('messages')).get(guid);
-      expect(document?.['text']).toBe(text);
+      expect(document).toMatchObject(fields);
+      if (before !== undefined) expect(updatedAtMs(document as SyncedDocument)).toBeGreaterThan(updatedAtMs(before));
       return document as SyncedDocument;
     },
-    { timeout: remainingBudgetMs(sinceMs, SYNC_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
+    { timeout: remainingBudgetMs(sinceMs, budgetMs), interval: CLOUD_COPY_POLL_MS },
   );
+}
+
+/** The stored message once it holds this text, failing if it does not within the sync budget of `sinceMs`. */
+export function storedWithText(guid: string, text: string | null, sinceMs: number, wait?: StoredWait): Promise<SyncedDocument> {
+  return storedMatching(guid, { text }, sinceMs, wait);
 }
 
 /** A stored message's updatedAt, in epoch ms. */
 export function updatedAtMs(document: SyncedDocument): number {
   return (document['updatedAt'] as Date).getTime();
+}
+
+/** These fields of a stored message, for comparing a chosen set of them before and after. */
+export function fieldsOf(document: SyncedDocument | undefined, fields: string[]): SyncedDocument {
+  return Object.fromEntries(fields.map((field) => [field, document?.[field]]));
 }
 
 /** Asserts this value is a stored time within [fromMs, toMs]. */

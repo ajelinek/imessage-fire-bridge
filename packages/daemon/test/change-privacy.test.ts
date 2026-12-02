@@ -14,12 +14,10 @@ import { randomPhone, sentinel, sentinelEmoji } from './sentinels.js';
 import {
   bridgeLogLinesWithin,
   bridgeLogSize,
-  CLOUD_COPY_POLL_MS,
-  cloudCopy,
   LOG_WAIT_MS,
   registeredClientId,
-  remainingBudgetMs,
   SERVER_ERROR_STATUS,
+  storedMatching,
   storedTokens,
   storedWithText,
   SYNC_BUDGET_MS,
@@ -147,14 +145,9 @@ test(
       // Then within 5 seconds the cloud copy holds the edit, the emoji tapback and the read time on their messages.
       const edited = await storedWithText(received.guid, newText, editedAtMs);
       expect(edited['editedAt']).toEqual(new Date(editedAtMs));
-      await vi.waitFor(
-        async () => {
-          const stored = (await cloudCopy('messages')).get(sent.guid);
-          expect(stored?.['reactions']).toEqual([{ from: email, type: 'emoji', emoji, at: new Date(tapback.sentAtMs) }]);
-          expect(stored?.['readAt']).toEqual(new Date(readAtMs));
-        },
-        { timeout: remainingBudgetMs(editedAtMs, SYNC_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
-      );
+      const reaction = { from: email, type: 'emoji', emoji, at: new Date(tapback.sentAtMs) };
+      const read = await storedMatching(sent.guid, { reactions: [reaction], readAt: new Date(readAtMs) }, editedAtMs);
+      expect(read['reactions']).toEqual([reaction]);
 
       // And the app's log holds, for the calls that carried them, lines counting, in total, 2 updates, 1 reaction and 0
       // dropped, with their ROWID ranges, each logged once.
@@ -218,7 +211,7 @@ test("a chunk whose first sync call fails logs its skipped and withheld counts o
     const [, withheld] = mac.messages.transaction(() => [mac.messages.write(unknown, { text: 'Unknown service' }), mac.messages.write(jane, { text: null, attributedBody: TINY_BLOB })]);
 
     // Then the call that retries it is confirmed, and the cloud copy holds the text without its text.
-    await vi.waitFor(async () => expect((await cloudCopy('messages')).get(withheld.guid)?.['text']).toBeNull(), { timeout: RETRY_BUDGET_MS, interval: CLOUD_COPY_POLL_MS });
+    await storedWithText(withheld.guid, null, withheld.writtenAtMs, { budgetMs: RETRY_BUDGET_MS });
     expect(syncCalls.calls.map(({ status }) => status)).toEqual([SERVER_ERROR_STATUS, ANSWERED_STATUS]);
     // And the app's log counts the skipped text once, and the text stored without its text once, by its ROWID.
     await vi.waitFor(() => expect(launched.logs.filter((line) => line.includes(SKIPPED_LINE))).toHaveLength(1), { timeout: LOG_WAIT_MS });

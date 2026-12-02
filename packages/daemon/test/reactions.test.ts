@@ -5,16 +5,16 @@
 // document is the tapback, and the next text still syncs (TS004). The Mac is a fixture (sync-call-record's TSM004
 // setup, with the safety poll lengthened beyond the scenario); the cloud copy is read as an administrator. In a group,
 // a tapback synced with its text, a changed tapback, a second person's tapback and a taken-back tapback leave one entry
-// per person on the text, each change with a new updatedAt, and the chat is never rewritten for them (TS005).
-import { expect, test, vi } from 'vitest';
+// per person on the text, each change with a new updatedAt, and the chat is never rewritten for them (TS005). On an
+// older macOS whose chat.db lacks the emoji, edit and unsend columns, a text still syncs and a love tapback still lands
+// (TS004).
+import { expect, test } from 'vitest';
 import {
-  CLOUD_COPY_POLL_MS,
   cloudCopy,
+  fieldsOf,
   JANE,
-  remainingBudgetMs,
-  SYNC_BUDGET_MS,
+  storedMatching,
   syncedWithinBudget,
-  type SyncedDocument,
   type TapbackKind,
   type TapbackReference,
 } from './support.js';
@@ -25,6 +25,8 @@ const TEST_TIMEOUT_MS = 30_000;
 const TRAILHEAD = 'Trailhead at 8?';
 const SOUNDS_GOOD = 'Sounds good';
 const BOB = 'bob@example.com';
+// An older macOS's message table, without the columns F006 reads for emoji tapbacks, edits and unsends.
+const OLDER_MACOS_MISSING_COLUMNS = ['associated_message_emoji', 'date_edited', 'date_retracted'];
 
 // @TS004's Examples: who sends the tapback (the other person, or the owner from their iPhone), its kind, the text it
 // reacts to, how it addresses that text, and the entry it leaves: from, type and emoji (none but for the emoji kind).
@@ -38,22 +40,6 @@ const TAPBACKS: { fromMe: boolean; kind: TapbackKind; target: string; reference:
   { fromMe: false, kind: 'emoji', target: SOUNDS_GOOD, reference: 'p:0/', from: JANE, emoji: '🎉' },
   { fromMe: true, kind: 'love', target: TRAILHEAD, reference: 'p:0/', from: 'me' },
 ];
-
-/**
- * The stored message once it holds reactions (and, given how it was stored before, once its updatedAt moved past that
- * one's), failing if it does not within the sync budget of `sinceMs`.
- */
-function storedWithReactions(guid: string, sinceMs: number, before?: SyncedDocument): Promise<SyncedDocument> {
-  return vi.waitFor(
-    async () => {
-      const document = (await cloudCopy('messages')).get(guid);
-      expect(document?.['reactions']).toBeDefined();
-      if (before !== undefined) expect((document?.['updatedAt'] as Date).getTime()).toBeGreaterThan((before['updatedAt'] as Date).getTime());
-      return document as SyncedDocument;
-    },
-    { timeout: remainingBudgetMs(sinceMs, SYNC_BUDGET_MS), interval: CLOUD_COPY_POLL_MS },
-  );
-}
 
 test.each(TAPBACKS)(
   'a $kind tapback addressed as "$reference" shows on "$target" as one "$kind" from $from @TS004 @happyPath',
@@ -78,10 +64,9 @@ test.each(TAPBACKS)(
       // Then within 5 seconds the target in the cloud copy has a new updatedAt and reactions holding exactly one entry:
       // from the sender, of this type, with the emoji only for the emoji kind, at the tapback's sent time to the
       // millisecond.
-      const reacted = await storedWithReactions(reactedTo.guid, tapback.writtenAtMs);
-      expect(reacted['reactions']).toEqual([{ from, type: kind, ...(emoji === undefined ? {} : { emoji }), at: new Date(tapback.sentAtMs) }]);
-      const updatedBefore = before.get(reactedTo.guid)?.['updatedAt'] as Date;
-      expect((reacted['updatedAt'] as Date).getTime()).toBeGreaterThan(updatedBefore.getTime());
+      const entry = { from, type: kind, ...(emoji === undefined ? {} : { emoji }), at: new Date(tapback.sentAtMs) };
+      const reacted = await storedMatching(reactedTo.guid, { reactions: [entry] }, tapback.writtenAtMs, { before: before.get(reactedTo.guid) });
+      expect(reacted['reactions']).toEqual([entry]);
 
       // And the other text still has no reactions and the same updatedAt as before.
       const messages = await cloudCopy('messages');
@@ -97,9 +82,6 @@ test.each(TAPBACKS)(
   },
 );
 
-// An older macOS's message table, without the columns F006 reads for emoji tapbacks, edits and unsends.
-const OLDER_MACOS_MISSING_COLUMNS = ['associated_message_emoji', 'date_edited', 'date_retracted'];
-
 test('on an older macOS chat.db without the emoji, edit and unsend columns, a text still syncs and a love tapback still lands @TS004', { timeout: TEST_TIMEOUT_MS }, async () => {
   await withRecordedLinkedApp(
     async ({ mac, jane }) => {
@@ -109,8 +91,9 @@ test('on an older macOS chat.db without the emoji, edit and unsend columns, a te
 
       // And when "+15551234567" loves it, the text holds that one love within 5 seconds.
       const tapback = mac.messages.tapback(jane, JANE, trailhead, { quoting: TRAILHEAD });
-      const reacted = await storedWithReactions(trailhead.guid, tapback.writtenAtMs);
-      expect(reacted['reactions']).toEqual([{ from: JANE, type: 'love', at: new Date(tapback.sentAtMs) }]);
+      const loved = { from: JANE, type: 'love', at: new Date(tapback.sentAtMs) };
+      const reacted = await storedMatching(trailhead.guid, { reactions: [loved] }, tapback.writtenAtMs);
+      expect(reacted['reactions']).toEqual([loved]);
     },
     {},
     { missingColumns: OLDER_MACOS_MISSING_COLUMNS },
@@ -132,9 +115,9 @@ test('in a group, a tapback synced with its text, a changed tapback, a second ta
       return [text, mac.messages.tapback(group, JANE, text, { quoting: TRAILHEAD })] as const;
     });
     // Then within 5 seconds the cloud copy holds "Trailhead at 8?" with reactions holding exactly the love.
-    const first = await storedWithReactions(trailhead.guid, trailhead.writtenAtMs);
-    expect(first).toMatchObject({ text: TRAILHEAD, senderHandle: BOB });
-    expect(first['reactions']).toEqual([{ from: JANE, type: 'love', at: new Date(love.sentAtMs) }]);
+    const loveEntry = { from: JANE, type: 'love', at: new Date(love.sentAtMs) };
+    const first = await storedMatching(trailhead.guid, { text: TRAILHEAD, senderHandle: BOB, reactions: [loveEntry] }, trailhead.writtenAtMs);
+    expect(first['reactions']).toEqual([loveEntry]);
     // And the cloud copy holds exactly 1 message.
     expect([...(await cloudCopy('messages')).keys()]).toEqual([trailhead.guid]);
     // And the test notes the chat in the cloud copy as it is now.
@@ -143,26 +126,27 @@ test('in a group, a tapback synced with its text, a changed tapback, a second ta
 
     // When "+15551234567" laughs at it, then within 5 seconds its reactions hold exactly that laugh.
     const laugh = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'laugh' });
-    const laughed = await storedWithReactions(trailhead.guid, laugh.writtenAtMs, first);
     const laughEntry = { from: JANE, type: 'laugh', at: new Date(laugh.sentAtMs) };
+    const laughed = await storedMatching(trailhead.guid, { reactions: [laughEntry] }, laugh.writtenAtMs, { before: first });
     expect(laughed['reactions']).toEqual([laughEntry]);
 
     // When the owner likes it from the Mac, then within 5 seconds its reactions hold the laugh and the like, in any
     // order.
     const like = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'like', fromMe: true });
-    const liked = await storedWithReactions(trailhead.guid, like.writtenAtMs, laughed);
     const likeEntry = { from: 'me', type: 'like', at: new Date(like.sentAtMs) };
+    const liked = await storedMatching(trailhead.guid, { reactions: expect.arrayContaining([laughEntry, likeEntry]) }, like.writtenAtMs, { before: laughed });
     expect(liked['reactions']).toHaveLength(2);
     expect(liked['reactions']).toEqual(expect.arrayContaining([laughEntry, likeEntry]));
 
     // When "+15551234567" takes back the laugh, then within 5 seconds its reactions hold exactly the like.
     const takenBack = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'laugh', removed: true });
-    const last = await storedWithReactions(trailhead.guid, takenBack.writtenAtMs, liked);
+    const last = await storedMatching(trailhead.guid, { reactions: [likeEntry] }, takenBack.writtenAtMs, { before: liked });
     expect(last['reactions']).toEqual([likeEntry]);
 
     // And its updatedAt moved with each of the three changes (each wait above), and its text, sentAt and senderHandle
     // are unchanged.
-    for (const field of ['text', 'sentAt', 'senderHandle']) expect(last[field]).toEqual(first[field]);
+    const unchanged = ['text', 'sentAt', 'senderHandle'];
+    expect(fieldsOf(last, unchanged)).toEqual(fieldsOf(first, unchanged));
     // And the cloud copy holds exactly 1 message, and none of the tapbacks is a message.
     expect([...(await cloudCopy('messages')).keys()]).toEqual([trailhead.guid]);
     // And the chat in the cloud copy is exactly as the test noted it, its lastMessageAt and syncedAt included.

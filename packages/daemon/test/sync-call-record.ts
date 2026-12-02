@@ -113,9 +113,9 @@ export async function withRecordedLinkedApp(
 }
 
 /** The app as linked for a pause, its keychain, its launch options, and the stand-in for the system's power notices. */
-export type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
+type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
 /** A pause's steps: what runs while the app is paused, and what runs once it resumes (given when it resumed). */
-export type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
+type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
 
 /** The Mac sleeps: the app gets the system suspend notice, and wakes with the resume notice. */
 export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {

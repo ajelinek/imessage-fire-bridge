@@ -12,12 +12,13 @@ import { writeFirestoreDocument } from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
 import {
   cloudCopy,
+  fieldsOf,
   JANE,
+  storedMatching,
   storedWithText,
   syncedWithinBudget,
   waitForMenuLines,
   withRestartedApp,
-  type SyncedDocument,
 } from './support.js';
 import { appTestCredential, sendSyncCall, withRecordedLinkedApp } from './sync-call-record.js';
 
@@ -47,21 +48,10 @@ const UNSENDS: { shape: string; retractTime: boolean }[] = [
   { shape: 'as this macOS writes it', retractTime: false },
   { shape: 'with a retract time', retractTime: true },
 ];
-// The attachments entry the test adds to the stored message as an administrator, as a Firestore REST value, and as the
-// cloud copy reads it.
+// The attachments entry the test adds to the stored message as an administrator (the stand-in for F008's synced
+// attachments), as a Firestore REST value, and as the cloud copy reads it.
 const ATTACHMENT_FIELD = { arrayValue: { values: [{ mapValue: { fields: { guid: { stringValue: 'att-1' }, mimeType: { stringValue: 'image/jpeg' } } } }] } };
 const ATTACHMENT_VALUE = [{ guid: 'att-1', mimeType: 'image/jpeg' }];
-
-/** A love tapback from Jane at this time, as a reactions field (a Firestore REST value). */
-function loveField(atMs: number): Record<string, unknown> {
-  const fields = { from: { stringValue: JANE }, type: { stringValue: 'love' }, at: { timestampValue: new Date(atMs).toISOString() } };
-  return { arrayValue: { values: [{ mapValue: { fields } }] } };
-}
-
-/** These fields of a stored message. */
-function fieldsOf(document: SyncedDocument | undefined, fields: string[]): SyncedDocument {
-  return Object.fromEntries(fields.map((field) => [field, document?.[field]]));
-}
 
 test(
   'the owner fixes a typo from their iPhone, and the stored message shows the new text once and stays that way across later passes and a restart @TS001 @happyPath',
@@ -81,9 +71,8 @@ test(
       const editedAtMs = mac.messages.edit(dinner, { text: 'Dinner at 7?' });
       // Then within 5 seconds that message in the cloud copy, under the same Messages ID, has text "Dinner at 7?", isOtp
       // false, editedAt the row's edit time to the millisecond, and a new updatedAt.
-      const edited = await storedWithText(dinner.guid, 'Dinner at 7?', editedAtMs);
+      const edited = await storedWithText(dinner.guid, 'Dinner at 7?', editedAtMs, { before: sent });
       expect(edited).toMatchObject({ text: 'Dinner at 7?', isOtp: false, editedAt: new Date(editedAtMs) });
-      expect((edited['updatedAt'] as Date).getTime()).toBeGreaterThan((sent['updatedAt'] as Date).getTime());
       // And its rowid, chatGuid, isFromMe, sentAt and service are unchanged.
       expect(fieldsOf(edited, IDENTITY_FIELDS)).toEqual(fieldsOf(sent, IDENTITY_FIELDS));
       // And the cloud copy holds exactly 1 message.
@@ -135,9 +124,8 @@ test.each(EDITS)(
       const editedAtMs = mac.messages.edit(message, body);
       // Then within 5 seconds that message in the cloud copy has the edited text, isOtp as flagged, editedAt the row's
       // edit time and a new updatedAt.
-      const stored = await storedWithText(message.guid, edited, editedAtMs);
+      const stored = await storedWithText(message.guid, edited, editedAtMs, { before: sent });
       expect(stored).toMatchObject({ text: edited, isOtp: flagged, editedAt: new Date(editedAtMs) });
-      expect((stored['updatedAt'] as Date).getTime()).toBeGreaterThan((sent['updatedAt'] as Date).getTime());
       // And the cloud copy holds exactly 1 message.
       expect([...(await cloudCopy('messages')).keys()]).toEqual([message.guid]);
     });
@@ -157,16 +145,16 @@ test.each(UNSENDS)(
       const { document: sent } = await syncedWithinBudget('messages', wrong.guid, wrong.writtenAtMs);
       // And "+15551234567" loves "Wrong chat, sorry" with a tapback, which is in its reactions in the cloud copy.
       const love = mac.messages.tapback(jane, JANE, wrong, { quoting: 'Wrong chat, sorry' });
+      await storedMatching(wrong.guid, { reactions: [{ from: JANE, type: 'love', at: new Date(love.sentAtMs) }] }, love.writtenAtMs);
       // And the stored message has an attachments entry.
-      await writeFirestoreDocument(`messages/${encodeURIComponent(wrong.guid)}`, { reactions: loveField(love.sentAtMs), attachments: ATTACHMENT_FIELD });
+      await writeFirestoreDocument(`messages/${encodeURIComponent(wrong.guid)}`, { attachments: ATTACHMENT_FIELD });
 
       // When the owner unsends "Wrong chat, sorry" from the owner's iPhone, as this macOS writes it or with a retract time.
       const unsentAtMs = mac.messages.unsend(wrong, { retractTime });
       // Then within 5 seconds that message in the cloud copy, under the same Messages ID, has text null, retractedAt the
       // row's edit or retract time to the millisecond, and a new updatedAt.
-      const unsent = await storedWithText(wrong.guid, null, unsentAtMs);
+      const unsent = await storedWithText(wrong.guid, null, unsentAtMs, { before: sent });
       expect(unsent).toMatchObject({ text: null, retractedAt: new Date(unsentAtMs) });
-      expect((unsent['updatedAt'] as Date).getTime()).toBeGreaterThan((sent['updatedAt'] as Date).getTime());
       // And its rowid, chatGuid, isFromMe and sentAt are unchanged.
       expect(fieldsOf(unsent, IDENTITY_FIELDS)).toEqual(fieldsOf(sent, IDENTITY_FIELDS));
       // And its reactions still hold exactly the love from "+15551234567".
