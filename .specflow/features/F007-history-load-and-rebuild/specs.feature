@@ -37,7 +37,8 @@
 #     answer's body. "The bridge's answer to the app's <n>th wipe call is held" makes the stand-in keep that answer
 #     until the step releases it.
 #   - "The app is stopped after its <n>th confirmed <kind> call" stops the app's main process as soon as the app has
-#     saved what that call confirmed, before it makes its next call.
+#     saved what that call confirmed, before it makes its next call. <n> counts the calls of that kind made since the
+#     scenario's preceding action (so after "chose Rebuild", the rebuild's own calls), not the calls of any earlier step.
 #   - "The app's watermark file" is F005's per-bridge file (message-sync.json). "A watermark file from F006" holds this
 #     bridge's address, a rowid and a change cursor only, with no load kind and no last-finished time, as F006 leaves it.
 #     "No watermark file" removes it, as on a fresh install of the app. Either is set while the app's main process is
@@ -53,7 +54,7 @@
 #
 # Interpretations (not blocking): which percents the menu shows between 0% and the finish is not pinned beyond never
 # falling and staying at 99 or below, since the menu republishes only when a line's text changes. "Monthly" is a
-# fixed 30 days and "Weekly" a fixed 7 days (decided 2026-12-02); TS006 moves the clock 32 days, past the interval. Following the overview-review
+# fixed 30 days and "Weekly" a fixed 7 days (decided 2026-12-02); TS006 first moves the clock just short of the interval (6 and 29 days) and expects no wipe call, then past it. Following the overview-review
 # advisories, a push call counts as a retry, and is not judged for "history already in the copy", only when its range
 # starts at or below the saved attempted-up-to ROWID (TS002 asserts no prompt after a resume on a fresh load); and the
 # prompt set by a fresh load is saved in the same write that finishes the load and clears the already-stored flag, so
@@ -67,14 +68,15 @@
 # target; the newest row deleted mid-load; Messages IDs over 1,500 UTF-8 bytes but within 1,500 UTF-16 units; the wipe
 # refusing a connector token (audience /mcp) and an old API version; and the folder watch re-armed on a later pass.
 #
-# Cross-feature note (to settle in F007's build, see the run's asks): F007 adds the cloud-copy lines, "Rebuild Cloud
-# Copy…" and "Rebuild Schedule" to the Linked menu, so F004 TS001's "the menu reads, in order" table and F003's Linked
-# menu checks in menu.test.ts gain those lines, adjusted in TSM001 as F004 adjusted F003 TS008. F006 TS024's "texted
-# the owner before the app was first linked, so it is not in the cloud copy" no longer holds, because the first-run load
-# now stores that text; its stand-in becomes a text the test deletes from the cloud copy as an administrator after it
-# synced, with the scenario's outcomes unchanged. F005 and F006 scenarios whose fixture chat.db holds rows before the
-# link now see those rows loaded; their suites are rerun to find any count that moves. API_VERSION moves from 3 to 4;
-# F006 TS021's "one below the app's" still holds.
+# Cross-feature note (decided Q-S1 A, 2026-12-02): F007 adds the cloud-copy lines, "Rebuild Cloud Copy…" and "Rebuild
+# Schedule" to the Linked menu, so the earlier tests that assert an exact Linked menu are adjusted in TSM001, keeping
+# their outcomes, as F004 adjusted F003 TS008: F004 TS001's "the menu reads, in order" table, F004 TS013's Linked menu
+# table, and F003's Linked menu checks in menu.test.ts. The earlier specs.feature wording is updated to match in the same
+# commit as those test changes. F006 TS024's "texted the owner before the app was first linked, so it is not in the cloud
+# copy" no longer holds, because the first-run load now stores that text; its stand-in becomes a text the test deletes
+# from the cloud copy as an administrator after it synced, with the scenario's outcomes unchanged. F005 and F006
+# scenarios whose fixture chat.db holds rows before the link now see those rows loaded; their suites are rerun to find
+# any count that moves. API_VERSION moves from 3 to 4; F006 TS021's "one below the app's" still holds.
 #
 # Manual verification on production (owner, optional, not automated): a rebuild of the production copy finishes, and
 # the outbox and connected apps still work afterwards.
@@ -127,7 +129,7 @@ Feature: History Load and Rebuild
     And the app is stopped after its 3rd confirmed push call, while the menu showed "Loading history… <p>%"
     When the app's main process is started again
     Then the first cloud-copy line the menu shows is "Loading history… <q>%", with q at least p
-    And the app's first push call after the start carries, first, the row right after the highest ROWID the 3rd call carried
+    And the app's first push call after the start carries, first, the lowest ROWID of a fixture message above the highest ROWID the 3rd call carried
     And within 60 seconds the menu shows "Cloud copy up to date"
     And the cloud copy matches the Mac's Messages database
     And no ROWID was carried by two of the app's push calls, across the stop
@@ -210,8 +212,8 @@ Feature: History Load and Rebuild
 
     Examples:
       | phase              | stopped after            | resumed line                                                             | wipe calls                                         |
-      | removing old copy  | 1st confirmed wipe call  | "Rebuilding: removing old copy… <n> removed", n counting only this run's deletes | all came before its first push call                 |
-      | reload             | 2nd confirmed push call  | "Rebuilding: reloading… <p>%", p at least the percent shown before the stop      | are none                                           |
+      | removing old copy  | 1st confirmed wipe call of the rebuild | "Rebuilding: removing old copy… <n> removed", n counting only this run's deletes | all came before its first push call                 |
+      | reload             | 2nd confirmed push call of the rebuild | "Rebuilding: reloading… <p>%", p at least the percent shown before the stop      | are none                                           |
 
   #---------------------------------------------------------------------------
   # TSM003: Rebuilding the Cloud Copy on a Schedule
@@ -231,19 +233,21 @@ Feature: History Load and Rebuild
     And 10 seconds later the app has made no wipe call, and the menu still shows "Cloud copy up to date"
     When the app is restarted
     Then once the menu shows "Linked" again, the "Rebuild Schedule" submenu has "<choice>" selected
+    When the Mac's clock moves forward <just short>, just short of the interval
+    Then 10 seconds later the app has made no wipe call, and the menu still shows "Cloud copy up to date"
     When <advance>
     Then within 90 seconds the cloud-copy lines the menu showed include "Rebuilding: removing old copy…" and "Rebuilding: reloading… <p>%", and then "Cloud copy up to date"
     And no alert was shown
     And the cloud copy matches the Mac's Messages database, and the forged message and the message deleted from chat.db are gone
     And the bridge's other records are each unchanged, field for field
-    And 10 seconds after the menu shows "Cloud copy up to date", the app has made exactly one run of wipe calls since the clock moved
+    And 10 seconds after the menu shows "Cloud copy up to date", the app has made exactly one run of wipe calls since the restart
     And the "Rebuild Schedule" submenu still has "<choice>" selected
 
     Examples:
-      | choice  | advance                                                                  |
-      | Weekly  | the Mac's clock moves forward 8 days                                     |
-      | Monthly | the Mac's clock moves forward 32 days while the Mac sleeps, and the Mac wakes |
-      | Weekly  | the Mac's clock moves forward 22 days while the Mac sleeps, and the Mac wakes |
+      | choice  | just short | advance                                                                  |
+      | Weekly  | 6 days     | the Mac's clock moves forward 2 days more, past the interval             |
+      | Monthly | 29 days    | the Mac's clock moves forward 3 days more while the Mac sleeps, and the Mac wakes |
+      | Weekly  | 6 days     | the Mac's clock moves forward 16 days more while the Mac sleeps, and the Mac wakes |
 
   #---------------------------------------------------------------------------
   # TSM004: Messages History That Moved Backwards
@@ -279,8 +283,8 @@ Feature: History Load and Rebuild
 
     Examples:
       | cause                                                        | change                                                                                                                                              | prompt shown                                                                                         |
-      | the Mac is restored from an older backup                     | the Mac's Messages database is replaced by an older backup of it holding only its first 900 rows, whose message sequence value is 900               | the menu showed the rebuild prompt from the first cloud-copy line after the start                    |
-      | the newest message is a different one, as on a new Mac       | the Mac's Messages database's newest row is replaced, at the same ROWID, by a text "Different message" from "+15551234567" with a new Messages ID   | the menu showed the rebuild prompt from the first cloud-copy line after the start, and the cloud copy holds "Different message" |
+      | the Mac is restored from an older backup                     | the Mac's Messages database is replaced by an older backup of it holding only its first 900 rows, whose message sequence value is 900               | the menu showed the rebuild prompt on every cloud-copy line from the first "Loading history… <p>%" line onward |
+      | the newest message is a different one, as on a new Mac       | the Mac's Messages database's newest row is replaced, at the same ROWID, by a text "Different message" from "+15551234567" with a new Messages ID   | the menu showed the rebuild prompt on every cloud-copy line from the first "Loading history… <p>%" line onward, and the cloud copy holds "Different message" |
       | the app is installed afresh on a Mac whose history is already in the cloud copy | there is no watermark file                                                                                        | the menu showed no rebuild prompt until "Cloud copy up to date", and shows it from then on           |
 
   #---------------------------------------------------------------------------
@@ -288,9 +292,9 @@ Feature: History Load and Rebuild
   #---------------------------------------------------------------------------
 
   @TS008 @happyPath @status_pending
-  Scenario: A history load and a rebuild of a sentinel history leave no text, handle, name or Messages ID in either log, and the wipe answers with counts only
+  Scenario: A history load and a rebuild of a sentinel history leave no text, handle, name, GUID or Messages ID in either log, and the wipe answers with counts only
     Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
-    And the Mac's Messages database holds 250 texts in a group chat whose name, members' handles and Contacts names, texts and Messages IDs are sentinels
+    And the Mac's Messages database holds 250 texts in a group chat whose name, chat GUID, members' handles and Contacts names, texts and Messages IDs are sentinels
     When the owner links the app to the bridge
     Then within 30 seconds the menu shows "Cloud copy up to date", and the cloud copy matches the Mac's Messages database
     When the owner chooses "Rebuild Cloud Copy…" from the menu and then "Rebuild" in the alert
