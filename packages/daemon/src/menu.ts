@@ -1,8 +1,8 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
 // cloud-copy section (F007, cloud-copy-menu.ts) and then the Connected Apps section (F004 overview "Menu structure")
-// sit before that separator. Also the confirmation alert a revoke shows. Pure, so each state is tested without
-// Electron.
+// sit before that separator. Also the confirmation alerts a revoke and (F007) a rebuild show. Pure, so each state is
+// tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
@@ -38,8 +38,11 @@ export type ConnectedAppsSection = {
   locale?: string;
   timeZone?: string;
 };
-/** A confirmation alert, as Electron's dialog.showMessageBox takes it; it answers with the index of the button chosen. */
-export type ConfirmAlert = { type: 'none'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
+/**
+ * A confirmation alert, as Electron's dialog.showMessageBox takes it (a warning for a rebuild, F007); it answers with the
+ * index of the button chosen.
+ */
+export type ConfirmAlert = { type: 'none' | 'warning'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
 
 /**
  * Each icon's @1x file in the package's assets folder; Electron loads the @2x file beside it, and the
@@ -102,6 +105,11 @@ const FIXED_COPY_MENUS: Readonly<Record<FixedCopyState, MenuCopy>> = {
 const REVOKE_BUTTONS = ['Revoke', 'Cancel'];
 // The failed-revoke alert's only button, both its default (Return) and its cancel button (Escape).
 const OK_BUTTONS = ['OK'];
+// The rebuild alert's buttons (F007): Cancel is both its default (Return) and its cancel button (Escape); only Rebuild,
+// the button at REBUILD_CHOSEN, starts a rebuild.
+const REBUILD_BUTTONS = ['Cancel', 'Rebuild'];
+/** The index of the rebuild alert's Rebuild button. */
+export const REBUILD_CHOSEN = REBUILD_BUTTONS.indexOf('Rebuild');
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
@@ -136,6 +144,19 @@ export function revokeAlert(app: ConnectedApp): ConfirmAlert {
         detail: `${name} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
       };
   return { type: 'none', message, detail, buttons: REVOKE_BUTTONS, defaultId: 0, cancelId: 1 };
+}
+
+/** The alert that confirms rebuilding the cloud copy (F007 overview "Rebuild alert"); Cancel is its default button. */
+export function rebuildAlert(): ConfirmAlert {
+  return {
+    type: 'warning',
+    message: 'Rebuild the cloud copy?',
+    detail:
+      'Every message and chat in the cloud copy is deleted, then loaded again from this Mac. This takes a few minutes, and the copy is empty or incomplete until it finishes. Send requests, settings, the trusted list and connected apps are not changed.',
+    buttons: REBUILD_BUTTONS,
+    defaultId: 0,
+    cancelId: 0,
+  };
 }
 
 /**

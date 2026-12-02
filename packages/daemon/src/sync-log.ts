@@ -1,7 +1,7 @@
-// Message sync's log lines (F005, F006), built for sync.ts to log once the bridge has confirmed the call they belong
+// Message sync's log lines (F005-F007), built for sync.ts to log once the bridge has confirmed the call they belong
 // to, never while a chunk that may be retried is read. They carry counts, ROWIDs and durations only: never text,
 // handles, names, GUIDs or emoji.
-import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import type { ChatDbRow } from './chat-db.js';
 import type { RowTrims, SentRow } from './sync-payload.js';
 
@@ -24,6 +24,11 @@ export function pushedLine(range: RowRange, input: PushMessagesInput, { dropped 
   const counts = carried.filter(([, count]) => count > 0);
   if (dropped > 0 || updates + reactions > 0) counts.push(['dropped', dropped]);
   return `message sync pushed ${rowsOf(range)}: ${counts.map(([name, count]) => `${name}=${count}`).join(' ')} in ${durationMs}ms`;
+}
+
+/** A confirmed wipe call's line (F007): the documents it deleted, whether the cloud copy is empty now, and how long it took. */
+export function wipedLine({ deleted, done }: WipeResult, durationMs: number): string {
+  return `message sync wiped: deleted=${deleted} done=${done} in ${durationMs}ms`;
 }
 
 /**

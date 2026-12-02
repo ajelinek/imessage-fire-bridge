@@ -86,6 +86,11 @@ export class ChangeScan {
     for (const row of rows) this.remember(syncedUpdate(row), row.changedAt);
   }
 
+  /** A rebuild (F007) empties the cloud copy: no state the bridge confirmed is kept. */
+  forgetConfirmed(): void {
+    this.confirmed.clear();
+  }
+
   // A message's confirmed state with its row's change time in chat.db, unless the row has none (a scan never reaches
   // such a row until its state changes).
   private remember(update: SyncedUpdate, changedAt: number): void {

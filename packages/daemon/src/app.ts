@@ -1,16 +1,14 @@
 // The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the browser
-// only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link, refresh the
-// bridge session before each access token expires (retrying, as a restart does, while the network or the bridge is
-// down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, and publish
-// the status the menu shows, and while linked, sync the Mac's messages and their changes and reactions to the bridge
-// (F005-F007). The status and its failure classifiers are in app-status.ts, the options in app-options.ts, the
-// menu's connected apps (F004: fetch, revoke, alerts) in connected-apps-section.ts, and the sync with its cloud-copy
-// view (F007) in linked-sync.ts, which BridgeApp drives while linked. The status is a latest-value snapshot with
-// listeners (the spike echo app's updateStatus/send); the link's open send requests and their changes are passed
-// through as they arrive.
+// only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link, refresh the bridge
+// session before each access token expires (retrying, as a restart does, while the network or the bridge is down, and
+// holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, publish the status the menu
+// shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
+// (app-status.ts), the options (app-options.ts), the connected apps (F004, connected-apps-section.ts), the sync with its
+// cloud-copy view and rebuild (F007, linked-sync.ts), and the one-alert gate they share (alert-gate.ts). The status is a
+// latest-value snapshot with listeners; the link's open send requests and their changes pass through as they arrive.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
-import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import { AlertGate } from './alert-gate.js';
 import { OUTAGE_RETRY_DELAY_MS, SIGN_IN_TIMEOUT_MS, type AppOptions, type SendRequestFields } from './app-options.js';
 import { apiMismatchStatus, heldStartStatus, isBridgeRefusal, isExpiredSession, unusableCredentialState, type AppStatus, type SignedOutStatus } from './app-status.js';
 import { refreshStoredSession, startSession, type SignInOptions } from './bridge-auth.js';
@@ -21,7 +19,6 @@ import { Keychain } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
 import { LinkedSync } from './linked-sync.js';
 import { failureLine } from './logger.js';
-import { pushMessages } from './trpc.js';
 
 // The status and the options live in their own modules; importers keep taking them from here.
 export type { AppStatus } from './app-status.js';
@@ -68,15 +65,16 @@ export class BridgeApp {
   constructor(private readonly options: AppOptions) {
     // One item per bridge: the account is the bridge's host.
     this.keychain = new Keychain({ ...options.keychain, account: options.bridge.baseUrl.host });
+    const alerts = new AlertGate(options.confirm);
     this.connectedAppsSection = new ConnectedAppsSection({
       ...options,
+      alerts,
       call: (accessToken, request) => this.withRenewedSession(accessToken, (token) => request(this.bridgeCall(token))),
       accessToken: () => this.accessToken,
       isLinked: () => this.running && this.latest?.state === 'linked',
       endRevokedSignIn: () => this.endRevokedSignIn(),
     });
-    const { messageSync, bridge, logger } = options;
-    this.messageSync = new LinkedSync({ messageSync, bridgeUrl: bridge.baseUrl, logger, push: (input, signal) => this.pushMessages(input, signal) });
+    this.messageSync = new LinkedSync({ ...options, alerts, bridgeUrl: options.bridge.baseUrl, syncCall: (request) => this.syncCall(request) });
   }
 
   /** The last status published, or undefined until the first one is published. */
@@ -213,6 +211,11 @@ export class BridgeApp {
    */
   revoke(app: ConnectedApp): Promise<void> {
     return this.connectedAppsSection.revoke(app);
+  }
+
+  /** The owner chose "Rebuild Cloud Copy…" (F007): asks to confirm, and on Rebuild rebuilds (see LinkedSync.rebuild). */
+  rebuild(): Promise<void> {
+    return this.messageSync.rebuild();
   }
 
   /** While signing in, opens the same sign-in page once more; finishing on either page completes the sign-in. */
@@ -427,11 +430,11 @@ export class BridgeApp {
     this.messageSync.start();
   }
 
-  // Each sync call renews an expired bridge session as the app's other bridge calls do.
-  private async pushMessages(input: PushMessagesInput, signal: AbortSignal): Promise<PushMessagesResult> {
+  // Each sync call (push or wipe) renews an expired bridge session as the app's other bridge calls do.
+  private async syncCall<T>(request: (call: BridgeCallOptions) => Promise<T>): Promise<T> {
     const accessToken = this.accessToken;
     if (accessToken === undefined) throw new Error('not linked');
-    return this.withRenewedSession(accessToken, (token) => pushMessages(this.bridgeCall(token), input, signal)).catch((error: unknown) => {
+    return this.withRenewedSession(accessToken, (token) => request(this.bridgeCall(token))).catch((error: unknown) => {
       if (error instanceof ApiVersionMismatchError) {
         void this.holdAtApiMismatch(error).catch((closeError: unknown) => this.options.logger.error(failureLine('closing the link', closeError)));
       }

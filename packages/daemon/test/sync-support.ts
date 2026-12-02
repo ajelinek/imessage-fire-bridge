@@ -397,10 +397,11 @@ export async function deleteFromCloudCopy(collection: 'messages' | 'chats', ...i
 }
 
 /**
- * Runs the body with a test reader (signed in as the owner) on this cloud-copy collection that hands each snapshot to
- * onChange, from its first on (the body starts after it); closes the reader however the body ends.
+ * Runs the body with a test reader (signed in as the owner) on this cloud-copy collection, or (F007) on the outbox,
+ * that hands each snapshot to onChange, from its first on (the body starts after it); closes the reader however the
+ * body ends.
  */
-export async function withTestReader<T>(name: 'messages' | 'chats', onChange: (snapshot: QuerySnapshot) => void, body: () => Promise<T>): Promise<T> {
+export async function withTestReader<T>(name: 'messages' | 'chats' | 'outbox', onChange: (snapshot: QuerySnapshot) => void, body: () => Promise<T>): Promise<T> {
   const { app, db } = emulatorApp(EMULATOR_OWNER_TOKEN);
   let unsubscribe = (): void => {};
   try {

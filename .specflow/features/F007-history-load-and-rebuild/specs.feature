@@ -163,7 +163,7 @@ Feature: History Load and Rebuild
   # TSM002: Rebuilding the Cloud Copy on Demand
   #---------------------------------------------------------------------------
 
-  @TS004 @happyPath @status_pending
+  @TS004 @happyPath @status_done
   Scenario: The owner rebuilds the cloud copy from the menu, which replaces every message and chat with a fresh copy from the Mac and leaves every other record as it was
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds the fixture history
@@ -189,7 +189,7 @@ Feature: History Load and Rebuild
     Then within 5 seconds the cloud copy holds "After the rebuild" exactly once
     And the menu shows "Cloud copy up to date" and "Rebuild Cloud Copy…" can be chosen again
 
-  @TS005 @happyPath @status_pending
+  @TS005 @happyPath @status_done
   Scenario Outline: The owner quits during a rebuild's <phase>, and on the next start the menu says the rebuild is unfinished, and it finishes with nothing lost
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds the fixture history

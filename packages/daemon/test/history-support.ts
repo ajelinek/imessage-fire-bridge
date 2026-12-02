@@ -4,13 +4,28 @@
 // written through a HistoryWriter, which keeps the cloud copy each row it writes should give (a test-side model, built
 // from the fixture's own inputs, not from the app's code), and the check that the cloud copy matches it. Built on
 // sync-support's FixtureMessages; nothing here opens the real chat.db. Also the stand-in for an app stopped after its
-// nth confirmed push call (heldAfterConfirmedCalls), on sync-call-record's script of how the app's calls are answered,
+// nth confirmed push call, or a rebuild's nth confirmed call of one procedure (heldAfterConfirmedCalls), on
+// sync-call-record's script of how the app's calls are answered,
 // and a test reader on the cloud copy's chats that keeps each lastMessageAt it saw (withChatsReader, on sync-support's
-// withTestReader).
+// withTestReader). For the rebuild (F007 TSM002): "the app's history load has finished" (withHistoryLoaded), "the cloud
+// copy's stray documents" (writeStrayDocuments), "the bridge's other records" (writeOtherRecords, compared field for
+// field by expectOtherRecordsUnchanged) and "an outbox listener" (withOutboxListener).
+import { randomUUID } from 'node:crypto';
 import type { QuerySnapshot, Timestamp } from 'firebase/firestore';
-import { expect, vi } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
+import {
+  clearClientRecords,
+  clientRecordId,
+  collectionDocuments,
+  connectAsOwner,
+  deleteDocuments,
+  jwtPayload,
+  writeFirestoreDocument,
+  type FirestoreDocument,
+} from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
-import { ANSWERED_STATUS, HELD, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
+import { cloudCopyLineShown, createSendRequest, timestamp } from './support.js';
+import { ANSWERED_STATUS, HELD, withRecordedLinkedApp, type RecordedLinkedApp, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 import {
   cloudCopy,
   GROUP_MEMBER,
@@ -41,6 +56,15 @@ export type HistoryText = {
 export type FixtureHistory = { chats: FixtureChat[]; messages: WrittenMessage[] };
 /** Each lastMessageAt a test reader saw on each chat, by chat GUID, in order, as epoch ms (null for none). */
 export type ChatsSeen = Map<string, (number | null)[]>;
+/** "The app's history load has finished": TSM004's recorded setup, with the fixture history as written and its writer. */
+export type LoadedHistory = RecordedLinkedApp & { history: HistoryWriter; fixture: FixtureHistory };
+/**
+ * "The cloud copy's stray documents", by Messages ID or chat GUID: the forged message, the message whose row was then
+ * deleted from chat.db, the "Hiking Crew" chat whose displayName was changed, and the text whose reactions were emptied.
+ */
+export type StrayDocuments = { forged: string; deletedFromChatDb: string; staleChat: string; emptied: string };
+/** "The bridge's other records" as read just after the test wrote them: each document as listed, by its path. */
+export type OtherRecords = Map<string, FirestoreDocument | undefined>;
 /** A reaction as the cloud copy stores it on its message. */
 type StoredReaction = { from: string; type: TapbackKind; at: Date };
 /** A message's expected fields in the cloud copy, as plain values, with its reactions ([] for none). */
@@ -77,6 +101,15 @@ const MESSAGE_FIELDS = ['chatGuid', 'rowid', 'isFromMe', 'senderHandle', 'sender
 const CHAT_FIELDS = ['service', 'isGroup', 'displayName', 'participantHandles', 'lastMessageAt'];
 // How often the stand-in checks whether the app has made its next call.
 const NEXT_CALL_POLL_MS = 5;
+// From the link, the menu shows the cloud copy up to date within this long; the app's sync calls have then settled once
+// none has followed the last answer for this long (the change scan after the load has ended).
+const LOAD_BUDGET_MS = 60_000;
+const SETTLED_MS = 1_000;
+const UP_TO_DATE = 'Cloud copy up to date';
+// The stray documents' forged message and stale chat name (F007 specs), and the trusted handles of the other records.
+const FORGED_TEXT = 'Forged text';
+export const STALE_NAME = 'Stale Name';
+const TRUSTED_HANDLES = ['+15553334444', 'trusted@example.com'];
 
 /**
  * Writes rows into the fixture chat.db as FixtureMessages does, keeping the cloud copy they should give: each real
@@ -142,6 +175,24 @@ export class HistoryWriter {
   unsend(message: WrittenMessage): void {
     const unsentAtMs = this.fixture.unsend(message);
     Object.assign(this.messages.get(message.guid) as ExpectedMessage, { text: null, retractedAt: new Date(unsentAtMs) });
+  }
+
+  /**
+   * Messages deletes this message (FixtureMessages.delete): it is no longer expected, and its chat's lastMessageAt is its
+   * newest remaining message's sent time.
+   */
+  delete(message: WrittenMessage): void {
+    this.fixture.delete(message);
+    const chatGuid = this.messages.get(message.guid)?.['chatGuid'] as string;
+    this.messages.delete(message.guid);
+    this.written.splice(this.written.indexOf(message), 1);
+    const sentAts = [...this.messages.values()].filter((expected) => expected['chatGuid'] === chatGuid).map((expected) => (expected['sentAt'] as Date).getTime());
+    Object.assign(this.chats.get(chatGuid) as SyncedDocument, { lastMessageAt: new Date(Math.max(...sentAts)) });
+  }
+
+  /** The Messages ID of the first text expected stored with a reaction of this kind. */
+  reactedWith(kind: TapbackKind): string | undefined {
+    return [...this.messages].find(([, expected]) => expected.reactions.some(({ type }) => type === kind))?.[0];
   }
 
   /** Checks the cloud copy holds exactly the messages and chats written, each with the fields expected of it. */
@@ -252,14 +303,22 @@ function storedReactions(document: SyncedDocument): unknown[] {
  * and once the app has made it (so it has saved what its nth call confirmed: it saves before reading on), the first n
  * are checked confirmed. Gives that held call, which is not one of the app's push calls; the caller then stops the app,
  * which abandons it. Fails if the app had made more than n calls before this, or makes no next one within `budgetMs`.
+ * Given a procedure (F007 TS005: "its nth confirmed wipe call of the rebuild"), only the app's calls of that procedure
+ * from now on count.
  */
-export async function heldAfterConfirmedCalls(syncCalls: SyncCallRecord, confirmed: number, budgetMs: number): Promise<SyncCall> {
-  const made = syncCalls.calls.length;
-  expect(made).toBeLessThanOrEqual(confirmed);
-  syncCalls.answerWith((index) => (made + index === confirmed ? HELD : undefined));
-  const held = await vi.waitFor(() => syncCalls.calls[confirmed] ?? expect.fail('the app has not made its next call yet'), { timeout: budgetMs, interval: NEXT_CALL_POLL_MS });
-  expect(syncCalls.calls.slice(0, confirmed).map(({ status }) => status)).toEqual(Array.from({ length: confirmed }, () => ANSWERED_STATUS));
-  return held;
+export async function heldAfterConfirmedCalls(syncCalls: SyncCallRecord, confirmed: number, budgetMs: number, procedure?: string): Promise<SyncCall> {
+  const from = procedure === undefined ? 0 : syncCalls.calls.length;
+  const counted = (upTo?: number): SyncCall[] => syncCalls.calls.slice(from, upTo).filter((call) => procedure === undefined || call.procedure === procedure);
+  expect(counted().length).toBeLessThanOrEqual(confirmed);
+  let held: SyncCall | undefined;
+  syncCalls.answerWith((_index, call) => {
+    if (held !== undefined || counted(syncCalls.calls.indexOf(call)).length < confirmed) return undefined;
+    held = call;
+    return HELD;
+  });
+  const next = await vi.waitFor(() => held ?? expect.fail('the app has not made its next call yet'), { timeout: budgetMs, interval: NEXT_CALL_POLL_MS });
+  expect(counted().slice(0, confirmed).map(({ status }) => status)).toEqual(Array.from({ length: confirmed }, () => ANSWERED_STATUS));
+  return next;
 }
 
 /**
@@ -276,4 +335,112 @@ export function withChatsReader<T>(body: (seen: ChatsSeen) => Promise<T>): Promi
     }
   };
   return withTestReader('chats', record, () => body(seen));
+}
+
+/**
+ * Runs the steps once "the app's history load has finished": the Mac's Messages database holds the fixture history,
+ * written before the app first links (with no connected app but this Mac), and once linked as TSM004 records it, its
+ * menu shows the cloud copy up to date and its sync calls have settled.
+ */
+export async function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>): Promise<void> {
+  await clearClientRecords();
+  let written: Pick<LoadedHistory, 'history' | 'fixture'> | undefined;
+  await withRecordedLinkedApp(
+    async (linked) => {
+      await vi.waitFor(() => expect(cloudCopyLineShown(linked.launched.app)).toBe(UP_TO_DATE), { timeout: LOAD_BUDGET_MS, interval: 50 });
+      await syncCallsSettled(linked.syncCalls);
+      await steps({ ...linked, ...(written as Pick<LoadedHistory, 'history' | 'fixture'>) });
+    },
+    {},
+    {},
+    (mac, jane) => {
+      const history = new HistoryWriter(mac.messages);
+      written = { history, fixture: writeFixtureHistory(history, mac.messages, jane) };
+    },
+  );
+}
+
+// Every sync call the app made is answered, and none has followed the last answer for a while.
+async function syncCallsSettled({ calls }: SyncCallRecord): Promise<void> {
+  await vi.waitFor(
+    () => {
+      const answered = calls.map(({ answeredAtMs }) => answeredAtMs);
+      expect(answered).not.toContain(undefined);
+      expect(Date.now() - Math.max(...(answered as number[]))).toBeGreaterThan(SETTLED_MS);
+    },
+    { timeout: LOAD_BUDGET_MS, interval: 100 },
+  );
+}
+
+/**
+ * Writes "the cloud copy's stray documents" as an administrator, once the history load has finished: a forged message
+ * in no chat.db row, a message whose row is then deleted from chat.db (through the writer, so it is no longer expected),
+ * "Hiking Crew"'s chat with its displayName changed to "Stale Name", and a stored text with a love tapback whose
+ * reactions are emptied; checks the cloud copy holds each.
+ */
+export async function writeStrayDocuments(history: HistoryWriter, { chats, messages }: FixtureHistory): Promise<StrayDocuments> {
+  const [jane, , crew] = chats as [FixtureChat, FixtureChat, FixtureChat];
+  const emptied = history.reactedWith('love') as string;
+  const deleted = messages.find(({ guid }) => guid !== emptied) as WrittenMessage;
+  const forged = `FORGED-${randomUUID().toUpperCase()}`;
+  await writeFirestoreDocument(`messages/${forged}`, { chatGuid: { stringValue: jane.guid }, rowid: { integerValue: '999999' }, text: { stringValue: FORGED_TEXT } });
+  await writeFirestoreDocument(`chats/${encodeURIComponent(crew.guid)}`, { displayName: { stringValue: STALE_NAME } });
+  await writeFirestoreDocument(`messages/${emptied}`, { reactions: { arrayValue: {} } });
+  history.delete(deleted);
+  const [storedMessages, storedChats] = await Promise.all([cloudCopy('messages'), cloudCopy('chats')]);
+  const seen = [storedMessages.get(forged)?.['text'], storedMessages.has(deleted.guid), storedChats.get(crew.guid)?.['displayName'], storedMessages.get(emptied)?.['reactions']];
+  expect(seen).toEqual([FORGED_TEXT, true, STALE_NAME, []]);
+  return { forged, deletedFromChatDb: deleted.guid, staleChat: crew.guid, emptied };
+}
+
+/**
+ * Writes "the bridge's other records" as an administrator: one open send request in the outbox, system/settings and
+ * system/trustedUsers with two trusted handles; and, through the bridge's own sign-in, a registration and a sign-in code
+ * of a test app that makes no call afterwards. Gives each as read just after; the system documents are deleted once the
+ * test ends.
+ */
+export async function writeOtherRecords(): Promise<OtherRecords> {
+  const request = await createSendRequest();
+  const updatedAt = timestamp(Date.now());
+  const settings = { sendsPaused: { booleanValue: false }, maxAttempts: { integerValue: '15' }, defaultPhoneRegion: { stringValue: 'US' }, updatedAt };
+  await writeFirestoreDocument('system/settings', settings);
+  await writeFirestoreDocument('system/trustedUsers', { entries: { arrayValue: { values: TRUSTED_HANDLES.map((handle, index) => trustedEntry(handle, index, updatedAt)) } }, updatedAt });
+  onTestFinished(async () => deleteDocuments(await collectionDocuments('system')));
+  const idle = await connectAsOwner();
+  const code = `oauthCodes/${String(jwtPayload(idle.approval.code)['jti'])}`;
+  const records = await documentsAt([`outbox/${request.id}`, 'system/settings', 'system/trustedUsers', `oauthClients/${clientRecordId(idle.clientId)}`, code]);
+  expect([...records.values()]).not.toContain(undefined);
+  return records;
+}
+
+// A trusted list entry (D03 trustedUsers) for this handle: a phone, or an email.
+function trustedEntry(handle: string, index: number, addedAt: { timestampValue: string }): object {
+  const contact = handle.includes('@') ? { email: { stringValue: handle } } : { phone: { stringValue: handle } };
+  return { mapValue: { fields: { id: { stringValue: `trusted-${index}` }, fullName: { stringValue: `Trusted ${index}` }, ...contact, addedAt } } };
+}
+
+/** Each of the bridge's other records is unchanged, field for field (its create and update times included). */
+export async function expectOtherRecordsUnchanged(records: OtherRecords): Promise<void> {
+  expect(await documentsAt([...records.keys()])).toEqual(records);
+}
+
+// The documents at these paths, as their collections list them (undefined for one that is gone).
+async function documentsAt(paths: string[]): Promise<OtherRecords> {
+  const collections = [...new Set(paths.map((path) => path.split('/')[0] as string))];
+  const listed = (await Promise.all(collections.map((name) => collectionDocuments(name)))).flat();
+  return new Map(paths.map((path) => [path, listed.find(({ name }) => name.endsWith(`/documents/${path}`))]));
+}
+
+/**
+ * Runs the body with "an outbox listener": an administrator listener on the outbox, opened before the body, giving the
+ * body every snapshot it got after its first (each a change); closed however the body ends.
+ */
+export function withOutboxListener<T>(body: (changes: QuerySnapshot[]) => Promise<T>): Promise<T> {
+  const changes: QuerySnapshot[] = [];
+  let first = true;
+  const record = (snapshot: QuerySnapshot): void => {
+    if (!first) changes.push(snapshot);
+    first = false;
+  };
+  return withTestReader('outbox', record, () => body(changes));
 }

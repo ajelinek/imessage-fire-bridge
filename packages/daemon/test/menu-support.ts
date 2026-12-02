@@ -1,6 +1,7 @@
 // Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
 // the owner sees it (lines, whether each can be chosen, whether a radio item is selected, submenus, icon, tooltip), and
-// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it.
+// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it, and
+// whether "Rebuild Cloud Copy…" can be chosen.
 // support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
@@ -34,8 +35,12 @@ export const UP_TO_DATE_LINES: MenuLine[] = [
   { line: 'Rebuild Cloud Copy…', canBeChosen: true },
   { line: 'Rebuild Schedule', canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
 ];
-// The cloud-copy line's texts (F007): a history load's percent, or up to date.
-const CLOUD_COPY_LINE = /^(?:Loading history… \d+%|Cloud copy up to date)$/;
+// The cloud-copy line's texts (F007): a history load's percent, a rebuild's phase and progress, an unfinished rebuild
+// resuming, or up to date.
+const CLOUD_COPY_LINE =
+  /^(?:Loading history… \d+%|Rebuilding: removing old copy…(?: [\d,]+ removed)?|Rebuilding: reloading… \d+%|Rebuild unfinished: resuming…|Cloud copy up to date)$/;
+/** The Linked menu's rebuild item (F007). */
+export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */
@@ -100,6 +105,7 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
     reopenSignIn: () => actions.push(app.reopenSignIn()),
     unlockKeychain: () => actions.push(app.unlockKeychain()),
     revoke: (connected) => actions.push(app.revoke(connected)),
+    rebuild: () => actions.push(app.rebuild()),
   });
   const item = enabledItem(items, label);
   clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
@@ -146,6 +152,11 @@ export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean]
 /** The cloud-copy line the menu shows for the app's current status (F007), or undefined when it shows none. */
 export function cloudCopyLineShown(app: BridgeApp): string | undefined {
   return menuLinesShown(app).find(({ line }) => CLOUD_COPY_LINE.test(line))?.line;
+}
+
+/** Whether the menu's "Rebuild Cloud Copy…" can be chosen (F007); undefined when the menu shows none. */
+export function rebuildCanBeChosen(app: BridgeApp): boolean | undefined {
+  return menuLinesShown(app).find(({ line }) => line === REBUILD_ITEM)?.canBeChosen;
 }
 
 /** The cloud-copy line the menu shows each time the core publishes a change to the cloud copy's view, in order (F007). */

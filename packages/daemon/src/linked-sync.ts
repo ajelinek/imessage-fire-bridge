@@ -1,12 +1,24 @@
 // The live message sync while linked (F005-F007), split from app.ts: BridgeApp starts it when it becomes Linked and
 // stops it when it leaves. Each sync waits for the stop of every earlier one, so one pass runs at a time and the
-// watermark it reads is the last one saved. Also the cloud-copy view the menu shows for the sync running (none while
-// none runs, or until its history state is known), with a listener for each change (F007).
+// watermark it reads is the last one saved. Its push and wipe calls (trpc.ts) go through the app's sync call, which
+// renews an expired session and holds at an API mismatch. Also the cloud-copy view the menu shows for the sync running
+// (none while none runs, or until its history state is known), with a listener for each change, and the owner's
+// rebuild, confirmed in an alert through the app's one-alert gate (F007).
+import type { AlertGate } from './alert-gate.js';
 import type { AppOptions } from './app-options.js';
 import type { CloudCopyView } from './history-state.js';
+import type { BridgeCallOptions } from './link.js';
+import { rebuildAlert, REBUILD_CHOSEN } from './menu.js';
 import { MessageSync, type MessageSyncOptions } from './sync.js';
+import { pushMessages, wipeCloudCopy } from './trpc.js';
 
-export type LinkedSyncOptions = Pick<AppOptions, 'messageSync' | 'logger'> & Pick<MessageSyncOptions, 'bridgeUrl' | 'push'>;
+export type LinkedSyncOptions = Pick<AppOptions, 'messageSync' | 'logger'> &
+  Pick<MessageSyncOptions, 'bridgeUrl'> & {
+    /** Makes a sync call to the bridge while linked, renewing an expired session as the app's other bridge calls do. */
+    syncCall: <T>(request: (call: BridgeCallOptions) => Promise<T>) => Promise<T>;
+    /** The app's alerts, one at a time. */
+    alerts: AlertGate;
+  };
 type CloudCopyListener = (view: CloudCopyView) => void;
 
 export class LinkedSync {
@@ -30,13 +42,14 @@ export class LinkedSync {
 
   /** Starts a sync, once every earlier one has stopped (unless it is stopped meanwhile); nothing while one runs. */
   start(): void {
-    const { messageSync, logger, bridgeUrl, push } = this.options;
+    const { messageSync, logger, bridgeUrl, syncCall } = this.options;
     if (messageSync === undefined || this.sync !== undefined) return;
     const sync: MessageSync = new MessageSync({
       ...messageSync,
       bridgeUrl,
       logger,
-      push,
+      push: (input, signal) => syncCall((call) => pushMessages(call, input, signal)),
+      wipe: (signal) => syncCall((call) => wipeCloudCopy(call, signal)),
       onCloudCopy: (view) => {
         if (this.sync === sync) for (const listener of this.listeners) listener(view);
       },
@@ -45,6 +58,15 @@ export class LinkedSync {
     void this.stopped.then(() => {
       if (this.sync === sync) sync.start();
     });
+  }
+
+  /**
+   * The owner chose "Rebuild Cloud Copy…": asks to confirm (a click while another alert is open is ignored), and on
+   * Rebuild starts a rebuild, unless no sync runs by then (no longer Linked) or a rebuild already runs.
+   */
+  async rebuild(): Promise<void> {
+    if ((await this.options.alerts.show(rebuildAlert())) !== REBUILD_CHOSEN) return;
+    if (this.sync?.rebuilding === false) this.sync.rebuild();
   }
 
   /** Stops the sync running, if any, and waits for every one started to stop. */

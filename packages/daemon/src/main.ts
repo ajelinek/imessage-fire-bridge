@@ -36,8 +36,8 @@ async function start(): Promise<void> {
     reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
     unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
     revoke: (connected) => void core.revoke(connected).catch(logFailure('revoking a connected app')),
-    // F007: the rebuild (TS004) and the saved schedule (TS006) are wired when they are built.
-    rebuild: () => undefined,
+    rebuild: () => void core.rebuild().catch(logFailure('rebuilding the cloud copy')),
+    // F007: the saved schedule (TS006) is wired when it is built.
     setRebuildSchedule: () => undefined,
   };
   const show = () => showMenu(core, intents);
