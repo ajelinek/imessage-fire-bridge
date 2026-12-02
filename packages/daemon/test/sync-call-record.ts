@@ -5,10 +5,11 @@
 // error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g.
 // answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup
 // for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart),
-// a replay's setback of the app's saved watermark (rewindWatermark), and the sync calls a test sends straight to the
+// a replay's setback of the app's saved watermark (rewindWatermark), a first start's replacement of it
+// (replaceWatermark), and the sync calls a test sends straight to the
 // bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall).
 import type { EventEmitter } from 'node:events';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect } from 'vitest';
@@ -19,6 +20,7 @@ import {
   clearCloudCopy,
   JANE,
   linkOwner,
+  OUTAGE_RETRY_MS,
   storedTokens,
   switchableBridge,
   withLaunchedApp,
@@ -43,8 +45,8 @@ export const POLL_BEYOND_SCENARIO_MS = 10 * 60 * 1_000;
 export const TEST_TOKEN_LIFETIME_S = 10 * 60;
 /** The restarted app has signed in again and replayed its pass within this long. */
 export const REPLAY_BUDGET_MS = 15_000;
-// The app's watermark file in its data folder (sync.ts): the bridge it belongs to and the last ROWID the bridge
-// confirmed.
+// The app's watermark file in its data folder (sync.ts): the bridge it belongs to, the last ROWID the bridge confirmed
+// and (from F006) the change cursor.
 const WATERMARK_FILE = 'message-sync.json';
 
 /**
@@ -93,15 +95,16 @@ export type RecordedLinkedApp = {
   bridge: SwitchableBridge;
   launched: LaunchedApp;
   keychain: TestKeychain;
-  options: { messageSync: MessageSyncPaths; fetch: FetchLike };
+  options: { messageSync: MessageSyncPaths; fetch: FetchLike; isOnline: () => boolean; retryDelayMs: number };
 };
 
 /**
  * Runs the body with an empty cloud copy, the bridge behind its public address through the test's stand-in (which
  * records the app's sync calls), the Mac's Messages database holding a one-to-one iMessage chat with "+15551234567",
- * and the app linked as the owner, with the safety poll lengthened beyond the scenario and the scenario's own sync
- * settings (`messageSync`, e.g. a shortened sync call timeout) and Messages database (`chatDb`, e.g. an older macOS's
- * missing columns).
+ * and the app linked as the owner, with the safety poll lengthened beyond the scenario, the Mac's network read from the
+ * stand-in and the outage retry shortened (as in F005's TS012, so the app recovers from the stand-in's outages within
+ * the scenario), and the scenario's own sync settings (`messageSync`, e.g. a shortened sync call timeout) and Messages
+ * database (`chatDb`, e.g. an older macOS's missing columns).
  */
 export async function withRecordedLinkedApp(
   body: (setup: RecordedLinkedApp) => Promise<void>,
@@ -113,7 +116,12 @@ export async function withRecordedLinkedApp(
   const syncCalls = recordSyncCalls(bridge);
   await withMacFixture(async (mac) => {
     const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
-    const options = { messageSync: { ...mac.appOptions.messageSync, pollMs: POLL_BEYOND_SCENARIO_MS, ...messageSync }, fetch: syncCalls.fetch };
+    const options = {
+      messageSync: { ...mac.appOptions.messageSync, pollMs: POLL_BEYOND_SCENARIO_MS, ...messageSync },
+      fetch: syncCalls.fetch,
+      isOnline: bridge.isOnline,
+      retryDelayMs: OUTAGE_RETRY_MS,
+    };
     await withLaunchedApp(async (launched, keychain) => {
       await linkOwner(launched);
       await body({ mac, jane, syncCalls, bridge, launched, keychain, options });
@@ -159,10 +167,30 @@ export async function stopAndStart({ launched, keychain, options }: Omit<Paused,
  * must be stopped.
  */
 export function rewindWatermark({ messageSync }: { messageSync: MessageSyncPaths }, { expected, to }: { expected: number; to: number }): void {
-  const path = join(messageSync.userDataDir, WATERMARK_FILE);
-  const saved = JSON.parse(readFileSync(path, 'utf8')) as { rowid: number };
+  const { path, saved } = savedWatermark(messageSync);
   expect(saved.rowid).toBe(expected);
   writeFileSync(path, JSON.stringify({ ...saved, rowid: to }));
+}
+
+/** What a first start finds in place of the app's watermark file (F006 TS016): a file from F005, or none. */
+export type WatermarkReplacement = 'from F005' | 'none';
+
+/**
+ * Replaces the app's saved watermark file, once it is checked to hold a change cursor: with the file F005 wrote (the
+ * same bridge and ROWID, with no change cursor), or with no file. The app must be stopped.
+ */
+export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): void {
+  const { path, saved } = savedWatermark(messageSync);
+  const { changedAt, ...fromF005 } = saved;
+  expect(changedAt).toEqual(expect.any(Number));
+  if (by === 'none') rmSync(path);
+  else writeFileSync(path, JSON.stringify(fromF005));
+}
+
+// The app's watermark file and what it holds.
+function savedWatermark(messageSync: MessageSyncPaths): { path: string; saved: { rowid: number; changedAt?: number } } {
+  const path = join(messageSync.userDataDir, WATERMARK_FILE);
+  return { path, saved: JSON.parse(readFileSync(path, 'utf8')) as { rowid: number; changedAt?: number } };
 }
 
 /** Records each sync call the app makes through this stand-in, in order. */

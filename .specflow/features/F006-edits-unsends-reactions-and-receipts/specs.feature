@@ -387,7 +387,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | the app's main process is stopped    | the app's main process is started again  |
       | the Mac sleeps                       | the Mac wakes                            |
 
-  @TS016 @edgePath @status_pending
+  @TS016 @edgePath @status_done
   Scenario Outline: On the first start with <file>, the changes of the 24 hours before chat.db's newest change reach their stored messages, and nothing older is resent
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -414,7 +414,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | a watermark file from F005, holding a rowid and no change cursor |
       | no watermark file                                            |
 
-  @TS017 @errorPath @status_pending
+  @TS017 @errorPath @status_done
   Scenario Outline: When sync calls fail partway through a catch-up of read times, every read time arrives after <recovery>, and none is lost or written twice
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -443,7 +443,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | the bridge answers the app's sync calls again                                                                             |
       | the app's main process is stopped, the bridge answers the app's sync calls again, and the app's main process is started again |
 
-  @TS018 @errorPath @status_pending
+  @TS018 @errorPath @status_done
   Scenario Outline: An edit, receipts and a tapback made while <outage> all reach their stored messages once <recovery>
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
