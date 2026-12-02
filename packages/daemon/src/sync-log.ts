@@ -27,7 +27,10 @@ export function pushedLine(range: RowRange, input: PushMessagesInput, { dropped 
   return `message sync pushed ${rowsOf(range)}: ${counts.map(([name, count]) => `${name}=${count}`).join(' ')} in ${durationMs}ms`;
 }
 
-/** A confirmed wipe call's line (F007): the documents it deleted, whether the cloud copy is empty now, and how long it took. */
+/**
+ * A confirmed wipe call's line (F007): the documents it deleted, whether the cloud copy is empty now, and how long it
+ * took.
+ */
 export function wipedLine({ deleted, done }: WipeResult, durationMs: number): string {
   return `message sync wiped: deleted=${deleted} done=${done} in ${durationMs}ms`;
 }

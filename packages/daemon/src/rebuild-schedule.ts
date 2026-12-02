@@ -6,7 +6,7 @@
 // passed; message sync checks on each pass, so only while Linked, and never shows an alert. Its fields are a choice and
 // a time only, and nothing here logs.
 import { join } from 'node:path';
-import { readJsonFile, writeJsonFile } from './json-file.js';
+import { readJsonFile, safeInteger, writeJsonFile } from './json-file.js';
 
 /** How often the cloud copy is rebuilt on its own: never (the default), weekly or monthly. */
 export type RebuildSchedule = (typeof SCHEDULES)[number];
@@ -56,8 +56,8 @@ export class RebuildScheduleSetting {
   private read(): SavedSchedule {
     const saved = readJsonFile(this.path());
     const schedule = SCHEDULES.find((known) => known === saved?.['schedule']) ?? DEFAULT_SCHEDULE;
-    const since = saved?.['scheduleSince'];
-    return Number.isSafeInteger(since) && schedule !== 'off' ? { schedule, since: since as number } : { schedule: DEFAULT_SCHEDULE, since: undefined };
+    const since = safeInteger(saved?.['scheduleSince']);
+    return since !== undefined && schedule !== 'off' ? { schedule, since } : { schedule: DEFAULT_SCHEDULE, since: undefined };
   }
 
   private path(): string {

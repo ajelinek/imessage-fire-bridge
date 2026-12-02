@@ -10,7 +10,10 @@ export class AlertGate {
 
   constructor(private readonly confirm: AppOptions['confirm']) {}
 
-  /** Shows this alert and resolves with the index of the button chosen; while another alert is open, shows nothing and resolves undefined. */
+  /**
+   * Shows this alert and resolves with the index of the button chosen; while another alert is open, shows nothing and
+   * resolves undefined.
+   */
   async show(alert: ConfirmAlert): Promise<number | undefined> {
     return this.openAlert === undefined ? this.showOpen(alert) : undefined;
   }

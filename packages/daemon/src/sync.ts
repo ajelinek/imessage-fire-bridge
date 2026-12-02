@@ -11,13 +11,14 @@
 // the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
 // bridge, or one from F005 or F006 (history never loaded), sync loads the whole history (F007, history-state.ts): the
 // same passes from ROWID 0, where a row at or below the load's target is not waited for; rows written meanwhile follow
-// the backlog. A rebuild (F007) asked for, or one the rebuild schedule says is due, starts at the next pass: once history-state.ts has saved its wiping phase
-// with the watermark 0, the pass makes the bridge's wipe calls (sync.wipe), one at a time, until the cloud copy is
-// empty, before any push call; then the reload runs as a load does. Before the new rows, each pass checks whether
-// chat.db moved backwards from the watermark (history-state.ts). After the new rows, each pass sends the changes to
-// rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the change cursor is saved with the
-// watermark. Log lines carry counts, ROWIDs, durations and error classes only (sync-log.ts): never text, handles, names,
-// GUIDs or emoji; a call's count lines are logged once the bridge confirms it, never on each retry.
+// the backlog. A rebuild (F007) asked for, or one the rebuild schedule says is due, starts at the next pass: once
+// history-state.ts has saved its wiping phase with the watermark 0, the pass makes the bridge's wipe calls (sync.wipe),
+// one at a time, until the cloud copy is empty, before any push call; then the reload runs as a load does. Before the
+// new rows, each pass checks whether chat.db moved backwards from the watermark (history-state.ts). After the new rows,
+// each pass sends the changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the
+// change cursor is saved with the watermark. Log lines carry counts, ROWIDs, durations and error classes only
+// (sync-log.ts): never text, handles, names, GUIDs or emoji; a call's count lines are logged once the bridge confirms
+// it, never on each retry.
 import { watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
@@ -57,7 +58,7 @@ export type MessageSyncOptions = MessageSyncPaths & {
   logger: Logger;
   /** sync.pushMessages on the bridge; resolves once the bridge has stored the call, and is cancelled by the signal. */
   push: (input: PushMessagesInput, signal: AbortSignal) => Promise<PushMessagesResult>;
-  /** sync.wipe on the bridge (F007); resolves once the bridge has deleted the call's documents, and is cancelled by the signal. */
+  /** sync.wipe on the bridge (F007); resolves once the bridge has deleted the call's documents, or is cancelled. */
   wipe: (signal: AbortSignal) => Promise<WipeResult>;
   /** Each change to the cloud-copy line the menu shows (F007). */
   onCloudCopy?: (view: CloudCopyView) => void;

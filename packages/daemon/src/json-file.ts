@@ -18,3 +18,8 @@ export function writeJsonFile(path: string, fields: Record<string, unknown>): vo
   writeFileSync(`${path}.tmp`, JSON.stringify(fields));
   renameSync(`${path}.tmp`, path);
 }
+
+/** This JSON field's value when it is a safe integer; undefined otherwise. */
+export function safeInteger(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) ? (value as number) : undefined;
+}

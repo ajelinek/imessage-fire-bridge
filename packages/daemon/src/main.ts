@@ -58,8 +58,9 @@ function fixedBridge(): BridgeTarget {
 }
 
 // The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails. The
-// menu is rebuilt on every status, cloud-copy or connected-apps change, its dates in the system's locale and time zone, and each
-// time it opens asks the core to refetch the connected apps (which the core skips within a minute of the last fetch).
+// menu is rebuilt on every status, cloud-copy or connected-apps change, its dates in the system's locale and time zone,
+// and each time it opens asks the core to refetch the connected apps (which the core skips within a minute of the last
+// fetch).
 function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
   const connectedApps = { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() };
