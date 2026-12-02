@@ -1,5 +1,5 @@
 // Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu
-// follows the core's status and, while linked, its connected-apps view. No window, preload or renderer in F003;
+// follows the core's status and, while linked, its cloud-copy and connected-apps views. No window, preload or renderer in F003;
 // the Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -36,10 +36,14 @@ async function start(): Promise<void> {
     reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
     unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
     revoke: (connected) => void core.revoke(connected).catch(logFailure('revoking a connected app')),
+    // F007: the rebuild (TS004) and the saved schedule (TS006) are wired when they are built.
+    rebuild: () => undefined,
+    setRebuildSchedule: () => undefined,
   };
   const show = () => showMenu(core, intents);
   core.onStatus(show);
   core.onConnectedApps(show);
+  core.onCloudCopy(show);
   await core.start().catch(logFailure('start'));
 }
 
@@ -51,11 +55,11 @@ function fixedBridge(): BridgeTarget {
 }
 
 // The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails. The
-// menu is rebuilt on every status or connected-apps change, its dates in the system's locale and time zone, and each
+// menu is rebuilt on every status, cloud-copy or connected-apps change, its dates in the system's locale and time zone, and each
 // time it opens asks the core to refetch the connected apps (which the core skips within a minute of the last fetch).
 function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
-  const view = menuFor(core.status, intents, { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() });
+  const view = menuFor(core.status, intents, { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() }, core.cloudCopy);
   const image = iconImage(view.icon);
   if (tray) tray.setImage(image);
   else tray = new Tray(image);

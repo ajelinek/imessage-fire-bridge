@@ -1,15 +1,41 @@
 // Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
-// the owner sees it (lines, whether each can be chosen, submenus, icon, tooltip), and choosing from it. support.ts
-// re-exports this module, so tests import these from there.
+// the owner sees it (lines, whether each can be chosen, whether a radio item is selected, submenus, icon, tooltip), and
+// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it.
+// support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
 import type { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
 
-/** One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen, its shortcut and its submenu. */
-export type MenuLine = { line: string; canBeChosen?: boolean; shortcut?: string; submenu?: MenuLine[] };
-const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {}, revoke: () => {} };
+/**
+ * One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen,
+ * whether it is selected (radio items only), its shortcut and its submenu.
+ */
+export type MenuLine = { line: string; canBeChosen?: boolean; selected?: boolean; shortcut?: string; submenu?: MenuLine[] };
+const NO_INTENTS: MenuIntents = {
+  quit: () => {},
+  signIn: () => {},
+  reopenSignIn: () => {},
+  unlockKeychain: () => {},
+  revoke: () => {},
+  rebuild: () => {},
+  setRebuildSchedule: () => {},
+};
+/** The "Rebuild Schedule" submenu with no schedule chosen (F007): "Off", selected, then "Weekly" and "Monthly". */
+export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = [
+  { line: 'Off', canBeChosen: true, selected: true },
+  { line: 'Weekly', canBeChosen: true, selected: false },
+  { line: 'Monthly', canBeChosen: true, selected: false },
+];
+/** The Linked menu's cloud-copy section when the cloud copy is up to date (F007), after the Bridge line's separator. */
+export const UP_TO_DATE_LINES: MenuLine[] = [
+  { line: 'Cloud copy up to date', canBeChosen: false },
+  { line: 'Rebuild Cloud Copy…', canBeChosen: true },
+  { line: 'Rebuild Schedule', canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
+];
+// The cloud-copy line's texts (F007): a history load's percent, or up to date.
+const CLOUD_COPY_LINE = /^(?:Loading history… \d+%|Cloud copy up to date)$/;
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */
@@ -47,6 +73,7 @@ export function menuLines(items: MenuItemConstructorOptions[]): MenuLine[] {
   return items.map((item): MenuLine => {
     if (item.type === 'separator') return { line: '(separator)' };
     const line: MenuLine = { line: item.label ?? '', canBeChosen: item.enabled !== false };
+    if (item.type === 'radio') line.selected = item.checked === true;
     if (item.accelerator !== undefined) line.shortcut = String(item.accelerator);
     if (Array.isArray(item.submenu)) line.submenu = menuLines(item.submenu);
     return line;
@@ -67,6 +94,7 @@ export function clickMenuItem(item: MenuItemConstructorOptions | undefined): voi
 export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string): Promise<void> {
   const actions: Promise<void>[] = [];
   const { items } = currentMenu(app, {
+    ...NO_INTENTS,
     quit: () => actions.push(app.quit()),
     signIn: () => actions.push(app.signIn()),
     reopenSignIn: () => actions.push(app.reopenSignIn()),
@@ -103,13 +131,28 @@ export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number
 }
 
 /**
- * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", a separator, "Connected Apps", these
- * section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
+ * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", a separator, the cloud-copy section
+ * while the cloud copy is up to date (F007), a separator, "Connected Apps", these section rows, a separator and "Quit
+ * iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
  */
 export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
-  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], ['(separator)', undefined], ['Connected Apps', false]];
-  const lines = [...header, ...sectionRows, ['(separator)', undefined], ['Quit iMessage Fire Bridge', true]];
+  const separator = ['(separator)', undefined];
+  const cloudCopy = UP_TO_DATE_LINES.map(({ line, canBeChosen }) => [line, canBeChosen]);
+  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], separator, ...cloudCopy, separator, ['Connected Apps', false]];
+  const lines = [...header, ...sectionRows, separator, ['Quit iMessage Fire Bridge', true]];
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
+}
+
+/** The cloud-copy line the menu shows for the app's current status (F007), or undefined when it shows none. */
+export function cloudCopyLineShown(app: BridgeApp): string | undefined {
+  return menuLinesShown(app).find(({ line }) => CLOUD_COPY_LINE.test(line))?.line;
+}
+
+/** The cloud-copy line the menu shows each time the core publishes a change to the cloud copy's view, in order (F007). */
+export function recordCloudCopyLines(app: BridgeApp): (string | undefined)[] {
+  const lines: (string | undefined)[] = [];
+  app.onCloudCopy(() => lines.push(cloudCopyLineShown(app)));
+  return lines;
 }
 
 function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuItemConstructorOptions {
@@ -120,5 +163,5 @@ function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuIt
 
 function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
   if (app.status === undefined) throw new Error('the app has published no status yet');
-  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES });
+  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES }, app.cloudCopy);
 }

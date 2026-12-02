@@ -59,8 +59,8 @@ export const TEST_TOKEN_LIFETIME_S = 10 * 60;
 const AFTER_LINKED_MS = 10_000;
 /** The restarted app has signed in again and replayed its pass within this long. */
 export const REPLAY_BUDGET_MS = 15_000;
-// The app's watermark file in its data folder (sync.ts): the bridge it belongs to, the last ROWID the bridge confirmed
-// and (from F006) the change cursor.
+// The app's watermark file in its data folder (history-state.ts): the bridge it belongs to, the last ROWID the bridge
+// confirmed, (from F006) the change cursor and (from F007) the history load's fields.
 const WATERMARK_FILE = 'message-sync.json';
 
 /**
@@ -118,21 +118,20 @@ export type RecordedLinkedApp = {
  * and the app linked as the owner, with the safety poll lengthened beyond the scenario, the Mac's network read from the
  * stand-in and the outage retry shortened (as in F005's TS012, so the app recovers from the stand-in's outages within
  * the scenario), and the scenario's own sync settings (`messageSync`, e.g. a shortened sync call timeout) and Messages
- * database (`chatDb`, e.g. an older macOS's missing columns), and the rows it writes before the app first links
- * (`beforeLink`, so F005's first watermark is above them and they are never stored).
+ * database (`chatDb`, e.g. an older macOS's missing columns), and what it does before the app first links
+ * (`beforeLink`: the rows it writes then, which F007's first-run load stores, and what it starts watching on the app).
  */
 export async function withRecordedLinkedApp(
   body: (setup: RecordedLinkedApp) => Promise<void>,
   messageSync: Partial<MessageSyncPaths> = {},
   chatDb: FixtureMessagesOptions = {},
-  beforeLink: (mac: MacFixture, jane: FixtureChat) => void = () => undefined,
+  beforeLink: (mac: MacFixture, jane: FixtureChat, launched: LaunchedApp) => void = () => undefined,
 ): Promise<void> {
   await clearCloudCopy();
   const bridge = await switchableBridge();
   const syncCalls = recordSyncCalls(bridge);
   await withMacFixture(async (mac) => {
     const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
-    beforeLink(mac, jane);
     const options = {
       messageSync: { ...mac.appOptions.messageSync, pollMs: POLL_BEYOND_SCENARIO_MS, ...messageSync },
       fetch: syncCalls.fetch,
@@ -140,6 +139,7 @@ export async function withRecordedLinkedApp(
       retryDelayMs: OUTAGE_RETRY_MS,
     };
     await withLaunchedApp(async (launched, keychain) => {
+      beforeLink(mac, jane, launched);
       await linkOwner(launched);
       await body({ mac, jane, syncCalls, bridge, launched, keychain, options });
     }, options);
@@ -150,8 +150,15 @@ export async function withRecordedLinkedApp(
 type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
 /** A pause's steps: what runs while the app is paused, and what runs once it resumes (given when it resumed). */
 type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
-/** A stop and start's steps: a pause's, with the restarted app given to what runs once it resumes. */
-type RestartSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number, restarted: LaunchedApp): Promise<void> };
+/**
+ * A stop and start's steps: a pause's, with the restarted app given to what runs once it resumes, and to what runs
+ * before it starts (e.g. what starts watching on it, F007).
+ */
+type RestartSteps = {
+  whilePaused(): Promise<void>;
+  beforeStart?(restarted: LaunchedApp): void;
+  resumed(resumedAtMs: number, restarted: LaunchedApp): Promise<void>;
+};
 
 /** The Mac sleeps: the app gets the system suspend notice, and wakes with the resume notice. */
 export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {
@@ -165,13 +172,14 @@ export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaus
 /** The app's main process is stopped, and started again on the same keychain and Mac. */
 export async function stopAndStart(
   { launched, keychain, options }: Omit<Paused, 'power'>,
-  { whilePaused, resumed }: RestartSteps,
+  { whilePaused, beforeStart, resumed }: RestartSteps,
 ): Promise<void> {
   await launched.app.stop();
   await whilePaused();
   await withRestartedApp(
     keychain,
     async (restarted) => {
+      beforeStart?.(restarted);
       const resumedAtMs = Date.now();
       await restarted.app.start();
       await resumed(resumedAtMs, restarted);
@@ -197,25 +205,34 @@ export function rewindWatermark({ messageSync }: { messageSync: MessageSyncPaths
   writeFileSync(path, JSON.stringify({ ...saved, rowid: to }));
 }
 
-/** What a first start finds in place of the app's watermark file (F006 TS016): a file from F005, or none. */
-export type WatermarkReplacement = 'from F005' | 'none';
+/**
+ * What a first start finds in place of the app's watermark file: a file from F005 or none (F006 TS016), or a file from
+ * F006 (F007 TS003).
+ */
+export type WatermarkReplacement = 'from F005' | 'from F006' | 'none';
 
 /**
  * Replaces the app's saved watermark file, once it is checked to hold a change cursor: with the file F005 wrote (the
- * same bridge and ROWID, with no change cursor), or with no file. The app must be stopped.
+ * same bridge and ROWID only: no change cursor, and none of F007's load fields), the file F006 wrote (the same bridge,
+ * ROWID and change cursor, and none of F007's load fields), or with no file. Returns the replacement file's ROWID
+ * (undefined for no file). The app must be stopped.
  */
-export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): void {
+export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): number | undefined {
   const { path, saved } = savedWatermark(messageSync);
-  const { changedAt, ...fromF005 } = saved;
+  const { baseUrl, rowid, changedAt } = saved;
   expect(changedAt).toEqual(expect.any(Number));
-  if (by === 'none') rmSync(path);
-  else writeFileSync(path, JSON.stringify(fromF005));
+  if (by === 'none') {
+    rmSync(path);
+    return undefined;
+  }
+  writeFileSync(path, JSON.stringify(by === 'from F006' ? { baseUrl, rowid, changedAt } : { baseUrl, rowid }));
+  return rowid;
 }
 
 // The app's watermark file and what it holds.
-function savedWatermark(messageSync: MessageSyncPaths): { path: string; saved: { rowid: number; changedAt?: number } } {
+function savedWatermark(messageSync: MessageSyncPaths): { path: string; saved: { baseUrl: string; rowid: number; changedAt?: number } } {
   const path = join(messageSync.userDataDir, WATERMARK_FILE);
-  return { path, saved: JSON.parse(readFileSync(path, 'utf8')) as { rowid: number; changedAt?: number } };
+  return { path, saved: JSON.parse(readFileSync(path, 'utf8')) as { baseUrl: string; rowid: number; changedAt?: number } };
 }
 
 /** Records each sync call the app makes through this stand-in, in order. */

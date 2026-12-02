@@ -9,16 +9,19 @@
 // has waited 2 minutes it is skipped and counted instead), and sends the rest with their chats, and each tapback as a
 // reaction on its message (F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
 // the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
-// bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. After the new rows, each pass sends the
-// changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the change cursor is saved
-// with the watermark. Log lines carry counts, ROWIDs, durations and error classes only (sync-log.ts): never text,
-// handles, names, GUIDs or emoji; a call's count lines are logged once the bridge confirms it, never on each retry.
-import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+// bridge, or one from F005 or F006 (history never loaded), sync loads the whole history (F007, history-state.ts): the
+// same passes from ROWID 0, where a row at or below the load's target is not waited for; rows written meanwhile follow
+// the backlog. After the new rows, each pass sends the changes to rows at or below the watermark (F006,
+// sync-changes.ts) in calls of their own; the change cursor is saved with the watermark. Log lines carry counts,
+// ROWIDs, durations and error classes only (sync-log.ts): never text, handles, names, GUIDs or emoji; a call's count
+// lines are logged once the bridge confirms it, never on each retry.
+import { watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
 import { ChatDb, type ChangePosition, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
+import { HistoryState, neverLoaded, type CloudCopyView } from './history-state.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
@@ -49,6 +52,8 @@ export type MessageSyncOptions = MessageSyncPaths & {
   logger: Logger;
   /** sync.pushMessages on the bridge; resolves once the bridge has stored the call, and is cancelled by the signal. */
   push: (input: PushMessagesInput, signal: AbortSignal) => Promise<PushMessagesResult>;
+  /** Each change to the cloud-copy line the menu shows (F007). */
+  onCloudCopy?: (view: CloudCopyView) => void;
 };
 /**
  * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
@@ -69,14 +74,14 @@ const FIRST_RETRY_MS = 5 * 1_000;
 const MAX_RETRY_MS = 5 * 60 * 1_000;
 // How long a message with no chat link yet holds back the rows after it before it is skipped.
 const CHAT_LINK_WAIT_MS = 2 * 60 * 1_000;
-const WATERMARK_FILE = 'message-sync.json';
 
 export class MessageSync {
   private readonly contacts: ContactsBook;
-  // The last ROWID the bridge confirmed; undefined until chat.db could first be read.
-  private watermark: number | undefined;
   // The change cursor, and the change states the bridge confirmed (F006).
   private readonly changes = new ChangeScan();
+  // The watermark (the last ROWID the bridge confirmed; unknown until chat.db could first be read), with any history
+  // load (F007), saved with the change cursor.
+  private readonly history: HistoryState;
   // When each message after the watermark with no chat link yet was first read, by ROWID (memory only).
   private readonly unlinkedSince = new Map<number, number>();
   // The Messages folder's watch (under the folder's own name) and each watched file's.
@@ -105,13 +110,20 @@ export class MessageSync {
 
   constructor(private readonly options: MessageSyncOptions) {
     this.contacts = new ContactsBook(options.contactsDir);
+    const { userDataDir, bridgeUrl, onCloudCopy } = options;
+    this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, changedAt: () => this.changes.cursor });
+  }
+
+  /** What the menu's cloud-copy line shows (F007); undefined until the watermark is known. */
+  get cloudCopy(): CloudCopyView | undefined {
+    return this.history.view;
   }
 
   /** Fixes where sync starts (at once, so a row written after this is sent), starts the watch and poll, and runs a
    * pass. */
   start(): void {
-    this.watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
-    this.options.logger.info(`message sync started after ROWID ${this.watermark ?? '-'}`);
+    const watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
+    this.options.logger.info(`message sync started after ROWID ${watermark ?? '-'}`);
     this.attempt('watching the Messages folder', () => this.watchMessages());
     this.pollTimer = setInterval(() => this.trigger(), this.options.pollMs ?? SAFETY_POLL_MS);
     this.options.power?.on('suspend', this.suspend);
@@ -178,14 +190,19 @@ export class MessageSync {
     return outcome !== 'confirmed' || this.stopped || this.suspended ? outcome : this.sendChanges();
   }
 
-  // The rows after the watermark, a chunk at a time; the watermark passes each chunk once its call is confirmed.
+  // The rows after the watermark, a chunk at a time; the watermark passes each chunk once its call is confirmed. With
+  // nothing left to send, a history load is done. A replayed backlog row's state is not taken as confirmed: the bridge
+  // does not rewrite a message it already holds, so the change scan still sends its changes.
   private async sendNewRows(): Promise<Outcome> {
     for (;;) {
       const chunk = this.readChunk(this.currentWatermark());
-      if (chunk === undefined) return 'confirmed';
+      if (chunk === undefined) {
+        this.history.caughtUp();
+        return 'confirmed';
+      }
       const outcome = await this.sendChunk(chunk);
       if (outcome !== 'confirmed') return outcome;
-      this.changes.inserted(chunk.sentMessages);
+      this.changes.inserted(chunk.sentMessages.filter((row) => !this.history.inBacklog(row.rowid)));
       this.advanceWatermark(chunk.lastRowid);
       if (!chunk.more || this.stopped || this.suspended) return 'confirmed';
     }
@@ -200,7 +217,7 @@ export class MessageSync {
       if (call === undefined) return 'confirmed';
       const outcome = call.push ? await this.sendChunk(call.push) : 'confirmed';
       if (outcome !== 'confirmed') return outcome;
-      if (this.changes.confirm(call)) this.saveWatermark(watermark);
+      if (this.changes.confirm(call)) this.history.save();
       if (!call.more || this.stopped || this.suspended) return 'confirmed';
       after = call.position;
     }
@@ -249,22 +266,21 @@ export class MessageSync {
 
   // The watermark, read (with the change cursor) when sync could not read it at start.
   private currentWatermark(): number {
-    return (this.watermark ??= this.startingWatermark());
+    return this.history.watermark ?? this.startingWatermark();
   }
 
   // The bridge confirmed the rows up to this ROWID: the watermark passes them, and their chat-link waits are forgotten.
   private advanceWatermark(rowid: number): void {
-    this.watermark = rowid;
-    this.saveWatermark(rowid);
+    this.history.advance(rowid);
     for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= rowid) this.unlinkedSince.delete(unlinked);
   }
 
   // The rows after the watermark up to the first message with no chat link yet still within its wait (retried on a
-  // later pass); one past its wait is read with them, and skipped.
+  // later pass); one past its wait, or in a history load's backlog, is read with them, and skipped.
   private readChunk(watermark: number): Chunk | undefined {
     return this.withChatDb((chatDb) => {
       const read = chatDb.rowsAfter(watermark, MAX_MESSAGES_PER_CALL);
-      const held = read.findIndex((row) => isUnlinked(row) && this.awaitingChatLink(row.rowid));
+      const held = read.findIndex((row) => isUnlinked(row) && !this.history.inBacklog(row.rowid) && this.awaitingChatLink(row.rowid));
       const rows = held === -1 ? read : read.slice(0, held);
       return this.chunk(rows, read.length === MAX_MESSAGES_PER_CALL && held === -1, chatDb);
     });
@@ -312,27 +328,19 @@ export class MessageSync {
     return { ...range, more: cut || more, input, sentMessages, lines };
   }
 
-  // The saved watermark and change cursor for this bridge, or else chat.db's highest ROWID and newest change time (now
-  // when none has changed) for whichever is missing, saved at once.
+  // The saved watermark and change cursor for this bridge; or else chat.db's newest change time (now when none has
+  // changed) for a missing cursor, and with no watermark, or one history was never loaded for (F005, F006), a history
+  // load up to chat.db's highest ROWID, saved at once.
   private startingWatermark(): number {
-    const saved = savedWatermark(this.watermarkPath(), this.options.bridgeUrl);
-    if (saved?.changedAt !== undefined) {
+    const saved = this.history.saved();
+    if (saved?.changedAt !== undefined && !neverLoaded(saved)) {
       this.changes.startAt(saved.changedAt);
-      return saved.rowid;
+      return this.history.resume(saved);
     }
     return this.withChatDb((chatDb) => {
-      const rowid = saved?.rowid ?? chatDb.maxRowid();
-      this.changes.startAt(chatDb.maxChangedAt() ?? Date.now());
-      this.saveWatermark(rowid);
-      return rowid;
+      this.changes.startAt(saved?.changedAt ?? chatDb.maxChangedAt() ?? Date.now());
+      return this.history.begin(saved, chatDb.maxRowid());
     });
-  }
-
-  // The watermark, with the change cursor.
-  private saveWatermark(rowid: number): void {
-    const path = this.watermarkPath();
-    writeFileSync(`${path}.tmp`, JSON.stringify({ baseUrl: this.options.bridgeUrl.href, rowid, changedAt: this.changes.cursor }));
-    renameSync(`${path}.tmp`, path);
   }
 
   // The folder's watch (FSEvents) sees chat.db and its WAL created or replaced, but not written in place while held
@@ -388,10 +396,6 @@ export class MessageSync {
       chatDb.close();
     }
   }
-
-  private watermarkPath(): string {
-    return join(this.options.userDataDir, WATERMARK_FILE);
-  }
 }
 
 // Only real messages are sent as messages: system rows (item_type) and tapbacks or other associated rows are not.
@@ -402,18 +406,6 @@ function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
 // A message Messages hasn't filed under a chat yet (no chat_message_join row).
 function isUnlinked(row: ChatDbRow): boolean {
   return isMessageRow(row) && row.chatGuid === null;
-}
-
-// The saved watermark when it is this bridge's, with the change cursor saved with it (none in a file from F005); a
-// missing or unreadable file, or another bridge's, gives none.
-function savedWatermark(path: string, bridgeUrl: URL): { rowid: number; changedAt: number | undefined } | undefined {
-  try {
-    const saved = JSON.parse(readFileSync(path, 'utf8')) as { baseUrl?: unknown; rowid?: unknown; changedAt?: unknown };
-    if (saved.baseUrl !== bridgeUrl.href || !Number.isSafeInteger(saved.rowid)) return undefined;
-    return { rowid: saved.rowid as number, changedAt: Number.isSafeInteger(saved.changedAt) ? (saved.changedAt as number) : undefined };
-  } catch {
-    return undefined;
-  }
 }
 
 // The call's outcome, or the timeout's reason once it passes, wherever the call is waiting (a session renewal takes no

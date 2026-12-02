@@ -1,10 +1,13 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
-// Connected Apps section (F004 overview "Menu structure") sits before that separator. Also the confirmation alert a
-// revoke shows. Pure, so each state is tested without Electron.
+// cloud-copy section (F007, cloud-copy-menu.ts) and then the Connected Apps section (F004 overview "Menu structure")
+// sit before that separator. Also the confirmation alert a revoke shows. Pure, so each state is tested without
+// Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
+import { cloudCopyItems, type RebuildSchedule } from './cloud-copy-menu.js';
+import type { CloudCopyView } from './history-state.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 
 /**
@@ -14,7 +17,15 @@ import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 export type MenuIcon = 'outline' | 'solid' | 'attention';
 export type MenuView = { items: MenuItemConstructorOptions[]; tooltip: string; icon: MenuIcon };
 /** What the menu's actions do; main.ts wires them to Electron. */
-export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void; unlockKeychain(): void; revoke(app: ConnectedApp): void };
+export type MenuIntents = {
+  quit(): void;
+  signIn(): void;
+  reopenSignIn(): void;
+  unlockKeychain(): void;
+  revoke(app: ConnectedApp): void;
+  rebuild(): void;
+  setRebuildSchedule(schedule: RebuildSchedule): void;
+};
 /**
  * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the ids of
  * the apps being revoked, the time now, and the locale and time zone its dates are written in (the system's when
@@ -41,7 +52,7 @@ export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
 };
 
 type FixedCopyState = Exclude<AppStatus['state'], 'linked' | 'apiMismatch'>;
-type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke'>;
+type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke' | 'rebuild' | 'setRebuildSchedule'>;
 /** A state's menu copy and icon; a state without an action offers only Quit. */
 type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
@@ -94,14 +105,15 @@ const OK_BUTTONS = ['OK'];
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
-export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection): MenuView {
+/** The menu for this status; while linked, with the cloud-copy section for this view (none when undefined). */
+export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection, cloudCopy?: CloudCopyView): MenuView {
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
   return {
     items: [
       disabledLine(statusLine),
       disabledLine(detailLine),
       ...actions,
-      ...(status.state === 'linked' ? sectionItems(connectedApps, intents) : []),
+      ...(status.state === 'linked' ? [...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)] : []),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },

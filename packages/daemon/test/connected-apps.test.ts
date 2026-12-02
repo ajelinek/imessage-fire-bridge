@@ -59,6 +59,7 @@ import {
   waitForAppRows,
   waitForLinkedMenu,
   withLaunchedApp,
+  withMacFixture,
 } from './support.js';
 
 // The return address both test clients register (function test support).
@@ -80,59 +81,65 @@ test('while the Mac is linked, its menu lists every connected app with its last 
   const { tokens: claudeCodeTokens } = await connectRegistered('Claude Code', claudeCode, idToken);
 
   const recorder = recordingFetch();
-  await withLaunchedApp(
-    async (launched, keychain) => {
-      const { app } = launched;
-      // And the app is linked as the owner.
-      await linkOwner(launched);
+  // (The app syncs from a fixture Mac, so its Linked menu shows the cloud-copy section, F007.)
+  await withMacFixture((mac) =>
+    withLaunchedApp(
+      async (launched, keychain) => {
+        const { app } = launched;
+        // And the app is linked as the owner.
+        await linkOwner(launched);
 
-      // When the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>, a
-      // separator, Connected Apps, these rows, a separator, Quit iMessage Fire Bridge (only the rows and Quit can be chosen).
-      await waitForLinkedMenu(app, [
-        ['Claude — used in the last hour', true],
-        ['Claude Code — used yesterday', true],
-        [THIS_MAC_ROW, true],
-      ], LIST_WAIT_MS);
-      const lines = menuLinesShown(app);
-      // And "Quit iMessage Fire Bridge" has the shortcut ⌘Q.
-      expect(lines.at(-1)).toMatchObject({ line: 'Quit iMessage Fire Bridge', shortcut: 'Command+Q' });
-      // And Claude's, Claude Code's and this Mac's rows each open a submenu: "Connected <date>", which cannot be
-      // chosen, then a separator, then "Revoke…".
-      expect(lines[4]?.submenu).toEqual(appSubmenu(claude.connectedAt, now));
-      expect(lines[5]?.submenu).toEqual(appSubmenu(claudeCode.connectedAt, now));
-      expect(lines[6]?.submenu).toEqual(appSubmenu(Date.now(), Date.now()));
-      // And the menu-bar tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope.
-      expect(menuShown(app).tooltip).toBe('iMessage Fire Bridge: Linked');
-      expect(menuIconShown(app)).toBe('solid');
+        // When the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>, a
+        // separator, the cloud-copy section (F007: "Cloud copy up to date", "Rebuild Cloud Copy…", "Rebuild Schedule"), a
+        // separator, Connected Apps, these rows, a separator, Quit iMessage Fire Bridge (only the rebuild items, the rows and
+        // Quit can be chosen).
+        await waitForLinkedMenu(app, [
+          ['Claude — used in the last hour', true],
+          ['Claude Code — used yesterday', true],
+          [THIS_MAC_ROW, true],
+        ], LIST_WAIT_MS);
+        const lines = menuLinesShown(app);
+        // And "Quit iMessage Fire Bridge" has the shortcut ⌘Q.
+        expect(lines.at(-1)).toMatchObject({ line: 'Quit iMessage Fire Bridge', shortcut: 'Command+Q' });
+        // And Claude's, Claude Code's and this Mac's rows each open a submenu: "Connected <date>", which cannot be
+        // chosen, then a separator, then "Revoke…".
+        const [claudeRow, claudeCodeRow, thisMacRow] = appRowsShown(app);
+        expect(claudeRow?.submenu).toEqual(appSubmenu(claude.connectedAt, now));
+        expect(claudeCodeRow?.submenu).toEqual(appSubmenu(claudeCode.connectedAt, now));
+        expect(thisMacRow?.submenu).toEqual(appSubmenu(Date.now(), Date.now()));
+        // And the menu-bar tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope.
+        expect(menuShown(app).tooltip).toBe('iMessage Fire Bridge: Linked');
+        expect(menuIconShown(app)).toBe('solid');
 
-      // And the list the bridge gave the app names, for each app, only its id, name, last-used time, connected
-      // date and whether it is this Mac.
-      const body = listGiven(recorder.exchanges);
-      expect(body.apps).toHaveLength(3);
-      for (const listed of body.apps) {
-        expect(Object.keys(listed).sort()).toEqual(LISTED_FIELDS);
-        expect(listed.id).toMatch(/^[0-9a-f]{64}$/);
-      }
-      expect(body.apps.map(({ name, isThisCaller }) => [name, isThisCaller])).toEqual(
-        expect.arrayContaining([
-          ['Claude', false],
-          ['Claude Code', false],
-          [APP_NAME, true],
-        ]),
-      );
-      expect(body.apps.find(({ name }) => name === 'Claude')).toMatchObject(claude);
-      expect(body.apps.find(({ name }) => name === 'Claude Code')).toMatchObject(claudeCode);
-      // And that list contains no client secret, token, return address or identity-document URL.
-      const text = JSON.stringify(body);
-      const appTokens = await storedTokens(keychain);
-      for (const secret of [claudeCodeTokens.access_token, claudeCodeTokens.refresh_token, appTokens.access_token, appTokens.refresh_token]) {
-        expect(text).not.toContain(secret);
-      }
-      expect(text).not.toMatch(/secret|token|redirect|http/i);
-      expect(text).not.toContain(RETURN_ADDRESS);
-      expect(text).not.toContain(CLAUDE_ID);
-    },
-    { fetch: recorder.fetch },
+        // And the list the bridge gave the app names, for each app, only its id, name, last-used time, connected
+        // date and whether it is this Mac.
+        const body = listGiven(recorder.exchanges);
+        expect(body.apps).toHaveLength(3);
+        for (const listed of body.apps) {
+          expect(Object.keys(listed).sort()).toEqual(LISTED_FIELDS);
+          expect(listed.id).toMatch(/^[0-9a-f]{64}$/);
+        }
+        expect(body.apps.map(({ name, isThisCaller }) => [name, isThisCaller])).toEqual(
+          expect.arrayContaining([
+            ['Claude', false],
+            ['Claude Code', false],
+            [APP_NAME, true],
+          ]),
+        );
+        expect(body.apps.find(({ name }) => name === 'Claude')).toMatchObject(claude);
+        expect(body.apps.find(({ name }) => name === 'Claude Code')).toMatchObject(claudeCode);
+        // And that list contains no client secret, token, return address or identity-document URL.
+        const text = JSON.stringify(body);
+        const appTokens = await storedTokens(keychain);
+        for (const secret of [claudeCodeTokens.access_token, claudeCodeTokens.refresh_token, appTokens.access_token, appTokens.refresh_token]) {
+          expect(text).not.toContain(secret);
+        }
+        expect(text).not.toMatch(/secret|token|redirect|http/i);
+        expect(text).not.toContain(RETURN_ADDRESS);
+        expect(text).not.toContain(CLAUDE_ID);
+      },
+      { fetch: recorder.fetch, ...mac.appOptions },
+    ),
   );
 });
 

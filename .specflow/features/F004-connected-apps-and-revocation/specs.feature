@@ -102,6 +102,10 @@ Feature: Connected Apps and Revocation
       | Linked                                         | no            |
       | Bridge: <the emulator's Hosting host>          | no            |
       | (separator)                                    |               |
+      | Cloud copy up to date                          | no            |
+      | Rebuild Cloud Copy…                            | yes           |
+      | Rebuild Schedule                               | yes           |
+      | (separator)                                    |               |
       | Connected Apps                                 | no            |
       | Claude — used in the last hour                 | yes           |
       | Claude Code — used yesterday                   | yes           |
@@ -360,6 +364,10 @@ Feature: Connected Apps and Revocation
       | line                                  | can be chosen |
       | Linked                                | no            |
       | Bridge: <the emulator's Hosting host> | no            |
+      | (separator)                           |               |
+      | Cloud copy up to date                 | no            |
+      | Rebuild Cloud Copy…                   | yes           |
+      | Rebuild Schedule                      | yes           |
       | (separator)                           |               |
       | Connected Apps                        | no            |
       | Couldn’t load connected apps          | no            |

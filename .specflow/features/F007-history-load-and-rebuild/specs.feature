@@ -87,7 +87,7 @@ Feature: History Load and Rebuild
   # TSM001: First-Run History Load
   #---------------------------------------------------------------------------
 
-  @TS001 @happyPath @status_pending
+  @TS001 @happyPath @status_done
   Scenario: Linking the app to a fresh bridge sends the whole Messages history in order, with the menu's progress, then keeps syncing live
     Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
     And the Mac's Messages database holds the fixture history
@@ -120,7 +120,7 @@ Feature: History Load and Rebuild
     Then within 5 seconds the cloud copy holds "After the load" exactly once
     And the menu still shows "Cloud copy up to date" and no rebuild prompt
 
-  @TS002 @happyPath @status_pending
+  @TS002 @happyPath @status_done
   Scenario: The owner quits during the history load, and on the next start it picks up after the last confirmed row with no gap and no duplicate
     Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
     And the Mac's Messages database holds the fixture history
@@ -138,7 +138,7 @@ Feature: History Load and Rebuild
     When "+15551234567" texts the owner "After the resume"
     Then within 5 seconds the cloud copy holds "After the resume" exactly once
 
-  @TS003 @happyPath @status_pending
+  @TS003 @happyPath @status_done
   Scenario: After updating, an app that already synced live under F006 loads the earlier history once, without moving a chat's last-message time back
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567" with 300 texts that are not in the cloud copy

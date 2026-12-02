@@ -1,12 +1,13 @@
-// The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the
-// browser only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link,
-// refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
-// the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
-// quit, and publish the status the menu shows, and while linked, sync the Mac's new messages and their changes and
-// reactions to the bridge (F005, F006). The status and its failure classifiers are in app-status.ts, the options in
-// app-options.ts, and the menu's connected apps (F004: fetch, revoke, alerts) in connected-apps-section.ts, which
-// BridgeApp drives while linked. The status is a latest-value snapshot with listeners (the spike echo app's
-// updateStatus/send); the link's open send requests and their changes are passed through as they arrive.
+// The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the browser
+// only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link, refresh the
+// bridge session before each access token expires (retrying, as a restart does, while the network or the bridge is
+// down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, and publish
+// the status the menu shows, and while linked, sync the Mac's messages and their changes and reactions to the bridge
+// (F005-F007). The status and its failure classifiers are in app-status.ts, the options in app-options.ts, the
+// menu's connected apps (F004: fetch, revoke, alerts) in connected-apps-section.ts, and the sync with its cloud-copy
+// view (F007) in linked-sync.ts, which BridgeApp drives while linked. The status is a latest-value snapshot with
+// listeners (the spike echo app's updateStatus/send); the link's open send requests and their changes are passed
+// through as they arrive.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
@@ -15,10 +16,11 @@ import { apiMismatchStatus, heldStartStatus, isBridgeRefusal, isExpiredSession, 
 import { refreshStoredSession, startSession, type SignInOptions } from './bridge-auth.js';
 import { ConnectedAppsSection } from './connected-apps-section.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
+import type { CloudCopyView } from './history-state.js';
 import { Keychain } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
+import { LinkedSync } from './linked-sync.js';
 import { failureLine } from './logger.js';
-import { MessageSync } from './sync.js';
 import { pushMessages } from './trpc.js';
 
 // The status and the options live in their own modules; importers keep taking them from here.
@@ -50,10 +52,8 @@ export class BridgeApp {
   private accessToken: string | undefined;
   private readonly connectedAppsSection: ConnectedAppsSection;
   private link: Link | undefined;
-  // While linked only (and only with options.messageSync): the live message sync; and the stop of every earlier one,
-  // which the next waits for, so one pass runs at a time and the watermark it reads is the last one saved.
-  private messageSync: MessageSync | undefined;
-  private messageSyncStopped: Promise<unknown> = Promise.resolve();
+  // While linked only (and only with options.messageSync): the live message sync.
+  private readonly messageSync: LinkedSync;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -75,6 +75,8 @@ export class BridgeApp {
       isLinked: () => this.running && this.latest?.state === 'linked',
       endRevokedSignIn: () => this.endRevokedSignIn(),
     });
+    const { messageSync, bridge, logger } = options;
+    this.messageSync = new LinkedSync({ messageSync, bridgeUrl: bridge.baseUrl, logger, push: (input, signal) => this.pushMessages(input, signal) });
   }
 
   /** The last status published, or undefined until the first one is published. */
@@ -97,6 +99,11 @@ export class BridgeApp {
     return this.connectedAppsSection.revoking;
   }
 
+  /** What the menu's cloud-copy line shows while linked (F007); undefined until the sync's history state is known. */
+  get cloudCopy(): CloudCopyView | undefined {
+    return this.messageSync.cloudCopy;
+  }
+
   /** The open send requests the link holds, by requestId; empty while unlinked. */
   get openSendRequests(): ReadonlyMap<string, SendRequestFields> {
     return this.link?.outbox ?? NO_SEND_REQUESTS;
@@ -113,6 +120,11 @@ export class BridgeApp {
    */
   onConnectedApps(listener: (view: ConnectedAppsView) => void): () => void {
     return this.connectedAppsSection.onChange(listener);
+  }
+
+  /** Each change to the cloud-copy view while linked (F007). */
+  onCloudCopy(listener: (view: CloudCopyView) => void): () => void {
+    return this.messageSync.onChange(listener);
   }
 
   /** Each change to the open send requests, in the order it happened, while linked. */
@@ -220,7 +232,7 @@ export class BridgeApp {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
     await this.refreshing;
-    await this.stopMessageSync();
+    await this.messageSync.stop();
     // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
     this.accessToken = undefined;
     const link = this.link;
@@ -412,28 +424,10 @@ export class BridgeApp {
     this.updateStatus({ state: 'linked', host: this.options.bridge.baseUrl.host });
     this.options.logger.info('linked');
     this.connectedAppsSection.load();
-    this.startMessageSync();
+    this.messageSync.start();
   }
 
-  // Sync runs while linked; each call renews an expired bridge session as the app's other bridge calls do.
-  private startMessageSync(): void {
-    const { messageSync, bridge, logger } = this.options;
-    if (messageSync === undefined || this.messageSync !== undefined) return;
-    const sync = new MessageSync({ ...messageSync, bridgeUrl: bridge.baseUrl, logger, push: (input, signal) => this.pushMessages(input, signal) });
-    this.messageSync = sync;
-    void this.messageSyncStopped.then(() => {
-      // Unless it was stopped meanwhile.
-      if (this.messageSync === sync) sync.start();
-    });
-  }
-
-  private async stopMessageSync(): Promise<void> {
-    const sync = this.messageSync;
-    this.messageSync = undefined;
-    if (sync !== undefined) this.messageSyncStopped = Promise.all([this.messageSyncStopped, sync.stop()]);
-    await this.messageSyncStopped;
-  }
-
+  // Each sync call renews an expired bridge session as the app's other bridge calls do.
   private async pushMessages(input: PushMessagesInput, signal: AbortSignal): Promise<PushMessagesResult> {
     const accessToken = this.accessToken;
     if (accessToken === undefined) throw new Error('not linked');
@@ -485,7 +479,7 @@ export class BridgeApp {
     if (status.state !== 'linked') {
       this.connectedAppsSection.clear();
       this.accessToken = undefined;
-      void this.stopMessageSync();
+      void this.messageSync.stop();
     }
     this.latest = status;
     for (const listener of this.listeners) listener(status);

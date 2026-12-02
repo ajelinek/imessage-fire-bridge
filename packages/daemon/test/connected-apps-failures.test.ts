@@ -70,6 +70,7 @@ import {
   waitForLinkedMenu,
   waitForMenuLines,
   withLaunchedApp,
+  withMacFixture,
 } from './support.js';
 
 const REFRESH_FAILED_LINE = 'Couldn’t refresh connected apps';
@@ -108,51 +109,56 @@ test.each(LIST_FAILURES)(
     const bridge = await switchableBridge();
     failListCalls(bridge);
 
-    await withLaunchedApp(
-      async (launched) => {
-        const { app, browser, logs } = launched;
-        // When the app is linked as the owner.
-        await linkOwner(launched);
-        const opensBefore = browser.opened.length;
+    // (The app syncs from a fixture Mac, so its Linked menu shows the cloud-copy section, F007.)
+    await withMacFixture((mac) =>
+      withLaunchedApp(
+        async (launched) => {
+          const { app, browser, logs } = launched;
+          // When the app is linked as the owner.
+          await linkOwner(launched);
+          const opensBefore = browser.opened.length;
 
-        // And the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>,
-        // a separator, Connected Apps, "Couldn’t load connected apps", a separator, Quit (only Quit can be chosen).
-        await openMenu(app);
-        await waitForLinkedMenu(app, [['Couldn’t load connected apps', false]], LIST_WAIT_MS);
-        // And the menu-bar tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope.
-        expectStillLinked(app);
-        // And <log check>: on an API mismatch, the app's log names the app's API version and the bridge's.
-        if (logsBothVersions) {
-          expect(logs).toContainEqual(expect.stringContaining(`app API v${API_VERSION}, bridge API v${MOVED_BRIDGE_VERSION}`));
-        }
+          // And the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>,
+          // a separator, the cloud-copy section (F007: "Cloud copy up to date", "Rebuild Cloud Copy…", "Rebuild Schedule"), a
+          // separator, Connected Apps, "Couldn’t load connected apps", a separator, Quit (only the rebuild items and Quit can
+          // be chosen).
+          await openMenu(app);
+          await waitForLinkedMenu(app, [['Couldn’t load connected apps', false]], LIST_WAIT_MS);
+          // And the menu-bar tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope.
+          expectStillLinked(app);
+          // And <log check>: on an API mismatch, the app's log names the app's API version and the bridge's.
+          if (logsBothVersions) {
+            expect(logs).toContainEqual(expect.stringContaining(`app API v${API_VERSION}, bridge API v${MOVED_BRIDGE_VERSION}`));
+          }
 
-        // When <recovery>, and the owner opens the menu-bar menu; then the section lists Claude, then this Mac, with no failure line.
-        bridge.answerAgain();
-        await openMenu(app);
-        await waitForAppRows(app, [CLAUDE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
+          // When <recovery>, and the owner opens the menu-bar menu; then the section lists Claude, then this Mac, with no failure line.
+          bridge.answerAgain();
+          await openMenu(app);
+          await waitForAppRows(app, [CLAUDE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
 
-        // When the bridge's list calls fail again because <cause>, and the owner opens the menu-bar menu.
-        failListCalls(bridge);
-        await openMenu(app);
-        // Then the section lists Claude, then this Mac, then "Couldn’t refresh connected apps", which cannot be chosen.
-        await waitForAppRows(app, [CLAUDE_ROW, THIS_MAC_ROW, REFRESH_FAILED_LINE], LIST_WAIT_MS);
-        const [claudeRow, , refreshFailed] = appRowsShown(app);
-        expect(refreshFailed?.canBeChosen).toBe(false);
-        // And Claude's row still opens its submenu ending in "Revoke…".
-        expect(claudeRow?.canBeChosen).toBe(true);
-        expect(claudeRow?.submenu?.at(-1)).toEqual({ line: 'Revoke…', canBeChosen: true });
-        // And the menu still shows "Linked", the tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope.
-        expect(menuShown(app).lines[0]).toBe('Linked');
-        expectStillLinked(app);
+          // When the bridge's list calls fail again because <cause>, and the owner opens the menu-bar menu.
+          failListCalls(bridge);
+          await openMenu(app);
+          // Then the section lists Claude, then this Mac, then "Couldn’t refresh connected apps", which cannot be chosen.
+          await waitForAppRows(app, [CLAUDE_ROW, THIS_MAC_ROW, REFRESH_FAILED_LINE], LIST_WAIT_MS);
+          const [claudeRow, , refreshFailed] = appRowsShown(app);
+          expect(refreshFailed?.canBeChosen).toBe(false);
+          // And Claude's row still opens its submenu ending in "Revoke…".
+          expect(claudeRow?.canBeChosen).toBe(true);
+          expect(claudeRow?.submenu?.at(-1)).toEqual({ line: 'Revoke…', canBeChosen: true });
+          // And the menu still shows "Linked", the tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope.
+          expect(menuShown(app).lines[0]).toBe('Linked');
+          expectStillLinked(app);
 
-        // When <recovery>, and the owner opens the menu-bar menu; then the section lists Claude, then this Mac, with no failure line.
-        bridge.answerAgain();
-        await openMenu(app);
-        await waitForAppRows(app, [CLAUDE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
-        // And the browser has not been opened.
-        expect(browser.opened).toHaveLength(opensBefore);
-      },
-      { fetch: bridge.fetch, connectedAppsGapMs: SHORT_FETCH_GAP_MS },
+          // When <recovery>, and the owner opens the menu-bar menu; then the section lists Claude, then this Mac, with no failure line.
+          bridge.answerAgain();
+          await openMenu(app);
+          await waitForAppRows(app, [CLAUDE_ROW, THIS_MAC_ROW], LIST_WAIT_MS);
+          // And the browser has not been opened.
+          expect(browser.opened).toHaveLength(opensBefore);
+        },
+        { fetch: bridge.fetch, connectedAppsGapMs: SHORT_FETCH_GAP_MS, ...mac.appOptions },
+      ),
     );
   },
 );

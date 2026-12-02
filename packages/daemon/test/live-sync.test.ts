@@ -133,9 +133,9 @@ test("a text from Jane and the owner's reply each reach the cloud copy within se
       });
       expectTimeBetween(chats.get(chat.guid)?.['syncedAt'], dinner.writtenAtMs, foundAtMs);
 
-      // And none of the 3 earlier messages is in the cloud copy.
+      // And the 3 earlier messages are in the cloud copy too, stored by the first-run history load (F007, Q-S1 A).
       const messages = await cloudCopy('messages');
-      expect(earlier.filter(({ guid }) => messages.has(guid))).toEqual([]);
+      expect(earlier.filter(({ guid }) => !messages.has(guid))).toEqual([]);
 
       // When the owner replies "Sounds good" from the owner's iPhone, 30 seconds later.
       const reply = mac.messages.write(chat, { text: 'Sounds good', fromMe: true, sentAtMs: dinner.sentAtMs + REPLY_AFTER_MS });
@@ -149,8 +149,8 @@ test("a text from Jane and the owner's reply each reach the cloud copy within se
       expect(after).toMatchObject({ lastMessageAt: new Date(reply.sentAtMs), participants: [{ handle: JANE, name: 'Jane Doe' }], participantHandles: [JANE] });
       expectTimeBetween(after?.['syncedAt'], reply.writtenAtMs, replyFoundAtMs);
 
-      // And the cloud copy holds exactly 2 messages and 1 chat.
-      expect([...(await cloudCopy('messages')).keys()].sort()).toEqual([dinner.guid, reply.guid].sort());
+      // And the cloud copy holds exactly 5 messages (the 3 earlier ones, "Dinner at 7?" and the reply) and 1 chat.
+      expect([...(await cloudCopy('messages')).keys()].sort()).toEqual([...earlier, dinner, reply].map(({ guid }) => guid).sort());
       expect([...(await cloudCopy('chats')).keys()]).toEqual([chat.guid]);
 
       // And the menu still shows "Linked".

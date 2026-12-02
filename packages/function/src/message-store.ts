@@ -1,7 +1,8 @@
 // How the bridge stores one sync.pushMessages call (router.ts) in the cloud copy: one read of the messages it touches
-// (and, when the names are unknown, of its chats), then one batched write (all or nothing), at most one write per
-// document. F005 creates messages and merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks'
-// reactions into messages already stored, or into the create of a message the same call stores. Nothing here logs.
+// and of its chats, then one batched write (all or nothing), at most one write per document. F005 creates messages and
+// merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks' reactions into messages already stored,
+// or into the create of a message the same call stores; a chat merge keeps the later lastMessageAt (F007), so a
+// replayed history never moves it back. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from './router.js';
@@ -28,12 +29,13 @@ const SCHEMA_VERSION = 1;
  * reactions on it (folded into its create when the call stores it; a taken-back tapback removes only its sender's entry
  * of its type and emoji); a stored message any of these change gets a new updatedAt in its one write, and one nothing
  * changes isn't written; an update or reaction of a message not stored is dropped (never created); each chat is merged
- * with only the fields F005 owns, and is not rewritten for an update or a reaction.
+ * with only the fields F005 owns, keeping its stored lastMessageAt when that is later, and is not rewritten for an
+ * update or a reaction.
  */
 export async function storeMessages({ messages, updates = [], reactions = [], chats, namesUnknown = false }: PushMessagesInput): Promise<Stored> {
   const latest = new Map(updates.map((pushed) => [pushed.messageGuid, pushed]));
   const ids = [...new Set([...messages, ...latest.values(), ...reactions].map(({ messageGuid }) => messageGuid))];
-  const chatRefs = namesUnknown ? chats.map(({ chatGuid }) => db.collection('chats').doc(chatGuid)) : [];
+  const chatRefs = chats.map(({ chatGuid }) => db.collection('chats').doc(chatGuid));
   const read = await db.getAll(...ids.map((id) => db.collection('messages').doc(id)), ...chatRefs);
   const existing = new Map(read.slice(0, ids.length).map((snapshot) => [snapshot.id, snapshot]));
   const storedChats = read.slice(ids.length);
@@ -46,7 +48,9 @@ export async function storeMessages({ messages, updates = [], reactions = [], ch
   for (const [id, document] of created) batch.create(db.collection('messages').doc(id), document);
   for (const [id, fields] of messagesRead.changes) batch.update(db.collection('messages').doc(id), { ...fields, updatedAt: FieldValue.serverTimestamp() });
   chats.forEach((pushed, index) => {
-    batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withStoredNames(pushed, storedChats[index])), { merge: true });
+    const stored = storedChats[index];
+    const named = namesUnknown ? withStoredNames(pushed, stored) : pushed;
+    batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withLaterLastMessage(named, stored)), { merge: true });
   });
   await batch.commit();
   return { stored: created.size, ...counts };
@@ -191,6 +195,12 @@ function withStoredNames(pushed: SyncedChat, stored: DocumentSnapshot | undefine
     displayName: pushed.isGroup ? pushed.displayName : displayName,
     participants: pushed.participants.map(({ handle }) => ({ handle, name: names.get(handle) ?? null })),
   };
+}
+
+// A chat already stored with a later lastMessageAt keeps it (F007: a history replay never moves it back).
+function withLaterLastMessage(pushed: SyncedChat, stored: DocumentSnapshot | undefined): SyncedChat {
+  const storedAt = (stored?.get('lastMessageAt') as Timestamp | null | undefined)?.toMillis() ?? null;
+  return storedAt !== null && (pushed.lastMessageAt === null || storedAt > pushed.lastMessageAt) ? { ...pushed, lastMessageAt: storedAt } : pushed;
 }
 
 function chatDocument({ chatGuid: _id, lastMessageAt, ...fields }: SyncedChat) {

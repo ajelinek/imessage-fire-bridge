@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { deleteApp } from 'firebase/app';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { expect, vi } from 'vitest';
 import { collectionDocuments, deleteDocuments, EMULATOR_OWNER_TOKEN, emulatorApp, type FirestoreDocument } from '../../function/test/support.js';
 import type { AppOptions } from '../src/app.js';
@@ -27,7 +27,7 @@ export type SyncedDocument = Record<string, unknown>;
  * A test reader watching the cloud copy: an administrator listener on the messages collection, recording the message
  * IDs present in each snapshot it got, in order, and how many times each message ID was added.
  */
-export type CloudCopyReader = { snapshots: Set<string>[]; added: Map<string, number>; close(): Promise<void> };
+export type CloudCopyReader = { snapshots: Set<string>[]; added: Map<string, number> };
 /** The Mac the app syncs from: its Messages database, Contacts, and the app's own data folder, all in temp folders. */
 export type MacFixture = {
   messages: FixtureMessages;
@@ -391,41 +391,44 @@ export async function clearCloudCopy(): Promise<void> {
   for (const collection of ['messages', 'chats']) await deleteDocuments(await collectionDocuments(collection));
 }
 
-/** Starts a test reader on the cloud copy's messages; resolves once it has its first snapshot. */
-async function watchCloudCopy(): Promise<CloudCopyReader> {
+/** Deletes these documents from the cloud copy, as an administrator. */
+export async function deleteFromCloudCopy(collection: 'messages' | 'chats', ...ids: string[]): Promise<void> {
+  await deleteDocuments((await collectionDocuments(collection)).filter((document) => ids.includes(documentId(document))));
+}
+
+/**
+ * Runs the body with a test reader (signed in as the owner) on this cloud-copy collection that hands each snapshot to
+ * onChange, from its first on (the body starts after it); closes the reader however the body ends.
+ */
+export async function withTestReader<T>(name: 'messages' | 'chats', onChange: (snapshot: QuerySnapshot) => void, body: () => Promise<T>): Promise<T> {
   const { app, db } = emulatorApp(EMULATOR_OWNER_TOKEN);
-  const snapshots: Set<string>[] = [];
-  const added = new Map<string, number>();
   let unsubscribe = (): void => {};
-  await new Promise<void>((resolve, reject) => {
-    unsubscribe = onSnapshot(
-      collection(db, 'messages'),
-      (snapshot) => {
-        for (const { type, doc } of snapshot.docChanges()) if (type === 'added') added.set(doc.id, (added.get(doc.id) ?? 0) + 1);
-        snapshots.push(new Set(snapshot.docs.map(({ id }) => id)));
-        resolve();
-      },
-      reject,
-    );
-  });
-  return {
-    snapshots,
-    added,
-    close: async () => {
-      unsubscribe();
-      await deleteApp(app);
-    },
-  };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      unsubscribe = onSnapshot(
+        collection(db, name),
+        (snapshot) => {
+          onChange(snapshot);
+          resolve();
+        },
+        reject,
+      );
+    });
+    return await body();
+  } finally {
+    unsubscribe();
+    await deleteApp(app);
+  }
 }
 
 /** Runs the body with a test reader on the cloud copy's messages, and closes the reader however the body ends. */
-export async function withCloudCopyReader<T>(body: (reader: CloudCopyReader) => Promise<T>): Promise<T> {
-  const reader = await watchCloudCopy();
-  try {
-    return await body(reader);
-  } finally {
-    await reader.close();
-  }
+export function withCloudCopyReader<T>(body: (reader: CloudCopyReader) => Promise<T>): Promise<T> {
+  const reader: CloudCopyReader = { snapshots: [], added: new Map() };
+  const record = (snapshot: QuerySnapshot): void => {
+    for (const { type, doc } of snapshot.docChanges()) if (type === 'added') reader.added.set(doc.id, (reader.added.get(doc.id) ?? 0) + 1);
+    reader.snapshots.push(new Set(snapshot.docs.map(({ id }) => id)));
+  };
+  return withTestReader('messages', record, () => body(reader));
 }
 
 /** Every document in this cloud-copy collection, by document id, as plain values. */

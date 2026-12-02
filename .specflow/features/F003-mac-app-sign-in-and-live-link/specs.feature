@@ -292,11 +292,11 @@ Feature: Mac App Sign-In and Live Link
 
   @TS008 @happyPath @status_done
   Scenario: The menu for the "Linked" state names the bridge and offers no action besides Quit
-    Given the app is in the "Linked" state for the emulator build
+    Given the app is in the "Linked" state for the emulator build, with the cloud copy up to date
     When the owner opens the menu-bar menu
     Then the first line reads "Linked" and cannot be chosen
     And the second line reads "Bridge: <the emulator's Hosting host>" and cannot be chosen
-    And besides the Connected Apps section (F004) the menu offers no action other than "Quit iMessage Fire Bridge" with the shortcut ⌘Q, after a separator
+    And besides the cloud-copy section (F007) and the Connected Apps section (F004) the menu offers no action other than "Quit iMessage Fire Bridge" with the shortcut ⌘Q, after a separator
     And the menu-bar tooltip reads "iMessage Fire Bridge: Linked"
     And the menu-bar icon is the solid envelope
 
