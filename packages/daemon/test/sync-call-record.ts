@@ -5,9 +5,13 @@
 // error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g.
 // answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup
 // for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart),
-// and the sync calls a test sends straight to the bridge as the app (appTestToken, appTestCredential, sendSyncCall).
+// a replay's setback of the app's saved watermark (rewindWatermark), and the sync calls a test sends straight to the
+// bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall).
 import type { EventEmitter } from 'node:events';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { FetchLike } from '@modelcontextprotocol/client';
+import { expect } from 'vitest';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
 import type { MessageSyncPaths } from '../src/sync.js';
@@ -37,6 +41,11 @@ export const POLL_BEYOND_SCENARIO_MS = 10 * 60 * 1_000;
  * "A lifetime longer than the scenario" for a test's minted tokens: the emulator's own access tokens last 5 seconds.
  */
 export const TEST_TOKEN_LIFETIME_S = 10 * 60;
+/** The restarted app has signed in again and replayed its pass within this long. */
+export const REPLAY_BUDGET_MS = 15_000;
+// The app's watermark file in its data folder (sync.ts): the bridge it belongs to and the last ROWID the bridge
+// confirmed.
+const WATERMARK_FILE = 'message-sync.json';
 
 /**
  * The credential a test's sync call is sent with: a bearer token (none when absent) and the API version header's text.
@@ -141,6 +150,18 @@ export async function stopAndStart({ launched, keychain, options }: Omit<Paused,
   );
 }
 
+/**
+ * Sets the app's saved watermark back to `to` (as if the app stopped after the bridge stored a pass but before it saved
+ * the watermark), once it is checked to hold `expected`, keeping its other fields (the bridge it belongs to). The app
+ * must be stopped.
+ */
+export function rewindWatermark({ messageSync }: { messageSync: MessageSyncPaths }, { expected, to }: { expected: number; to: number }): void {
+  const path = join(messageSync.userDataDir, WATERMARK_FILE);
+  const saved = JSON.parse(readFileSync(path, 'utf8')) as { rowid: number };
+  expect(saved.rowid).toBe(expected);
+  writeFileSync(path, JSON.stringify({ ...saved, rowid: to }));
+}
+
 /** Records each sync call the app makes through this stand-in, in order. */
 function recordSyncCalls(bridge: SwitchableBridge): SyncCallRecord {
   const calls: SyncCall[] = [];
@@ -200,4 +221,15 @@ export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: 
     headers: { 'content-type': 'application/json', [API_VERSION_HEADER]: apiVersion, ...(accessToken && { authorization: `Bearer ${accessToken}` }) },
     body,
   });
+}
+
+/**
+ * Sends the body of the app's last recorded sync call to the bridge again, unchanged, with this credential, and checks
+ * the bridge accepts it; gives back that call, for the caller's own check on what it carried.
+ */
+export async function resendLastSyncCall({ calls }: Pick<SyncCallRecord, 'calls'>, credential: SyncCredential): Promise<SyncCall | undefined> {
+  const last = calls.at(-1);
+  const response = await sendSyncCall(credential, last?.body ?? '');
+  expect(response.status).toBe(200);
+  return last;
 }

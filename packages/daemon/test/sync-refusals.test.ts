@@ -13,7 +13,7 @@ import type { PushMessagesInput } from '../../function/src/router.js';
 import { clientRecordId, connectWith, expectNotSignedIn, jwtPayload, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestRevoke } from '../../function/test/support.js';
 import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
 import { appTestCredential, appTestToken, sendSyncCall, SYNC_CALL_PATH, TEST_TOKEN_LIFETIME_S, withRecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
-import { randomPhone, runsFoundIn, sentinel, SENTINEL_LENGTH } from './sentinels.js';
+import { randomPhone, runsFoundIn, sentinel, SENTINEL_LENGTH, SENTINEL_RUN } from './sentinels.js';
 
 /**
  * The access tokens a row picks its credential from: the app's test token and Claude Code's (for the bridge's MCP
@@ -123,7 +123,7 @@ test.each(REFUSALS)('a sync call made with $credential is refused as $answer and
 
 // @TS016: a refused call's content is sentinels, random strings each searched for by its every run of SENTINEL_RUN
 // characters.
-const SENTINEL_RUN = 8;
+
 // The bridge refuses a body over 1,200 KiB as too large, whatever it holds.
 const BODY_LIMIT_BYTES = 1_200 * 1_024;
 const OVERSIZED_MESSAGES = 13;

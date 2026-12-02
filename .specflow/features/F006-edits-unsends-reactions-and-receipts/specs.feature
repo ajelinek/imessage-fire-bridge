@@ -233,7 +233,7 @@ Feature: Edits, Unsends, Reactions and Receipts
     And the cloud copy holds exactly 1 message, and none of the tapbacks is a message
     And the chat in the cloud copy is exactly as the test noted it, its lastMessageAt and syncedAt included
 
-  @TS011 @edgePath @status_pending
+  @TS011 @edgePath @status_done
   Scenario Outline: A tapback and its take-back stored once leave the text exactly as it was when <replay>
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -254,7 +254,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | the app's main process is restarted with its watermark set back to before the laugh, as if it stopped after the bridge stored it but before it saved the watermark |
       | the app's last sync call's body is sent to the bridge again, unchanged, with the app's test token                                                                  |
 
-  @TS012 @edgePath @status_pending
+  @TS012 @edgePath @status_done
   Scenario Outline: Taking back <removal> that matches no stored tapback writes nothing, and sync carries on
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
@@ -275,7 +275,7 @@ Feature: Edits, Unsends, Reactions and Receipts
       | a love                        | the owner loves "Sounds good" with a tapback from the Mac, which is in its reactions in the cloud copy     |
       | a love                        | "Sounds good" is in the cloud copy with no reactions                                                       |
 
-  @TS013 @errorPath @status_pending
+  @TS013 @errorPath @status_done
   Scenario Outline: A tapback <problem> is left out and counted, and the texts after it still sync
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
