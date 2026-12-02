@@ -19,16 +19,17 @@ import {
   SYNC_BUDGET_MS,
   syncedWithinBudget,
   withCloudCopyReader,
-  withRestartedApp,
   type CloudCopyReader,
   type SyncedDocument,
   type WrittenMessage,
 } from './support.js';
 import {
+  ANSWERED_STATUS,
   appTestCredential,
   REPLAY_BUDGET_MS,
   resendLastSyncCall,
   rewindWatermark,
+  stopAndStart,
   withRecordedLinkedApp,
   type RecordedLinkedApp,
   type SyncCredential,
@@ -60,20 +61,21 @@ const CHAT_LINK_WAIT_MARGIN_MS = 2_000;
 // The app's main process stops, its watermark file is set back to before "One", and it is started again: its pass
 // sends what is left after that watermark ("Two" and "Three", with their chat) once more.
 async function restartFromBeforeOne({ launched, keychain, options, syncCalls }: RecordedLinkedApp, [one, two, three]: Texts, following: () => Promise<void>): Promise<void> {
-  await launched.app.stop();
-  rewindWatermark(options, { expected: three.rowid, to: one.rowid - 1 });
   const callsBefore = syncCalls.calls.length;
-  await withRestartedApp(
-    keychain,
-    async (restarted) => {
-      await restarted.app.start();
-      await vi.waitFor(() => expect(syncCalls.calls.slice(callsBefore)).toContainEqual(expect.objectContaining({ rowids: [two.rowid, three.rowid], status: 200 })), {
-        timeout: REPLAY_BUDGET_MS,
-        interval: CLOUD_COPY_POLL_MS,
-      });
-      await following();
+  await stopAndStart(
+    { launched, keychain, options },
+    {
+      async whilePaused() {
+        rewindWatermark(options, { expected: three.rowid, to: one.rowid - 1 });
+      },
+      async resumed() {
+        await vi.waitFor(
+          () => expect(syncCalls.calls.slice(callsBefore)).toContainEqual(expect.objectContaining({ rowids: [two.rowid, three.rowid], status: ANSWERED_STATUS })),
+          { timeout: REPLAY_BUDGET_MS, interval: CLOUD_COPY_POLL_MS },
+        );
+        await following();
+      },
     },
-    options,
   );
 }
 

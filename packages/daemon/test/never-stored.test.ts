@@ -5,7 +5,6 @@
 // leaves the cloud copy as it was, and the next text still arrives (TS024). The Mac is a fixture (sync-call-record's
 // TSM004 setup, with the safety poll lengthened beyond the scenario, the stand-in recording each sync call and its
 // answer); the cloud copy is read as an administrator.
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import {
   cloudCopy,
@@ -14,16 +13,16 @@ import {
   LOG_WAIT_MS,
   storedMatching,
   syncedWithinBudget,
-  waitForMenuLines,
-  type LaunchedApp,
   type SyncedDocument,
   type WrittenMessage,
 } from './support.js';
 import {
-  carriedCounts,
+  answeredChangeCalls,
+  answeredCounts,
   carriesChanges,
   pushedLines,
   stopAndStart,
+  tenSecondsAfterLinked,
   total,
   withRecordedLinkedApp,
   type RecordedLinkedApp,
@@ -32,9 +31,6 @@ import {
 
 // Linking, the change within its budget, the restart, the wait after it and the text after it, with room to spare.
 const TEST_TIMEOUT_MS = 60_000;
-// How long after the restarted app shows "Linked" the test checks the cloud copy is as it was.
-const AFTER_LINKED_MS = 10_000;
-const ANSWERED_STATUS = 200;
 const BEFORE_THE_LINK = 'Before the link';
 const STORED = 'Stored';
 
@@ -91,11 +87,7 @@ const CHANGES: Change[] = [
 
 /** The dropped counts in the answers the stand-in recorded for these sync calls, in total. */
 function answeredDropped(calls: SyncCall[]): number {
-  // The app's tRPC client gets the procedure's result in the envelope { result: { data } }.
-  return total(
-    calls.map(({ answer }) => (JSON.parse(answer ?? '{}') as { result?: { data?: Record<string, number> } }).result?.data ?? {}),
-    'dropped',
-  );
+  return total(calls.map(answeredCounts), 'dropped');
 }
 
 test.each(CHANGES)(
@@ -137,7 +129,7 @@ test.each(CHANGES)(
           },
           { timeout: LOG_WAIT_MS },
         );
-        const changeCalls = syncCalls.calls.slice(callsBefore).filter((call) => call.status === ANSWERED_STATUS && carriesChanges(carriedCounts(call)));
+        const changeCalls = answeredChangeCalls(syncCalls.calls.slice(callsBefore));
         expect(changeLines).toHaveLength(changeCalls.length);
         // And the answers to those calls, as the test stand-in records them, count 1 dropped in total.
         expect(answeredDropped(changeCalls)).toBe(1);
@@ -148,8 +140,7 @@ test.each(CHANGES)(
           resumed: async (_resumedAtMs, restarted) => {
             // Then 10 seconds after the menu shows "Linked" again, the cloud copy still holds no message for "Before the
             // link", and "Stored" has the same updatedAt as after its change.
-            await waitForMenuLines((restarted as LaunchedApp).app, ['Linked']);
-            await delay(AFTER_LINKED_MS);
+            await tenSecondsAfterLinked(restarted);
             const messages = await cloudCopy('messages');
             expect([...messages.keys()]).toEqual([stored.guid]);
             expect(messages.get(stored.guid)?.['updatedAt']).toEqual(changed['updatedAt']);

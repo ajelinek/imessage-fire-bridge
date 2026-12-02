@@ -18,6 +18,7 @@ import {
   expectStillStoredOnce,
   JANE,
   LOG_WAIT_MS,
+  OLDER_MACOS_MISSING_COLUMNS,
   storedMatching,
   SYNC_BUDGET_MS,
   syncedWithinBudget,
@@ -126,11 +127,6 @@ test.each(REFUSED_REFERENCES)(
   },
 );
 
-// The message columns an older macOS's chat.db lacks: F006's emoji, edit, unsend and inline-reply columns (F005's stay).
-const OLDER_MACOS_MISSING_COLUMNS = ['associated_message_emoji', 'date_edited', 'date_retracted', 'thread_originator_guid'];
-// An app log line reporting an error: every line the app logs as an error names a failure or an error.
-const ERROR_LINE = /failed|error/i;
-
 test(
   "on an older macOS's Messages database, texts, a later text, a tapback and a receipt still sync, with no reply links, edit times or unsend times @TS020 @edgePath",
   { timeout: TEST_TIMEOUT_MS },
@@ -166,7 +162,7 @@ test(
             expect(messages.get(guid)).toMatchObject({ replyToGuid: null, editedAt: null, retractedAt: null });
           }
           // And the app's log holds no error line.
-          expect(launched.logs.filter((line) => ERROR_LINE.test(line))).toEqual([]);
+          expect(launched.errors).toEqual([]);
 
           // When "+15551234567" texts the owner "Great".
           const great = mac.messages.writeLinked(jane, { previous: yes }, { text: 'Great' });

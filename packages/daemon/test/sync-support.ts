@@ -73,6 +73,8 @@ export type TapbackReference = 'p:0/' | 'p:1/' | 'bp:' | '';
 type TapbackOptions = { quoting: string; kind?: TapbackKind; reference?: TapbackReference; emoji?: string; fromMe?: boolean; removed?: boolean };
 /** The message columns an older macOS's chat.db does not have yet (e.g. date_edited, associated_message_emoji). */
 export type FixtureMessagesOptions = { missingColumns?: string[] };
+/** The message columns an older macOS's chat.db lacks: F006's emoji, edit, unsend and inline-reply columns (F005's stay). */
+export const OLDER_MACOS_MISSING_COLUMNS = ['associated_message_emoji', 'date_edited', 'date_retracted', 'thread_originator_guid'];
 /** An edit's new body (its text column and attributedBody blob) and its edit time (epoch ms). */
 type EditOptions = { text?: string | null; attributedBody?: Uint8Array | null; editedAtMs?: number };
 /** A receipt Messages records on a message row: delivered or read. */
@@ -172,7 +174,20 @@ export class FixtureMessages {
    * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given.
    */
   write(chat: FixtureChat, options: MessageOptions): WrittenMessage {
-    const { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs, deliveredAtMs, readAtMs, timeUnit = 'nanoseconds', chatLink, columns: other } = options;
+    const {
+      text,
+      attributedBody,
+      attachment = false,
+      service = chat.service,
+      fromMe = false,
+      from,
+      sentAtMs,
+      deliveredAtMs,
+      readAtMs,
+      timeUnit = 'nanoseconds',
+      chatLink,
+      columns: other,
+    } = options;
     const columns = {
       ...other,
       text,
@@ -498,7 +513,10 @@ function appleTime(epochMs: number | undefined, unit: AppleTimeUnit): bigint {
   return unit === 'seconds' ? BigInt(Math.floor(sinceEpochMs / MS_PER_SECOND)) : BigInt(sinceEpochMs) * NS_PER_MS;
 }
 
-/** How a wait for a stored message is bounded: updatedAt past this earlier document's, and the budget (the sync budget unless given). */
+/**
+ * How a wait for a stored message is bounded: updatedAt past this earlier document's, and the budget (the sync budget
+ * unless given).
+ */
 type StoredWait = { before?: SyncedDocument; budgetMs?: number };
 
 /**
@@ -523,7 +541,7 @@ export function storedWithText(guid: string, text: string | null, sinceMs: numbe
 }
 
 /** A stored message's updatedAt, in epoch ms. */
-export function updatedAtMs(document: SyncedDocument): number {
+function updatedAtMs(document: SyncedDocument): number {
   return (document['updatedAt'] as Date).getTime();
 }
 

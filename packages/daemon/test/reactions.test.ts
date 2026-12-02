@@ -16,7 +16,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { MAX_EMOJI_LENGTH } from '../../function/src/api-contract.js';
-import { sentinel } from './sentinels.js';
+import { sentinel, sentinelOfLength } from './sentinels.js';
 import {
   bridgeLogSize,
   CLOUD_COPY_POLL_MS,
@@ -25,6 +25,7 @@ import {
   fieldsOf,
   JANE,
   LOG_WAIT_MS,
+  OLDER_MACOS_MISSING_COLUMNS,
   storedMatching,
   syncedWithinBudget,
   type TapbackKind,
@@ -32,14 +33,15 @@ import {
   type WrittenMessage,
 } from './support.js';
 import {
+  ANSWERED_STATUS,
   appTestCredential,
+  carriedCounts,
   REPLAY_BUDGET_MS,
   resendLastSyncCall,
   rewindWatermark,
   stopAndStart,
   withRecordedLinkedApp,
   type RecordedLinkedApp,
-  type SyncCall,
   type SyncCredential,
 } from './sync-call-record.js';
 
@@ -48,8 +50,9 @@ const TEST_TIMEOUT_MS = 30_000;
 const TRAILHEAD = 'Trailhead at 8?';
 const SOUNDS_GOOD = 'Sounds good';
 const BOB = 'bob@example.com';
-// An older macOS's message table, without the columns F006 reads for emoji tapbacks, edits and unsends.
-const OLDER_MACOS_MISSING_COLUMNS = ['associated_message_emoji', 'date_edited', 'date_retracted'];
+// An older macOS's message table, without the columns F006 reads for emoji tapbacks, edits and unsends (the shared older
+// macOS's missing columns, less the inline-reply column, which TS004 does not name).
+const MISSING_TAPBACK_EDIT_UNSEND_COLUMNS = OLDER_MACOS_MISSING_COLUMNS.filter((column) => column !== 'thread_originator_guid');
 // How long after a replay the test looks again at "Sounds good".
 const REPLAY_SETTLE_MS = 10_000;
 // Linking, the texts and tapbacks, TS011's restart or resent call, its 10-second wait and the next text, with room to
@@ -63,8 +66,10 @@ type Replayed = RecordedLinkedApp & TakenBackLaugh & { credential: SyncCredentia
 /** One row of @TS011's examples: the replay, run once "Sounds good" is recorded, then the row's following steps. */
 type Replay = { replay: string; run: (replayed: Replayed, following: () => Promise<void>) => Promise<void> };
 
-/** A tapback's entry in a message's reactions in the cloud copy: from, type, the emoji only for the emoji kind, and the
- * tapback's sent time. */
+/**
+ * A tapback's entry in a message's reactions in the cloud copy: from, type, the emoji only for the emoji kind, and the
+ * tapback's sent time.
+ */
 function storedEntry(from: string, kind: TapbackKind, emoji: string | undefined, sentAtMs: number) {
   return { from, type: kind, ...(emoji === undefined ? {} : { emoji }), at: new Date(sentAtMs) };
 }
@@ -123,82 +128,85 @@ test.each(TAPBACKS)(
   },
 );
 
-test('on an older macOS chat.db without the emoji, edit and unsend columns, a text still syncs and a love tapback still lands @TS004', { timeout: TEST_TIMEOUT_MS }, async () => {
-  await withRecordedLinkedApp(
-    async ({ mac, jane }) => {
-      // When "+15551234567" texts the owner, the text reaches the cloud copy within 5 seconds.
-      const trailhead = mac.messages.write(jane, { text: TRAILHEAD });
-      await syncedWithinBudget('messages', trailhead.guid, trailhead.writtenAtMs);
+test(
+  'on an older macOS chat.db without the emoji, edit and unsend columns, a text still syncs and a love tapback still lands @TS004',
+  { timeout: TEST_TIMEOUT_MS },
+  async () => {
+    await withRecordedLinkedApp(
+      async ({ mac, jane }) => {
+        // When "+15551234567" texts the owner, the text reaches the cloud copy within 5 seconds.
+        const trailhead = mac.messages.write(jane, { text: TRAILHEAD });
+        await syncedWithinBudget('messages', trailhead.guid, trailhead.writtenAtMs);
 
-      // And when "+15551234567" loves it, the text holds that one love within 5 seconds.
-      const tapback = mac.messages.tapback(jane, JANE, trailhead, { quoting: TRAILHEAD });
-      const loved = { from: JANE, type: 'love', at: new Date(tapback.sentAtMs) };
-      const reacted = await storedMatching(trailhead.guid, { reactions: [loved] }, tapback.writtenAtMs);
-      expect(reacted['reactions']).toEqual([loved]);
-    },
-    {},
-    { missingColumns: OLDER_MACOS_MISSING_COLUMNS },
-  );
-});
+        // And when "+15551234567" loves it, the text holds that one love within 5 seconds.
+        const tapback = mac.messages.tapback(jane, JANE, trailhead, { quoting: TRAILHEAD });
+        const loved = { from: JANE, type: 'love', at: new Date(tapback.sentAtMs) };
+        const reacted = await storedMatching(trailhead.guid, { reactions: [loved] }, tapback.writtenAtMs);
+        expect(reacted['reactions']).toEqual([loved]);
+      },
+      {},
+      { missingColumns: MISSING_TAPBACK_EDIT_UNSEND_COLUMNS },
+    );
+  },
+);
 
-test('in a group, a tapback synced with its text, a changed tapback, a second tapback and a taken-back tapback leave one entry per person @TS005 @happyPath', { timeout: TEST_TIMEOUT_MS }, async () => {
-  // Given the bridge is running on the emulator suite behind its public address.
-  // And the app is linked as the owner.
-  await withRecordedLinkedApp(async ({ mac }) => {
-    // And the Mac's Messages database holds an iMessage group chat named "Hiking Crew" with "+15551234567" and
-    // "bob@example.com".
-    const group = mac.messages.groupChat([JANE, BOB], 'iMessage', 'Hiking Crew');
+test(
+  'in a group, a tapback synced with its text, a changed tapback, a second tapback and a taken-back tapback leave one entry per person @TS005 @happyPath',
+  { timeout: TEST_TIMEOUT_MS },
+  async () => {
+    // Given the bridge is running on the emulator suite behind its public address.
+    // And the app is linked as the owner.
+    await withRecordedLinkedApp(async ({ mac }) => {
+      // And the Mac's Messages database holds an iMessage group chat named "Hiking Crew" with "+15551234567" and
+      // "bob@example.com".
+      const group = mac.messages.groupChat([JANE, BOB], 'iMessage', 'Hiking Crew');
 
-    // When, in one transaction, "bob@example.com" texts "Trailhead at 8?" in "Hiking Crew" and "+15551234567" loves it,
-    // so the app's watch sees both rows in one sync pass.
-    const [trailhead, love] = mac.messages.transaction(() => {
-      const text = mac.messages.write(group, { text: TRAILHEAD, from: BOB });
-      return [text, mac.messages.tapback(group, JANE, text, { quoting: TRAILHEAD })] as const;
+      // When, in one transaction, "bob@example.com" texts "Trailhead at 8?" in "Hiking Crew" and "+15551234567" loves it,
+      // so the app's watch sees both rows in one sync pass.
+      const [trailhead, love] = mac.messages.transaction(() => {
+        const text = mac.messages.write(group, { text: TRAILHEAD, from: BOB });
+        return [text, mac.messages.tapback(group, JANE, text, { quoting: TRAILHEAD })] as const;
+      });
+      // Then within 5 seconds the cloud copy holds "Trailhead at 8?" with reactions holding exactly the love.
+      const loveEntry = { from: JANE, type: 'love', at: new Date(love.sentAtMs) };
+      const first = await storedMatching(trailhead.guid, { text: TRAILHEAD, senderHandle: BOB, reactions: [loveEntry] }, trailhead.writtenAtMs);
+      expect(first['reactions']).toEqual([loveEntry]);
+      // And the cloud copy holds exactly 1 message.
+      expect([...(await cloudCopy('messages')).keys()]).toEqual([trailhead.guid]);
+      // And the test notes the chat in the cloud copy as it is now.
+      const noted = (await cloudCopy('chats')).get(group.guid);
+      expect(noted).toBeDefined();
+
+      // When "+15551234567" laughs at it, then within 5 seconds its reactions hold exactly that laugh.
+      const laugh = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'laugh' });
+      const laughEntry = { from: JANE, type: 'laugh', at: new Date(laugh.sentAtMs) };
+      const laughed = await storedMatching(trailhead.guid, { reactions: [laughEntry] }, laugh.writtenAtMs, { before: first });
+      expect(laughed['reactions']).toEqual([laughEntry]);
+
+      // When the owner likes it from the Mac, then within 5 seconds its reactions hold the laugh and the like, in any
+      // order.
+      const like = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'like', fromMe: true });
+      const likeEntry = { from: 'me', type: 'like', at: new Date(like.sentAtMs) };
+      const liked = await storedMatching(trailhead.guid, { reactions: expect.arrayContaining([laughEntry, likeEntry]) }, like.writtenAtMs, { before: laughed });
+      expect(liked['reactions']).toHaveLength(2);
+      expect(liked['reactions']).toEqual(expect.arrayContaining([laughEntry, likeEntry]));
+
+      // When "+15551234567" takes back the laugh, then within 5 seconds its reactions hold exactly the like.
+      const takenBack = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'laugh', removed: true });
+      const last = await storedMatching(trailhead.guid, { reactions: [likeEntry] }, takenBack.writtenAtMs, { before: liked });
+      expect(last['reactions']).toEqual([likeEntry]);
+
+      // And its updatedAt moved with each of the three changes (each wait above), and its text, sentAt and senderHandle
+      // are unchanged.
+      const unchanged = ['text', 'sentAt', 'senderHandle'];
+      expect(fieldsOf(last, unchanged)).toEqual(fieldsOf(first, unchanged));
+      // And the cloud copy holds exactly 1 message, and none of the tapbacks is a message.
+      expect([...(await cloudCopy('messages')).keys()]).toEqual([trailhead.guid]);
+      // And the chat in the cloud copy is exactly as the test noted it, its lastMessageAt and syncedAt included.
+      expect((await cloudCopy('chats')).get(group.guid)).toEqual(noted);
     });
-    // Then within 5 seconds the cloud copy holds "Trailhead at 8?" with reactions holding exactly the love.
-    const loveEntry = { from: JANE, type: 'love', at: new Date(love.sentAtMs) };
-    const first = await storedMatching(trailhead.guid, { text: TRAILHEAD, senderHandle: BOB, reactions: [loveEntry] }, trailhead.writtenAtMs);
-    expect(first['reactions']).toEqual([loveEntry]);
-    // And the cloud copy holds exactly 1 message.
-    expect([...(await cloudCopy('messages')).keys()]).toEqual([trailhead.guid]);
-    // And the test notes the chat in the cloud copy as it is now.
-    const noted = (await cloudCopy('chats')).get(group.guid);
-    expect(noted).toBeDefined();
-
-    // When "+15551234567" laughs at it, then within 5 seconds its reactions hold exactly that laugh.
-    const laugh = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'laugh' });
-    const laughEntry = { from: JANE, type: 'laugh', at: new Date(laugh.sentAtMs) };
-    const laughed = await storedMatching(trailhead.guid, { reactions: [laughEntry] }, laugh.writtenAtMs, { before: first });
-    expect(laughed['reactions']).toEqual([laughEntry]);
-
-    // When the owner likes it from the Mac, then within 5 seconds its reactions hold the laugh and the like, in any
-    // order.
-    const like = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'like', fromMe: true });
-    const likeEntry = { from: 'me', type: 'like', at: new Date(like.sentAtMs) };
-    const liked = await storedMatching(trailhead.guid, { reactions: expect.arrayContaining([laughEntry, likeEntry]) }, like.writtenAtMs, { before: laughed });
-    expect(liked['reactions']).toHaveLength(2);
-    expect(liked['reactions']).toEqual(expect.arrayContaining([laughEntry, likeEntry]));
-
-    // When "+15551234567" takes back the laugh, then within 5 seconds its reactions hold exactly the like.
-    const takenBack = mac.messages.tapback(group, JANE, trailhead, { quoting: TRAILHEAD, kind: 'laugh', removed: true });
-    const last = await storedMatching(trailhead.guid, { reactions: [likeEntry] }, takenBack.writtenAtMs, { before: liked });
-    expect(last['reactions']).toEqual([likeEntry]);
-
-    // And its updatedAt moved with each of the three changes (each wait above), and its text, sentAt and senderHandle
-    // are unchanged.
-    const unchanged = ['text', 'sentAt', 'senderHandle'];
-    expect(fieldsOf(last, unchanged)).toEqual(fieldsOf(first, unchanged));
-    // And the cloud copy holds exactly 1 message, and none of the tapbacks is a message.
-    expect([...(await cloudCopy('messages')).keys()]).toEqual([trailhead.guid]);
-    // And the chat in the cloud copy is exactly as the test noted it, its lastMessageAt and syncedAt included.
-    expect((await cloudCopy('chats')).get(group.guid)).toEqual(noted);
-  });
-});
-
-// How many reactions a sync call's body carries.
-function reactionCount({ body }: SyncCall): number {
-  return (JSON.parse(body) as { reactions?: unknown[] }).reactions?.length ?? 0;
-}
+  },
+);
 
 // The app's main process stops, its watermark file is set back to before the laugh, and it is started again: its pass
 // sends the laugh and its take-back once more.
@@ -211,7 +219,7 @@ async function restartFromBeforeLaugh({ launched, keychain, options, syncCalls, 
         rewindWatermark(options, { expected: takeBack.rowid, to: laugh.rowid - 1 });
       },
       async resumed() {
-        const replayed = (): number[] => syncCalls.calls.slice(callsBefore).filter(({ status }) => status === 200).map(reactionCount);
+        const replayed = (): number[] => syncCalls.calls.slice(callsBefore).filter(({ status }) => status === ANSWERED_STATUS).map((call) => carriedCounts(call).reactions);
         await vi.waitFor(() => expect(replayed()).toContain(2), { timeout: REPLAY_BUDGET_MS, interval: CLOUD_COPY_POLL_MS });
         await following();
       },
@@ -266,7 +274,7 @@ test.each(REPLAYS)(
       await storedMatching(soundsGood.guid, { reactions: [] }, laugh.writtenAtMs, { before: loved });
       // The app's last sync call carried the laugh and its take-back together: both rows were synced in one pass.
       const pass = syncCalls.calls.at(-1);
-      expect(pass && reactionCount(pass)).toBe(2);
+      expect(pass && carriedCounts(pass).reactions).toBe(2);
       // And the test records every field of "Sounds good".
       const recorded = (await cloudCopy('messages')).get(soundsGood.guid);
       expect(recorded?.['reactions']).toEqual([]);
@@ -367,7 +375,7 @@ type RefusedTapback = { problem: string; secret: () => string; reacting: (sounds
 const REFUSED_TAPBACKS: RefusedTapback[] = [
   {
     problem: "whose emoji is longer than the bridge's limit",
-    secret: () => (sentinel() + sentinel()).slice(0, MAX_EMOJI_LENGTH + 1),
+    secret: () => sentinelOfLength(MAX_EMOJI_LENGTH + 1),
     reacting: (soundsGood, emoji) => ({ target: soundsGood, kind: 'emoji', emoji }),
   },
   {

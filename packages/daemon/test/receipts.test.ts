@@ -4,13 +4,11 @@
 // updatedAt), and nothing else of either message changes (TS006); a read time stamped days ahead by another device's
 // clock is stored as stamped, and the changes after it, before and after a restart of the app, still arrive (TS014);
 // delivered and read times that Messages later sets back to unset are never cleared, while an edit to the same text
-// still arrives, and neither it nor a restart rewrites the chat (TS015).
-// The Mac is a fixture (sync-call-record's TSM004
+// still arrives, and neither it nor a restart rewrites the chat (TS015). The Mac is a fixture (sync-call-record's TSM004
 // setup, with the safety poll lengthened beyond the scenario); the cloud copy is read as an administrator.
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test } from 'vitest';
-import { cloudCopy, fieldsOf, storedMatching, storedWithText, syncedWithinBudget, waitForMenuLines, withRestartedApp, type LaunchedApp } from './support.js';
-import { stopAndStart, withRecordedLinkedApp } from './sync-call-record.js';
+import { cloudCopy, DAY_MS, fieldsOf, storedMatching, storedWithText, syncedWithinBudget, waitForMenuLines } from './support.js';
+import { stopAndStart, tenSecondsAfterLinked, withRecordedLinkedApp } from './sync-call-record.js';
 
 // Linking, the two texts and the three receipts within their budgets, with room to spare.
 const TEST_TIMEOUT_MS = 30_000;
@@ -19,11 +17,9 @@ const FIRST_STORED_FIELDS = ['text', 'sentAt', 'isOtp'];
 // Linking, the two texts, the two receipts, the restart and the edit within their budgets, with room to spare.
 const RESTART_TEST_TIMEOUT_MS = 60_000;
 // How far ahead of the Mac's clock another device stamps a read time.
-const FUTURE_STAMP_MS = 2 * 24 * 60 * 60 * 1_000;
+const FUTURE_STAMP_MS = 2 * DAY_MS;
 // The fields a future-stamped read time set, which later changes and a restart leave as they were.
 const READ_FIELDS = ['readAt', 'updatedAt'];
-// How long after the restarted app shows "Linked" the test checks the edited message is as it was.
-const AFTER_LINKED_MS = 10_000;
 // The receipt times a later unset in Messages leaves as they were.
 const RECEIPT_FIELDS = ['deliveredAt', 'readAt'];
 // The fields an edit set, with the receipt times, which a restart leaves as they were.
@@ -109,25 +105,25 @@ test(
       const ownerRead = await storedMatching(runningLate.guid, { readAt: new Date(ownerReadAtMs) }, ownerReadAtMs, { before: received });
 
       // When the app is restarted.
-      await launched.app.stop();
-      await withRestartedApp(
-        keychain,
-        async (restarted) => {
-          await restarted.app.start();
-          // And, once the menu shows "Linked" again, "+15551234567" edits "Running late" to "Running later".
-          await waitForMenuLines(restarted.app, ['Linked']);
-          const editedAtMs = mac.messages.edit(runningLate, { text: 'Running later' });
-          // Then within 5 seconds "Running late" in the cloud copy has text "Running later", editedAt the row's edit
-          // time and a new updatedAt.
-          const edited = await storedWithText(runningLate.guid, 'Running later', editedAtMs, { before: ownerRead });
-          expect(edited['editedAt']).toEqual(new Date(editedAtMs));
-          // And "On my way" still has readAt the stamped time and the same updatedAt as after its read time arrived.
-          const messages = await cloudCopy('messages');
-          expect(fieldsOf(messages.get(onMyWay.guid), READ_FIELDS)).toEqual(fieldsOf(futureRead, READ_FIELDS));
-          // And the cloud copy holds exactly 2 messages.
-          expect([...messages.keys()].sort()).toEqual([onMyWay.guid, runningLate.guid].sort());
+      await stopAndStart(
+        { launched, keychain, options },
+        {
+          whilePaused: () => Promise.resolve(),
+          resumed: async (_resumedAtMs, restarted) => {
+            // And, once the menu shows "Linked" again, "+15551234567" edits "Running late" to "Running later".
+            await waitForMenuLines(restarted.app, ['Linked']);
+            const editedAtMs = mac.messages.edit(runningLate, { text: 'Running later' });
+            // Then within 5 seconds "Running late" in the cloud copy has text "Running later", editedAt the row's edit
+            // time and a new updatedAt.
+            const edited = await storedWithText(runningLate.guid, 'Running later', editedAtMs, { before: ownerRead });
+            expect(edited['editedAt']).toEqual(new Date(editedAtMs));
+            // And "On my way" still has readAt the stamped time and the same updatedAt as after its read time arrived.
+            const messages = await cloudCopy('messages');
+            expect(fieldsOf(messages.get(onMyWay.guid), READ_FIELDS)).toEqual(fieldsOf(futureRead, READ_FIELDS));
+            // And the cloud copy holds exactly 2 messages.
+            expect([...messages.keys()].sort()).toEqual([onMyWay.guid, runningLate.guid].sort());
+          },
         },
-        options,
       );
     });
   },
@@ -168,12 +164,11 @@ test(
       await stopAndStart(
         { launched, keychain, options },
         {
-          whilePaused: async () => {},
+          whilePaused: () => Promise.resolve(),
           resumed: async (_resumedAtMs, restarted) => {
             // Then 10 seconds after the menu shows "Linked" again, "On my way" still has text "On my way, 5 min", the
             // deliveredAt and readAt the test noted, and the same updatedAt as after its edit.
-            await waitForMenuLines((restarted as LaunchedApp).app, ['Linked']);
-            await delay(AFTER_LINKED_MS);
+            await tenSecondsAfterLinked(restarted);
             const messages = await cloudCopy('messages');
             expect(fieldsOf(messages.get(onMyWay.guid), EDITED_FIELDS)).toEqual(fieldsOf(edited, EDITED_FIELDS));
             // And the chat in the cloud copy is exactly as the test noted it, its lastMessageAt and syncedAt included.

@@ -10,9 +10,9 @@
 // address), is refused as not signed in, changes nothing and is not logged as pushed, while the app keeps syncing
 // (TS022); and a sync call with the app's test token carrying too many items, an update with no field or a too-long
 // emoji is refused as a bad request, changes nothing, is not logged as pushed and is quoted by neither the answer nor
-// the bridge's log, while a call of updates alone is applied (TS023). The Mac is a fixture (sync-call-record's TSM004 setup, whose stand-in records each sync call and its answer,
-// and answers as another API version's bridge when a step says so); the cloud copy is read as an administrator on the
-// Firestore emulator.
+// the bridge's log, while a call of updates alone is applied (TS023). The Mac is a fixture (sync-call-record's TSM004
+// setup, whose stand-in records each sync call and its answer, and answers as another API version's bridge when a step
+// says so); the cloud copy is read as an administrator on the Firestore emulator.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { expect, test, vi } from 'vitest';
@@ -38,16 +38,17 @@ import {
   SYNC_PUSHED_PREFIX,
   syncedWithinBudget,
   waitForMenuLines,
-  type LaunchedApp,
 } from './support.js';
 import {
+  ANSWERED_STATUS,
+  answeredChangeCalls,
+  answeredCounts,
   appTestCredential,
+  carriesChanges,
   expectNotPushed,
+  pushedLines,
   sendSyncCall,
   sentinelSyncCall,
-  carriedCounts,
-  carriesChanges,
-  pushedLines,
   stopAndStart,
   SYNC_CALL_PATH,
   total,
@@ -57,7 +58,6 @@ import {
 } from './sync-call-record.js';
 
 const DENIED = { code: 'permission-denied' };
-const ANSWERED_STATUS = 200;
 // A service the app does not know, whose messages it skips.
 const UNKNOWN_SERVICE = 'NotAService';
 // The app's log line counting the messages of a chunk stored without their text, by ROWID.
@@ -124,13 +124,11 @@ function bridgeCounts(line: string): Record<string, number> {
 
 /** The answers the stand-in recorded for the sync calls the bridge accepted, each holding only the four counts. */
 function countsOnlyAnswers(calls: SyncCall[]): string[] {
-  const answers = calls.filter(({ status }) => status === ANSWERED_STATUS).map(({ answer }) => answer ?? '');
-  for (const answer of answers) {
-    // The app's tRPC client gets the procedure's result in the envelope { result: { data } }.
-    const counts = (JSON.parse(answer) as { result?: { data?: unknown } }).result?.data;
-    expect(counts).toStrictEqual({ stored: expect.any(Number), updated: expect.any(Number), reacted: expect.any(Number), dropped: expect.any(Number) });
+  const answered = calls.filter(({ status }) => status === ANSWERED_STATUS);
+  for (const call of answered) {
+    expect(answeredCounts(call)).toStrictEqual({ stored: expect.any(Number), updated: expect.any(Number), reacted: expect.any(Number), dropped: expect.any(Number) });
   }
-  return answers;
+  return answered.map(({ answer }) => answer ?? '');
 }
 
 /**
@@ -200,7 +198,7 @@ test(
         { timeout: LOG_WAIT_MS },
       );
       expect(changeLines.map(({ counts }) => counts['dropped'])).toEqual(changeLines.map(() => 0));
-      const changeCalls = syncCalls.calls.slice(callsBefore).filter((call) => call.status === ANSWERED_STATUS && carriesChanges(carriedCounts(call)));
+      const changeCalls = answeredChangeCalls(syncCalls.calls.slice(callsBefore));
       expect(changeLines).toHaveLength(changeCalls.length);
       const updateLines = changeLines.filter(({ counts }) => (counts['updates'] ?? 0) > 0);
       expect(updateLines.filter((line) => line.first < received.rowid || line.last > sent.rowid)).toEqual([]);
@@ -238,26 +236,30 @@ test(
   },
 );
 
-test("a chunk whose first sync call fails logs its skipped and withheld counts once, when the bridge confirms the call that retries it @TS009", { timeout: 30_000 }, async () => {
-  // Given the bridge is running on the emulator suite behind its public address, and the app is linked as the owner.
-  // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567" and one on a service the app
-  // does not know.
-  await withRecordedLinkedApp(async ({ mac, jane, syncCalls, launched }) => {
-    const unknown = mac.messages.oneToOneChat(randomPhone(), UNKNOWN_SERVICE);
-    // And the bridge will answer the app's first sync call with a server error, and its later ones as usual.
-    syncCalls.answerWith((index) => (index === 0 ? SERVER_ERROR_STATUS : undefined));
-    // When, in one transaction, a text arrives in the unknown chat and a text whose attributed body holds no text
-    // arrives from "+15551234567".
-    const [, withheld] = mac.messages.transaction(() => [mac.messages.write(unknown, { text: 'Unknown service' }), mac.messages.write(jane, { text: null, attributedBody: TINY_BLOB })]);
+test(
+  "a chunk whose first sync call fails logs its skipped and withheld counts once, when the bridge confirms the call that retries it @TS009",
+  { timeout: 30_000 },
+  async () => {
+    // Given the bridge is running on the emulator suite behind its public address, and the app is linked as the owner.
+    // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567" and one on a service the app
+    // does not know.
+    await withRecordedLinkedApp(async ({ mac, jane, syncCalls, launched }) => {
+      const unknown = mac.messages.oneToOneChat(randomPhone(), UNKNOWN_SERVICE);
+      // And the bridge will answer the app's first sync call with a server error, and its later ones as usual.
+      syncCalls.answerWith((index) => (index === 0 ? SERVER_ERROR_STATUS : undefined));
+      // When, in one transaction, a text arrives in the unknown chat and a text whose attributed body holds no text
+      // arrives from "+15551234567".
+      const [, withheld] = mac.messages.transaction(() => [mac.messages.write(unknown, { text: 'Unknown service' }), mac.messages.write(jane, { text: null, attributedBody: TINY_BLOB })]);
 
-    // Then the call that retries it is confirmed, and the cloud copy holds the text without its text.
-    await storedWithText(withheld.guid, null, withheld.writtenAtMs, { budgetMs: RETRY_BUDGET_MS });
-    expect(syncCalls.calls.map(({ status }) => status)).toEqual([SERVER_ERROR_STATUS, ANSWERED_STATUS]);
-    // And the app's log counts the skipped text once, and the text stored without its text once, by its ROWID.
-    await vi.waitFor(() => expect(launched.logs.filter((line) => line.includes(SKIPPED_LINE))).toHaveLength(1), { timeout: LOG_WAIT_MS });
-    expect(launched.logs.flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? [])).toEqual(['1', String(withheld.rowid)]);
-  });
-});
+      // Then the call that retries it is confirmed, and the cloud copy holds the text without its text.
+      await storedWithText(withheld.guid, null, withheld.writtenAtMs, { budgetMs: RETRY_BUDGET_MS });
+      expect(syncCalls.calls.map(({ status }) => status)).toEqual([SERVER_ERROR_STATUS, ANSWERED_STATUS]);
+      // And the app's log counts the skipped text once, and the text stored without its text once, by its ROWID.
+      await vi.waitFor(() => expect(launched.logs.filter((line) => line.includes(SKIPPED_LINE))).toHaveLength(1), { timeout: LOG_WAIT_MS });
+      expect(launched.logs.flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? [])).toEqual(['1', String(withheld.rowid)]);
+    });
+  },
+);
 
 test(
   'against a bridge one API version behind, the app shows the redeploy status and keeps its changes until the versions match, then sends them all @TS021 @errorPath',
@@ -301,7 +303,7 @@ test(
           whilePaused: async () => bridge.answerAgain(),
           resumed: async (startedAtMs, restarted) => {
             // Then the menu shows "Linked".
-            expect(menuShown((restarted as LaunchedApp).app).lines[0]).toBe('Linked');
+            expect(menuShown(restarted.app).lines[0]).toBe('Linked');
             // And within 10 seconds "Dinner at 6?" in the cloud copy has text "Dinner at 7?", editedAt and readAt the
             // row's times, reactions exactly the love from "me", and a new updatedAt.
             const loveEntry = { from: 'me', type: 'love', at: new Date(love.sentAtMs) };

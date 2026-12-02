@@ -9,9 +9,8 @@
 // answering or the Mac has no network all reach their stored messages once it recovers, within the outage budget, with
 // nothing changed meanwhile (TS018: F003's stand-ins covering every call, as in F005's TS012). The Mac is a fixture
 // (sync-call-record's TSM004 setup, with the safety poll lengthened beyond the scenario, whose record of the app's sync
-// calls answers them as a step scripts); the pauses are F005's
-// (sync-call-record's stopAndStart and sleepAndWake, the Mac's sleep and wake a stand-in for the system's power
-// notices); the cloud copy is read as an administrator.
+// calls answers them as a step scripts); the pauses are F005's (sync-call-record's stopAndStart and sleepAndWake, the
+// Mac's sleep and wake a stand-in for the system's power notices); the cloud copy is read as an administrator.
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
@@ -29,12 +28,19 @@ import {
   storedWithText,
   syncedWithinBudget,
   withCloudCopyReader,
-  type LaunchedApp,
   type SwitchableBridge,
   type SyncedDocument,
   type WrittenMessage,
 } from './support.js';
-import { replaceWatermark, sleepAndWake, stopAndStart, withRecordedLinkedApp, type SyncCall, type WatermarkReplacement } from './sync-call-record.js';
+import {
+  ANSWERED_STATUS,
+  replaceWatermark,
+  sleepAndWake,
+  stopAndStart,
+  withRecordedLinkedApp,
+  type SyncCall,
+  type WatermarkReplacement,
+} from './sync-call-record.js';
 
 // From the resume, every change made meanwhile is in the cloud copy within this long.
 const CATCH_UP_BUDGET_MS = 15_000;
@@ -69,7 +75,6 @@ const BACKLOG_BUDGET_MS = 10_000;
 const FIRST_CALL_BUDGET_MS = 10_000;
 // From the recovery, every read time is in the cloud copy within this long.
 const RECOVERY_BUDGET_MS = 30_000;
-const ANSWERED_STATUS = 200;
 // Linking, the backlog, the restart, the failed calls, the recovery (with its restart) and the text after it, with room
 // to spare.
 const FAILURES_TEST_TIMEOUT_MS = 90_000;
@@ -363,7 +368,7 @@ test.each(RECOVERIES)(
           },
           // When the app's main process is started again.
           resumed: async (resumedAtMs, restarted) => {
-            const { app, logs } = restarted as LaunchedApp;
+            const { app, logs } = restarted;
             // Then within 10 seconds the texts the first sync call carried, the earliest-read ones, have readAt their
             // rows' read times, and every other text still has readAt null.
             const first = await vi.waitFor(
@@ -408,7 +413,7 @@ test.each(RECOVERIES)(
               return;
             }
             await stopAndStart(
-              { launched: restarted as LaunchedApp, keychain, options },
+              { launched: restarted, keychain, options },
               { whilePaused: async () => answerAgain(), resumed: (recoveredAtMs) => recovered(recoveredAtMs, olderReadAtMs, firstStored, firstTexts) },
             );
           },

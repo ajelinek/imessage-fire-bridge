@@ -6,9 +6,8 @@
 // attachments, with text null and retractedAt the unsend time, and a sync call whose update would clear its editedAt
 // is refused (400) and leaves it as it is (TS003); a text the app first reads after it was unsent (either shape), or
 // with nothing else having happened to it, is stored as Messages now holds it (text, retractedAt, editedAt and
-// replyToGuid), and later passes leave it as it is (TS010). The Mac is a fixture (sync-call-record's TSM004
-// setup, with the safety poll lengthened beyond the scenario); the cloud copy is read, and written, as an administrator.
-import { setTimeout as delay } from 'node:timers/promises';
+// replyToGuid), and later passes leave it as it is (TS010). The Mac is a fixture (sync-call-record's TSM004 setup, with
+// the safety poll lengthened beyond the scenario); the cloud copy is read, and written, as an administrator.
 import { expect, test } from 'vitest';
 import { writeFirestoreDocument } from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
@@ -19,16 +18,12 @@ import {
   storedMatching,
   storedWithText,
   syncedWithinBudget,
-  waitForMenuLines,
-  withRestartedApp,
   type WrittenMessage,
 } from './support.js';
-import { appTestCredential, sendSyncCall, stopAndStart, withRecordedLinkedApp } from './sync-call-record.js';
+import { appTestCredential, sendSyncCall, stopAndStart, tenSecondsAfterLinked, withRecordedLinkedApp } from './sync-call-record.js';
 
 // Linking, the edit and the next text within their budgets, the restart and the wait after it, with room to spare.
 const TEST_TIMEOUT_MS = 60_000;
-// How long after the restarted app shows "Linked" the test checks the edited message is as it was.
-const AFTER_LINKED_MS = 10_000;
 // The fields that identify a stored message, which an edit leaves as they were.
 const IDENTITY_FIELDS = ['rowid', 'chatGuid', 'isFromMe', 'sentAt', 'service'];
 // The fields an edit sets, which later passes and a restart leave as they were.
@@ -100,21 +95,20 @@ test(
       expect(fieldsOf((await cloudCopy('messages')).get(dinner.guid), EDIT_FIELDS)).toEqual(fieldsOf(edited, EDIT_FIELDS));
 
       // When the app is restarted.
-      await launched.app.stop();
-      await withRestartedApp(
-        keychain,
-        async (restarted) => {
-          await restarted.app.start();
-          // Then 10 seconds after the menu shows "Linked" again, "Dinner at 7?" still has the same text, editedAt and
-          // updatedAt as after its edit.
-          await waitForMenuLines(restarted.app, ['Linked']);
-          await delay(AFTER_LINKED_MS);
-          const messages = await cloudCopy('messages');
-          expect(fieldsOf(messages.get(dinner.guid), EDIT_FIELDS)).toEqual(fieldsOf(edited, EDIT_FIELDS));
-          // And the cloud copy holds exactly 2 messages.
-          expect([...messages.keys()].sort()).toEqual([dinner.guid, perfect.guid].sort());
+      await stopAndStart(
+        { launched, keychain, options },
+        {
+          whilePaused: () => Promise.resolve(),
+          resumed: async (_resumedAtMs, restarted) => {
+            // Then 10 seconds after the menu shows "Linked" again, "Dinner at 7?" still has the same text, editedAt and
+            // updatedAt as after its edit.
+            await tenSecondsAfterLinked(restarted);
+            const messages = await cloudCopy('messages');
+            expect(fieldsOf(messages.get(dinner.guid), EDIT_FIELDS)).toEqual(fieldsOf(edited, EDIT_FIELDS));
+            // And the cloud copy holds exactly 2 messages.
+            expect([...messages.keys()].sort()).toEqual([dinner.guid, perfect.guid].sort());
+          },
         },
-        options,
       );
     });
   },

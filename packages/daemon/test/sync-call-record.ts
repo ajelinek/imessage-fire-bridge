@@ -1,19 +1,21 @@
 // The stand-in's record of each sync call (F005): the app's calls to the bridge's tRPC router (/trpc), made through the
 // bridge stand-in (support's switchableBridge), with when each was made, its body as sent and that body's size in
 // bytes, the ROWIDs of the messages it carried, the Authorization header it carried (kept in memory, never logged), and
-// how it was answered (its status and body); a test may script how each of the app's next sync calls is answered (answerWith: with an HTTP
-// error, or held: accepted and never answered or passed on), or have the stand-in itself answer them (`bridge`, e.g.
-// answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through unrecorded. Also TSM004's setup
-// for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart),
-// a replay's setback of the app's saved watermark (rewindWatermark), a first start's replacement of it
-// (replaceWatermark), and the sync calls a test sends straight to the
-// bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall), with the bodies they carry
+// how it was answered (its status and body); a test may script how each of the app's next sync calls is answered
+// (answerWith: with an HTTP error, or held: accepted and never answered or passed on), or have the stand-in itself
+// answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through
+// unrecorded. Also TSM004's setup for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the
+// app (sleepAndWake, stopAndStart, tenSecondsAfterLinked), a replay's setback of the app's saved watermark
+// (rewindWatermark), a first start's replacement of it (replaceWatermark), and the sync calls a test sends straight to
+// the bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall), with the bodies they carry
 // (wellFormedSyncCall, sentinelSyncCall) and the check that a refused one is never logged as pushed (expectNotPushed),
-// and the app's log lines for confirmed calls with their counts (pushedLines, carriesChanges, carriedCounts, total).
+// and the app's log lines for confirmed calls with their counts (pushedLines, carriesChanges, carriedCounts, total),
+// and the calls that carried changes with the counts they were answered with (answeredChangeCalls, answeredCounts).
 import { randomInt, randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect } from 'vitest';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
@@ -30,6 +32,7 @@ import {
   storedTokens,
   switchableBridge,
   SYNC_PUSHED_PREFIX,
+  waitForMenuLines,
   withLaunchedApp,
   withMacFixture,
   withRestartedApp,
@@ -44,12 +47,16 @@ import {
 const TRPC_PATH_PREFIX = '/trpc/';
 /** The path of the app's sync call (sync.pushMessages on the bridge's tRPC router). */
 export const SYNC_CALL_PATH = `${TRPC_PATH_PREFIX}sync.pushMessages`;
+/** The HTTP status of a sync call the bridge answered. */
+export const ANSWERED_STATUS = 200;
 /** The safety poll, lengthened beyond the scenario (TSM004), so only the scenario's own steps start a sync pass. */
 export const POLL_BEYOND_SCENARIO_MS = 10 * 60 * 1_000;
 /**
  * "A lifetime longer than the scenario" for a test's minted tokens: the emulator's own access tokens last 5 seconds.
  */
 export const TEST_TOKEN_LIFETIME_S = 10 * 60;
+/** How long after the restarted app's menu shows "Linked" again a test checks that nothing changed. */
+const AFTER_LINKED_MS = 10_000;
 /** The restarted app has signed in again and replayed its pass within this long. */
 export const REPLAY_BUDGET_MS = 15_000;
 // The app's watermark file in its data folder (sync.ts): the bridge it belongs to, the last ROWID the bridge confirmed
@@ -141,11 +148,10 @@ export async function withRecordedLinkedApp(
 
 /** The app as linked for a pause, its keychain, its launch options, and the stand-in for the system's power notices. */
 type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
-/**
- * A pause's steps: what runs while the app is paused, and what runs once it resumes (given when it resumed, and after a
- * restart the restarted app).
- */
-type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number, restarted?: LaunchedApp): Promise<void> };
+/** A pause's steps: what runs while the app is paused, and what runs once it resumes (given when it resumed). */
+type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
+/** A stop and start's steps: a pause's, with the restarted app given to what runs once it resumes. */
+type RestartSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number, restarted: LaunchedApp): Promise<void> };
 
 /** The Mac sleeps: the app gets the system suspend notice, and wakes with the resume notice. */
 export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {
@@ -157,7 +163,10 @@ export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaus
 }
 
 /** The app's main process is stopped, and started again on the same keychain and Mac. */
-export async function stopAndStart({ launched, keychain, options }: Omit<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {
+export async function stopAndStart(
+  { launched, keychain, options }: Omit<Paused, 'power'>,
+  { whilePaused, resumed }: RestartSteps,
+): Promise<void> {
   await launched.app.stop();
   await whilePaused();
   await withRestartedApp(
@@ -169,6 +178,12 @@ export async function stopAndStart({ launched, keychain, options }: Omit<Paused,
     },
     options,
   );
+}
+
+/** Ten seconds after the restarted app's menu shows "Linked" again (the spec's wait before a check that nothing changed). */
+export async function tenSecondsAfterLinked({ app }: LaunchedApp): Promise<void> {
+  await waitForMenuLines(app, ['Linked']);
+  await delay(AFTER_LINKED_MS);
 }
 
 /**
@@ -298,9 +313,19 @@ export function carriesChanges({ updates = 0, reactions = 0 }: Record<string, nu
 }
 
 /** The counts a sync call's body carries, by name. */
-export function carriedCounts({ body }: SyncCall): Record<string, number> {
+export function carriedCounts({ body }: SyncCall): { updates: number; reactions: number } {
   const input = JSON.parse(body) as { updates?: unknown[]; reactions?: unknown[] };
   return { updates: input.updates?.length ?? 0, reactions: input.reactions?.length ?? 0 };
+}
+
+/** The counts a sync call was answered with, by name (the procedure's result, in the envelope { result: { data } }). */
+export function answeredCounts({ answer }: SyncCall): Record<string, number> {
+  return (JSON.parse(answer ?? '{}') as { result?: { data?: Record<string, number> } }).result?.data ?? {};
+}
+
+/** The sync calls among these that the bridge answered and whose bodies carried updates or reactions. */
+export function answeredChangeCalls(calls: SyncCall[]): SyncCall[] {
+  return calls.filter((call) => call.status === ANSWERED_STATUS && carriesChanges(carriedCounts(call)));
 }
 
 /** The total of one count over these lines' counts. */
@@ -315,7 +340,7 @@ export function total(counts: Record<string, number>[], name: string): number {
 export async function resendLastSyncCall({ calls }: Pick<SyncCallRecord, 'calls'>, credential: SyncCredential): Promise<SyncCall | undefined> {
   const last = calls.at(-1);
   const response = await sendSyncCall(credential, last?.body ?? '');
-  expect(response.status).toBe(200);
+  expect(response.status).toBe(ANSWERED_STATUS);
   return last;
 }
 
@@ -332,7 +357,16 @@ export function sentinelSyncCall(
   const chatGuid = `iMessage;-;${handle}`;
   return {
     messages: call.messages.flatMap((message) =>
-      Array.from({ length: messages }, (_, index) => ({ ...message, messageGuid: messageGuid(), chatGuid, rowid: message.rowid + index, senderHandle: handle, senderName: s.next(), service, text: s.text(textLength) })),
+      Array.from({ length: messages }, (_, index) => ({
+        ...message,
+        messageGuid: messageGuid(),
+        chatGuid,
+        rowid: message.rowid + index,
+        senderHandle: handle,
+        senderName: s.next(),
+        service,
+        text: s.text(textLength),
+      })),
     ),
     chats: call.chats.map((chat) => ({ ...chat, chatGuid, displayName: s.next(), participants: [{ handle, name: s.next() }], participantHandles: [handle] })),
   };

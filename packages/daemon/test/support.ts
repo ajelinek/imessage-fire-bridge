@@ -42,7 +42,10 @@ export type LaunchedApp = {
   app: BridgeApp;
   /** Every page the app asked the browser to open, in order; `firstOpen` resolves with the first one. */
   browser: { opened: URL[]; firstOpen: Promise<URL> };
+  /** Every line the app logged, as information or as an error, in order. */
   logs: string[];
+  /** The lines the app logged as errors, in order (also in `logs`). */
+  errors: string[];
   /** The argv (command first) of every process the app started. */
   commands: string[][];
   /** Every exit code the app asked to exit with, in order. */
@@ -140,11 +143,18 @@ export function waitForNewTokens(keychain: TestKeychain, previous: TokenPair): P
 function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: LaunchOptions = {}): LaunchedApp {
   const { run: recordedRun, commands } = recordingRunner(underlyingRun);
   const logs: string[] = [];
+  const errors: string[] = [];
   const exits: number[] = [];
   const opened: URL[] = [];
   let resolveFirstOpen: (url: URL) => void = () => {};
   const firstOpen = new Promise<URL>((resolve) => (resolveFirstOpen = resolve));
-  const logger: Logger = { info: (line) => logs.push(line), error: (line) => logs.push(line) };
+  const logger: Logger = {
+    info: (line) => logs.push(line),
+    error: (line) => {
+      logs.push(line);
+      errors.push(line);
+    },
+  };
   function openBrowser(url: URL): void {
     opened.push(url);
     resolveFirstOpen(url);
@@ -158,7 +168,7 @@ function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: L
     logger,
     exit: (code) => exits.push(code),
   });
-  return { app, browser: { opened, firstOpen }, logs, commands, exits };
+  return { app, browser: { opened, firstOpen }, logs, errors, commands, exits };
 }
 
 /**

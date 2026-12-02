@@ -34,8 +34,10 @@ export function sentinelEmoji(count = SENTINEL_EMOJI_COUNT): string {
   return Array.from({ length: count }, () => String.fromCodePoint(EMOTICONS_FIRST + randomInt(EMOTICONS_COUNT))).join('');
 }
 
-/** The length of the runs of a sentinel searched for in a log or answer: shorter runs can match the ids in the bridge's
- * log by chance. */
+/**
+ * The length of the runs of a sentinel searched for in a log or answer: shorter runs can match the ids in the bridge's
+ * log by chance.
+ */
 export const SENTINEL_RUN = 8;
 
 /** Every run of `length` consecutive characters of this value. */
