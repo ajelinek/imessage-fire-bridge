@@ -38,7 +38,7 @@ import {
   waitForUpToDate,
   type LaunchedApp,
 } from './support.js';
-import { answeredCounts, holdAnswer, isWipeCall, PUSH_PROCEDURE, stopAndStart, WIPE_PROCEDURE, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
+import { answeredCounts, holdNthAnswer, isWipeCall, PUSH_PROCEDURE, stopAndStart, WIPE_PROCEDURE, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 
 // From choosing Rebuild, the menu shows the cloud copy up to date within this long.
 const REBUILD_BUDGET_MS = 90_000;
@@ -199,7 +199,7 @@ async function rebuildFromMenu({ launched: { app }, alerts, syncCalls, history, 
   let callsBefore = 0;
   const { chosenAtMs, setup: answer } = await chooseRebuildInAlert(app, alerts, () => {
     callsBefore = syncCalls.calls.length;
-    return holdWipeAnswer(syncCalls, HELD_WIPE_CALL);
+    return holdNthAnswer(syncCalls, WIPE_PROCEDURE, HELD_WIPE_CALL);
   });
   // And "+15551234567" texts the owner "During the rebuild" while the bridge's answer to the app's 2nd wipe call is
   // held, and that answer is then released.
@@ -250,14 +250,6 @@ async function expectSyncingAfterRebuild(loaded: LoadedHistory): Promise<void> {
   await expectNewTextSyncedOnce(loaded, 'After the rebuild');
   // And the menu shows "Cloud copy up to date" and "Rebuild Cloud Copy…" can be chosen again.
   expect([cloudCopyLineShown(app), rebuildCanBeChosen(app)]).toEqual([UP_TO_DATE, true]);
-}
-
-/** Has the stand-in keep the bridge's answer to the app's nth wipe call from now on, until it is released. */
-function holdWipeAnswer(syncCalls: SyncCallRecord, nth: number): ReturnType<typeof holdAnswer> {
-  const answer = holdAnswer();
-  let wipes = 0;
-  syncCalls.answerWith((_index, { procedure }) => (procedure === WIPE_PROCEDURE && ++wipes === nth ? answer.hold : undefined));
-  return answer;
 }
 
 /**

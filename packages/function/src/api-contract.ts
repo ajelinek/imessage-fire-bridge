@@ -10,12 +10,24 @@ export const INCOMPATIBLE_API_VERSION_ERROR = 'incompatible_api_version';
 // The longest message text the bridge stores, in UTF-16 code units (String.length); the app stores a longer one with
 // text null.
 export const MAX_TEXT_LENGTH = 100_000;
-// The longest Messages ID (a document id) and handle the bridge accepts, and the longest tapback emoji (F006), in
-// UTF-16 code units; the app drops a tapback beyond these limits rather than send it, withholds an inline reply's link
-// beyond the ID limit, and leaves out a sender handle or chat participant beyond the handle limit (Q1).
+// The longest Messages ID (a document id) the bridge accepts, in UTF-8 bytes (Firestore's own limit on a document id,
+// counted by isDocumentId), and the longest handle and tapback emoji (F006), in UTF-16 code units; the app drops a
+// tapback beyond these limits rather than send it, withholds an inline reply's link beyond the ID limit, leaves out a
+// message whose own Messages ID is beyond it (F007), and leaves out a sender handle or chat participant beyond the
+// handle limit (Q1).
 export const MAX_DOCUMENT_ID_LENGTH = 1_500;
 export const MAX_HANDLE_LENGTH = 320;
 export const MAX_EMOJI_LENGTH = 32;
+
+const UTF8 = new TextEncoder();
+
+/**
+ * Whether the bridge takes this as a document id (a Messages ID or chat GUID), as the bridge checks a call's input and
+ * the app checks before sending: non-empty, at most MAX_DOCUMENT_ID_LENGTH bytes in UTF-8, and no "/".
+ */
+export function isDocumentId(id: string): boolean {
+  return id.length > 0 && UTF8.encode(id).length <= MAX_DOCUMENT_ID_LENGTH && !id.includes('/');
+}
 // The longest name (a chat's displayName, a sender's or participant's Contacts name) the bridge accepts, in UTF-16 code
 // units, and the most participants a chat carries (far above any group chat's member count); the app cuts a longer
 // name and keeps a chat's first participants (Q1).

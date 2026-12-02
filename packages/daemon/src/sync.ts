@@ -29,7 +29,7 @@ import { HistoryState, neverLoaded, storedFewer, type CloudCopyView, type Rebuil
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
-import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, wipedLine, withheldLines, type RowRange } from './sync-log.js';
+import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, unsentLines, wipedLine, withheldLines, type RowRange } from './sync-log.js';
 import { isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
 /** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
@@ -382,7 +382,7 @@ export class MessageSync {
     const sentMessages = messages.slice(0, sentMessageCount);
     const range = { firstRowid: first.rowid, lastRowid };
     const lines = [
-      ...skippedLines(linked.filter(covered).length - sentMessages.length, 'with an unknown service', range),
+      ...unsentLines(linked.filter(covered), sentMessages, range),
       ...skippedLines(rows.filter((row) => isTapback(row) && covered(row)).length - sentReactionCount, "beyond the bridge's limits", range, 'tapback'),
       ...unlinkedLines(rows.filter((row) => isUnlinked(row) && covered(row))),
       ...withheldLines(sentMessages),

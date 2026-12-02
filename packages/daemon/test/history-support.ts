@@ -16,7 +16,9 @@
 // schedule (F007 TS006): "the Mac's clock", which a step moves forward (testClock). For history that moved backwards
 // (F007 TS007), the writer also restores an older backup of chat.db and replaces its newest row at the same ROWID,
 // recomputing the cloud copy the remaining rows should give. For the privacy check (F007 TS008), the writer can be
-// given the Contacts names and group name its sentinels expect.
+// given the Contacts names and group name its sentinels expect. For F007 round 2, the app linked with a scenario's own
+// history written first (linkedWithHistory; small-history.ts's), a text written with no chat link, which a load skips,
+// and the restart after which a finished load is not rerun (afterQuietRestart).
 import { randomUUID } from 'node:crypto';
 import type { QuerySnapshot, Timestamp } from 'firebase/firestore';
 import { expect, onTestFinished, vi } from 'vitest';
@@ -31,10 +33,31 @@ import {
   type FirestoreDocument,
 } from '../../function/test/support.js';
 import { attributedBody } from './attributed-body-fixtures.js';
-import { bridgeLogLinesWithin, chooseFromMenu, createSendRequest, MINUTE_MS, REBUILD_ITEM, syncedWithinBudget, timestamp, waitForUpToDate, type AlertStandIn } from './support.js';
+import {
+  bridgeLogLinesWithin,
+  chooseFromMenu,
+  createSendRequest,
+  MINUTE_MS,
+  REBUILD_ITEM,
+  recordCloudCopyLines,
+  syncedWithinBudget,
+  timestamp,
+  UP_TO_DATE,
+  waitForUpToDate,
+  type AlertStandIn,
+} from './support.js';
 import type { BridgeApp } from '../src/app.js';
 import type { MessageSyncPaths } from '../src/sync.js';
-import { ANSWERED_STATUS, HELD, withRecordedLinkedApp, type RecordedLinkedApp, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
+import {
+  ANSWERED_STATUS,
+  HELD,
+  stopAndStart,
+  tenSecondsAfterLinked,
+  withRecordedLinkedApp,
+  type RecordedLinkedApp,
+  type SyncCall,
+  type SyncCallRecord,
+} from './sync-call-record.js';
 import {
   cloudCopy,
   GROUP_MEMBER,
@@ -50,7 +73,8 @@ import {
 /**
  * A text as the writer writes it: its text, kept only in attributedBody when given, from the owner or from a member of
  * the chat (its first unless given), its sent time (now unless given), its delivered and read times, the message it
- * answers as an inline reply, and its Messages ID (a new one unless given; F007 TS008's sentinels).
+ * answers as an inline reply, its Messages ID (a new one unless given; F007 TS008's sentinels), and chatLink false to
+ * write it with no chat link (F007 TS009: a load skips it, so it is not expected stored).
  */
 export type HistoryText = {
   text: string;
@@ -61,6 +85,7 @@ export type HistoryText = {
   sentAtMs?: number;
   receiptsAtMs?: { deliveredAtMs: number; readAtMs: number };
   inlineReplyTo?: WrittenMessage;
+  chatLink?: boolean;
 };
 /** The fixture history as written: its chats, and its real messages in ROWID order (no system rows or tapbacks). */
 export type FixtureHistory = { chats: FixtureChat[]; messages: WrittenMessage[] };
@@ -150,16 +175,16 @@ export class HistoryWriter {
     return [...this.written];
   }
 
-  /** Writes this text into this chat; it is expected stored as written. */
+  /** Writes this text into this chat; it is expected stored as written, unless written with no chat link. */
   text(chat: FixtureChat, options: HistoryText): WrittenMessage {
-    const { fromMe = false, from, inlineReplyTo } = options;
+    const { fromMe = false, from, inlineReplyTo, chatLink = true } = options;
     const message = textRow(options);
     const previous = this.written.at(-1);
     const written =
       inlineReplyTo === undefined || previous === undefined
         ? this.fixture.write(chat, message)
         : this.fixture.writeLinked(chat, { previous, inlineReplyTo }, message);
-    this.expect(chat, written, { ...options, from: fromMe ? null : (from ?? chat.handles[0]?.id ?? null) });
+    if (chatLink) this.expect(chat, written, { ...options, from: fromMe ? null : (from ?? chat.handles[0]?.id ?? null) });
     return written;
   }
 
@@ -284,11 +309,11 @@ export class HistoryWriter {
 }
 
 // The row a text is written as: its text (kept only in attributedBody when asked), its Messages ID when given, its
-// sender, and its sent, delivered and read times.
-function textRow({ text, guid, attributedBodyOnly = false, fromMe = false, from, sentAtMs, receiptsAtMs }: HistoryText): Parameters<FixtureMessages['write']>[1] {
+// sender, its sent, delivered and read times, and whether its chat link is written.
+function textRow({ text, guid, attributedBodyOnly = false, fromMe = false, from, sentAtMs, receiptsAtMs, chatLink }: HistoryText): Parameters<FixtureMessages['write']>[1] {
   const body = attributedBodyOnly ? { text: null, attributedBody: attributedBody(text) } : { text };
   const columns = guid === undefined ? {} : { columns: { guid } };
-  return { ...body, ...columns, fromMe, from, sentAtMs, deliveredAtMs: receiptsAtMs?.deliveredAtMs, readAtMs: receiptsAtMs?.readAtMs };
+  return { ...body, ...columns, fromMe, from, sentAtMs, deliveredAtMs: receiptsAtMs?.deliveredAtMs, readAtMs: receiptsAtMs?.readAtMs, chatLink };
 }
 
 /**
@@ -407,31 +432,65 @@ export function withChatsReader<T>(body: (seen: ChatsSeen) => Promise<T>): Promi
   return withTestReader('chats', record, () => body(seen));
 }
 
-/** What a test finds written before the app first links: the fixture history as written, and its writer. */
-export type WrittenHistory = Pick<LoadedHistory, 'history' | 'fixture'>;
+/**
+ * What a test finds written before the app first links: the history as written (the fixture history unless the scenario
+ * writes its own), and its writer.
+ */
+export type WrittenHistory<Written extends FixtureHistory = FixtureHistory> = { history: HistoryWriter; fixture: Written };
+/** How a scenario writes its history into the Mac's Messages database (writeFixtureHistory, or small-history.ts's). */
+export type HistoryWrite<Written extends FixtureHistory> = (history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat) => Written;
 
 /**
- * Runs the steps with the Mac's Messages database holding the fixture history, written before the app first links (with
+ * Runs the steps with the Mac's Messages database holding the history `write` writes before the app first links (with
  * no connected app but this Mac), and the app linked as sync-call-record's recorded setup has it, with the scenario's
  * own sync settings (`messageSync`, e.g. F007 TS006's clock); `alsoBeforeLink` gives what the test also starts
- * recording on the app before it links, which the steps get with the history as written.
+ * recording on the app, or scripts on its sync calls, before it links, which the steps get with the history as written.
  */
-export async function linkedWithFixtureHistory<Extra extends object>(
+export async function linkedWithHistory<Written extends FixtureHistory, Extra extends object>(
+  write: HistoryWrite<Written>,
+  steps: (linked: RecordedLinkedApp, setup: WrittenHistory<Written> & Extra) => Promise<void>,
+  messageSync: Partial<MessageSyncPaths>,
+  alsoBeforeLink: (app: BridgeApp, syncCalls: SyncCallRecord) => Extra,
+): Promise<void> {
+  await clearClientRecords();
+  let setup: (WrittenHistory<Written> & Extra) | undefined;
+  await withRecordedLinkedApp(
+    (linked) => steps(linked, setup as WrittenHistory<Written> & Extra),
+    messageSync,
+    {},
+    (mac, jane, { app }, syncCalls) => {
+      const history = new HistoryWriter(mac.messages);
+      setup = { history, fixture: write(history, mac.messages, jane), ...alsoBeforeLink(app, syncCalls) };
+    },
+  );
+}
+
+/** linkedWithHistory with the fixture history. */
+export function linkedWithFixtureHistory<Extra extends object>(
   steps: (linked: RecordedLinkedApp, setup: WrittenHistory & Extra) => Promise<void>,
   messageSync: Partial<MessageSyncPaths>,
   alsoBeforeLink: (app: BridgeApp) => Extra,
 ): Promise<void> {
-  await clearClientRecords();
-  let setup: (WrittenHistory & Extra) | undefined;
-  await withRecordedLinkedApp(
-    (linked) => steps(linked, setup as WrittenHistory & Extra),
-    messageSync,
-    {},
-    (mac, jane, { app }) => {
-      const history = new HistoryWriter(mac.messages);
-      setup = { history, fixture: writeFixtureHistory(history, mac.messages, jane), ...alsoBeforeLink(app) };
+  return linkedWithHistory(writeFixtureHistory, steps, messageSync, alsoBeforeLink);
+}
+
+/**
+ * The app is restarted: 10 seconds after the menu shows "Linked" again, the cloud-copy lines the menu showed since the
+ * restart are only "Cloud copy up to date", and the app has made no push call since the restart (a finished load is
+ * not rerun); then the next steps run while the restarted app runs.
+ */
+export async function afterQuietRestart(restart: Parameters<typeof stopAndStart>[0], syncCalls: SyncCallRecord, next: () => Promise<void>): Promise<void> {
+  let lines: (string | undefined)[] = [];
+  await stopAndStart(restart, {
+    whilePaused: () => Promise.resolve(),
+    beforeStart: ({ app }) => (lines = recordCloudCopyLines(app)),
+    resumed: async (restartedAtMs, restarted) => {
+      await tenSecondsAfterLinked(restarted);
+      expect(lines).toEqual([UP_TO_DATE]);
+      expect(syncCalls.calls.filter(({ atMs }) => atMs >= restartedAtMs)).toEqual([]);
+      await next();
     },
-  );
+  });
 }
 
 /**

@@ -10,7 +10,7 @@
 import { expect, test, vi } from 'vitest';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import { clearClientRecords } from '../../function/test/support.js';
-import { heldAfterConfirmedCalls, HistoryWriter, linkedWithFixtureHistory, withChatsReader, type FixtureHistory } from './history-support.js';
+import { afterQuietRestart, heldAfterConfirmedCalls, HistoryWriter, linkedWithFixtureHistory, withChatsReader, type FixtureHistory } from './history-support.js';
 import {
   caughtUp,
   clearCloudCopy,
@@ -43,7 +43,6 @@ import {
   ANSWERED_STATUS,
   replaceWatermark,
   stopAndStart,
-  tenSecondsAfterLinked,
   withRecordedLinkedApp,
   type RecordedLinkedApp,
   type SyncCall,
@@ -256,25 +255,6 @@ test(
     });
   },
 );
-
-/**
- * The app is restarted: 10 seconds after the menu shows "Linked" again, the cloud-copy lines the menu showed since the
- * restart are only "Cloud copy up to date", and the app has made no push call since the restart; then the next steps
- * run while the restarted app runs.
- */
-async function afterQuietRestart(restart: Parameters<typeof stopAndStart>[0], syncCalls: RecordedLinkedApp['syncCalls'], next: () => Promise<void>): Promise<void> {
-  let lines: (string | undefined)[] = [];
-  await stopAndStart(restart, {
-    whilePaused: () => Promise.resolve(),
-    beforeStart: ({ app }) => (lines = recordCloudCopyLines(app)),
-    resumed: async (restartedAtMs, restarted) => {
-      await tenSecondsAfterLinked(restarted);
-      expect(lines).toEqual([UP_TO_DATE]);
-      expect(syncCalls.calls.filter(({ atMs }) => atMs >= restartedAtMs)).toEqual([]);
-      await next();
-    },
-  });
-}
 
 /**
  * Runs a history scenario's steps with an empty cloud copy (and no connected app but this Mac, for the menu's rows), a

@@ -2,6 +2,7 @@
 // to, never while a chunk that may be retried is read, and for history-state.ts to log at a history load's or rebuild's
 // transitions (F007). They carry counts, ROWIDs, kinds, phases and durations only: never text, handles, names, GUIDs or
 // emoji.
+import { isDocumentId } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import type { ChatDbRow } from './chat-db.js';
 import type { RowTrims, SentRow } from './sync-payload.js';
@@ -62,6 +63,17 @@ export const MOVED_BACK_LINE = 'message sync history moved back: rebuild recomme
  */
 export function skippedLines(count: number, why: string, range: RowRange, kind = 'message'): string[] {
   return count === 0 ? [] : [`message sync skipped ${counted(count, kind, `${kind}s`)} ${why} in ${rowsOf(range)}`];
+}
+
+/**
+ * The linked messages a call covers but does not carry (sync-payload's sentRow gave none for them), so neither kind
+ * stalls sync and the watermark passes both: one whose own Messages ID the bridge would refuse is left out, counted by
+ * ROWID (F007); any other is on no service the cloud copy stores, skipped and counted (none: no line).
+ */
+export function unsentLines(linked: ChatDbRow[], sent: SentRow[], range: RowRange): string[] {
+  const refused = linked.filter(({ guid }) => !isDocumentId(guid));
+  const leftOut = refused.length === 0 ? [] : [`message sync left out ${counted(refused.length, 'message', 'messages')} with a Messages ID the bridge would refuse: rows ${rowidsOf(refused)}`];
+  return [...skippedLines(linked.length - refused.length - sent.length, 'with an unknown service', range), ...leftOut];
 }
 
 /**

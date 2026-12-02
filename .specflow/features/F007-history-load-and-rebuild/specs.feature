@@ -208,7 +208,7 @@ Feature: History Load and Rebuild
     When "+15551234567" texts the owner "After the update"
     Then within 5 seconds the cloud copy holds "After the update", and the cloud copy holds exactly 321 messages
 
-  @TS009 @edgePath @status_pending
+  @TS009 @edgePath @status_done
   Scenario: A history load over a text Messages never filed under a chat, whose newest texts are deleted while it runs, finishes promptly with everything else stored, and new texts still wait for their chat link
     Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
     And the Mac's Messages database holds a small history of 500 texts, except that the 100th was written with no chat link
@@ -230,7 +230,7 @@ Feature: History Load and Rebuild
     Then within 5 seconds the cloud copy holds "Unfiled later" and "Filed later", each exactly once
     And the test reader saw "Unfiled later" stored before "Filed later"
 
-  @TS010 @edgePath @status_pending
+  @TS010 @edgePath @status_done
   Scenario: A history load over a Messages ID longer than 1,500 bytes leaves that message out and carries on, and the bridge refuses such an ID sent to it directly
     Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
     And the owner's account exists and is enabled

@@ -5,7 +5,7 @@
 // (answerWith: with an HTTP error, or held: accepted and never answered or passed on), or have the stand-in itself
 // answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through
 // unrecorded. F007 adds each call's procedure (sync.pushMessages or sync.wipe) and when it was answered, and an answer
-// the stand-in keeps from the app until the test releases it (holdAnswer). Also TSM004's setup for a scenario that
+// the stand-in keeps from the app until the test releases it (holdAnswer, holdNthAnswer). Also TSM004's setup for a scenario that
 // reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart,
 // tenSecondsAfterLinked), a replay's setback of the app's saved watermark (rewindWatermark), a first start's
 // replacement of it (replaceWatermark), and the sync calls a test sends straight to the bridge as the app
@@ -143,13 +143,14 @@ export type RecordedLinkedApp = {
  * stand-in and the outage retry shortened (as in F005's TS012, so the app recovers from the stand-in's outages within
  * the scenario), and the scenario's own sync settings (`messageSync`, e.g. a shortened sync call timeout) and Messages
  * database (`chatDb`, e.g. an older macOS's missing columns), and what it does before the app first links
- * (`beforeLink`: the rows it writes then, which F007's first-run load stores, and what it starts watching on the app).
+ * (`beforeLink`: the rows it writes then, which F007's first-run load stores, what it starts watching on the app, and
+ * how the app's first sync calls are answered).
  */
 export async function withRecordedLinkedApp(
   body: (setup: RecordedLinkedApp) => Promise<void>,
   messageSync: Partial<MessageSyncPaths> = {},
   chatDb: FixtureMessagesOptions = {},
-  beforeLink: (mac: MacFixture, jane: FixtureChat, launched: LaunchedApp) => void = () => undefined,
+  beforeLink: (mac: MacFixture, jane: FixtureChat, launched: LaunchedApp, syncCalls: SyncCallRecord) => void = () => undefined,
 ): Promise<void> {
   await clearCloudCopy();
   const bridge = await switchableBridge();
@@ -165,7 +166,7 @@ export async function withRecordedLinkedApp(
       confirm: alerts.confirm,
     };
     await withLaunchedApp(async (launched, keychain) => {
-      beforeLink(mac, jane, launched);
+      beforeLink(mac, jane, launched, syncCalls);
       await linkOwner(launched);
       await body({ mac, jane, syncCalls, bridge, alerts, launched, keychain, options });
     }, options);
@@ -312,6 +313,14 @@ export function holdAnswer(): AnswerHold {
   const reached = new Promise<void>((resolve) => (held = resolve));
   const released = new Promise<void>((resolve) => (release = resolve));
   return { hold: { held, released }, reached, release };
+}
+
+/** Has the stand-in keep the bridge's answer to the app's nth call of this procedure from now on, until it is released. */
+export function holdNthAnswer(syncCalls: SyncCallRecord, procedure: string, nth: number): AnswerHold {
+  const answer = holdAnswer();
+  let made = 0;
+  syncCalls.answerWith((_index, call) => (call.procedure === procedure && ++made === nth ? answer.hold : undefined));
+  return answer;
 }
 
 // The ROWIDs of the messages a sync call's body carries (sync.pushMessages' input, as the app's tRPC client sends it;

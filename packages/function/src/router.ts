@@ -8,7 +8,7 @@
 // messages first, then chats (message-store.ts), and takes no input, so no caller can name another collection.
 import { initTRPC } from '@trpc/server';
 import { z } from 'zod';
-import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from './api-contract.js';
+import { isDocumentId, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from './api-contract.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
@@ -26,10 +26,9 @@ export type WipeResult = { deleted: number; done: boolean };
 // A string within a limit in UTF-16 code units (String.length), as api-contract.ts and the app measure it: zod's max
 // counts code points, which lets a string of astral characters through at up to twice the limit.
 const utf16Max = (max: number) => z.string().refine((value) => value.length <= max);
-// Firestore document ids: never a path separator.
-const documentId = utf16Max(MAX_DOCUMENT_ID_LENGTH)
-  .refine((id) => id.length > 0)
-  .refine((id) => !id.includes('/'));
+// Firestore document ids, as api-contract.ts's isDocumentId takes them (within the limit in UTF-8 bytes, never a path
+// separator).
+const documentId = z.string().refine(isDocumentId);
 const handle = utf16Max(MAX_HANDLE_LENGTH).refine((value) => value.length > 0);
 const name = utf16Max(MAX_NAME_LENGTH).nullable();
 const service = z.enum(['iMessage', 'SMS', 'MMS', 'RCS']);
