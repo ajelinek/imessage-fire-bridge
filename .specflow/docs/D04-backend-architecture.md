@@ -2,7 +2,7 @@
 
 **Last updated**: 2026-11-30
 **Inputs**: [D01](D01-project-overview.md), [D02](D02-system-architecture.md), [D03](D03-common-data-model.dbml), spikes [F000](../features/F000-firebase-tech-spike/overview.md) and [F001](../features/F001-mcp-oauth-spike/overview.md) (evidence in `spike/FINDINGS.md`, steps in `spike/SETUP.md`), and [F002](../features/F002-owner-locked-mcp-connector/overview.md) (the connector as built)
-**Scope**: The bridge function: its owners, entry points, auth, data access and operations. The daemon is a backend *client* here; its internals belong to its own design. **Proven** marks behaviour shown in production by F001; everything else is the confirmed design or a labelled proposal. Sections describe the function as built in F002 (`packages/function`); the tRPC router and the message tools are not built yet (F005, F012), and `/firebase-token` arrives with F003.
+**Scope**: The bridge function: its owners, entry points, auth, data access and operations. The daemon is a backend *client* here; its internals belong to its own design. **Proven** marks behaviour shown in production by F001; everything else is the confirmed design or a labelled proposal. Sections describe the function as built in F002 (`packages/function`); the tRPC router is built (F005 `sync.pushMessages`, F006 updates and reactions; F012 is still to come), the message tools are not built yet, and `/firebase-token` arrives with F003.
 
 ## 1. Backend Structure
 
@@ -27,10 +27,10 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 - **Responsibility**: A stateless endpoint on the v2 SDK (`createMcpHandler`). Each request gets a fresh `McpServer` from a factory, with JSON responses. It serves only `whoami` for now.
 - **Boundary**: Tools are thin adapters. Each will call `appRouter.createCaller({ uid, clientId })` with the UID and client ID from the verified access token (`whoami` reads it straight from the token), so tools hold no rules of their own. Tool descriptions mark message content as untrusted input (D02).
 
-### API router (`router.ts`, not built yet: F005, F012)
+### API router (`router.ts`, built: F005, F006; F012 still to come)
 
 - **Responsibility**: The one tRPC router. Every read that isn't event-driven, and every write, happens here (D02). The context comes from the bearer token: the function's own access token, or a Firebase ID token (F000 scripts only).
-- **Boundary**: The only place that uses the Admin SDK against Firestore. Search stays in one module because Pipeline `search()` is Preview (D02).
+- **Boundary**: The only place that uses the Admin SDK against Firestore: `router.ts` calls its store module `message-store.ts`, which owns the message, chat and reaction writes. Search stays in one module because Pipeline `search()` is Preview (D02).
 
 ### Dependency direction
 
@@ -168,7 +168,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 - [x] **MCP SDK v2** (F002, 2026-11-30): The MCP endpoint is on `@modelcontextprotocol/server` 2.4.0, stateless, and answers the 2026-07-28 `server/discover` and the 2025-11-25 `initialize`. v2 has no auth router or metadata handler, so the OAuth server runs on `@modelcontextprotocol/server-legacy/auth` 2.4.0. Bearer middleware is `@modelcontextprotocol/express`.
 - [ ] **Leave `server-legacy/auth`**: That package is deprecated, and the OAuth server must move off it before SDK v3. Likely the facade keeps its own small Express handlers for metadata, `/register`, `/authorize` and `/token`.
 - [x] **Token revocation model** (F004, 2026-11-30): A `tokenVersion` per client, carried by every code, access token and refresh token. Revoking increments it and stamps `revokedAt`, and re-consent clears `revokedAt`. The spike's `revoked` flag is retired. Access tokens check revocation on every call, at one Firestore read per bearer call, rather than accepting the TTL delay.
-- [ ] **Base-URL audience restriction** (F003 advisory A4; accepted risk, owner F009): Any owner-approved client can ask for the base-URL audience and trade it at `/firebase-token` for read-only outbox access. It must be closed before message tools reach connectors (F009) and before real send requests sit in the outbox (F012). From F005 it also covers writes: the same token can call `sync.pushMessages` and write forged messages and chats into the cloud copy (decided 2026-12-01, accepted until F009). Since sync never deletes, closing A4 at F009 must also remove or rebuild data written by non-Mac clients (for example with the F007 rebuild) before message tools reach connectors.
+- [ ] **Base-URL audience restriction** (F003 advisory A4; accepted risk, owner F009): Any owner-approved client can ask for the base-URL audience and trade it at `/firebase-token` for read-only outbox access. It must be closed before message tools reach connectors (F009) and before real send requests sit in the outbox (F012). From F005 it also covers writes: the same token can call `sync.pushMessages` and write forged messages and chats into the cloud copy (decided 2026-12-01, accepted until F009). From F006 it also covers changes: the same token can overwrite the text of stored messages, not only add forged ones, and the stored, updated, reacted and dropped counts in each response give an existence and equality signal (dropped means the target is not stored; updated means the sent value differs from the stored one). Since sync never deletes, closing A4 at F009 must also remove or rebuild data written by non-Mac clients (for example with the F007 rebuild) before message tools reach connectors.
 - [x] **Production access-token lifetime** (F002, 2026-11-30): 3600 s. The emulator forces 5 s.
 - [ ] **Signing key rotation**: HS256 with one key means rotating it logs every client out. Add a `kid` and accept two keys during rotation if that matters.
 - [x] **Public `/register`** (F002, 2026-11-30): At most 20 unused self-registrations, each expiring after 24 h under Firestore TTL, cleared on its first code exchange. See §4.

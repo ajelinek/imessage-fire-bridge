@@ -20,19 +20,20 @@ export type SyncedReaction = NonNullable<PushMessagesInput['reactions']>[number]
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 
+// A string within a limit in UTF-16 code units (String.length), as api-contract.ts and the app measure it: zod's max
+// counts code points, which lets a string of astral characters through at up to twice the limit.
+const utf16Max = (max: number) => z.string().refine((value) => value.length <= max);
 // Firestore document ids: never a path separator.
-const documentId = z
-  .string()
-  .min(1)
-  .max(MAX_DOCUMENT_ID_LENGTH)
+const documentId = utf16Max(MAX_DOCUMENT_ID_LENGTH)
+  .refine((id) => id.length > 0)
   .refine((id) => !id.includes('/'));
-const handle = z.string().min(1).max(MAX_HANDLE_LENGTH);
-const name = z.string().max(MAX_NAME_LENGTH).nullable();
+const handle = utf16Max(MAX_HANDLE_LENGTH).refine((value) => value.length > 0);
+const name = utf16Max(MAX_NAME_LENGTH).nullable();
 const service = z.enum(['iMessage', 'SMS', 'MMS', 'RCS']);
 // Times are epoch milliseconds; null when chat.db has none.
 const time = z.number().int().nonnegative();
 const epochMs = time.nullable();
-const text = z.string().max(MAX_TEXT_LENGTH).nullable();
+const text = utf16Max(MAX_TEXT_LENGTH).nullable();
 const message = z.object({
   messageGuid: documentId,
   chatGuid: documentId,
@@ -47,7 +48,7 @@ const message = z.object({
   deliveredAt: epochMs,
   readAt: epochMs,
   editedAt: epochMs.optional(),
-  retractedAt: time.optional(),
+  retractedAt: epochMs.optional(),
   // The Messages ID of the message an inline reply answers (F006); set once, at insert, and never updated.
   replyToGuid: documentId.nullable().optional(),
   error: z.number().int(),
@@ -76,16 +77,14 @@ const update = z
   .refine(({ messageGuid: _id, ...fields }) => Object.values(fields).some((value) => value !== undefined));
 // A tapback on a stored message (F006): who sent it ("me" for the owner, else their handle), its type, its emoji (only,
 // and always, for the emoji type), when it was sent, and removed when it takes back its sender's tapback of that type
-// (and emoji). The emoji's limit is in UTF-16 code units, as the app measures it: zod's max counts code points.
+// (and emoji).
 const reaction = z
   .object({
     messageGuid: documentId,
     from: handle,
     type: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji']),
-    emoji: z
-      .string()
-      .min(1)
-      .refine((emoji) => emoji.length <= MAX_EMOJI_LENGTH)
+    emoji: utf16Max(MAX_EMOJI_LENGTH)
+      .refine((emoji) => emoji.length > 0)
       .optional(),
     at: time,
     removed: z.literal(true).optional(),

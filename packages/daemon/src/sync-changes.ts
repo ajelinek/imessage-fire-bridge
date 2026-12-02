@@ -8,7 +8,7 @@
 // sync.ts's watermark file. Nothing here logs.
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedUpdate } from '../../function/src/router.js';
-import type { ChangePosition, ChangedRow, ChatDb, ChatDbRow } from './chat-db.js';
+import type { ChangePosition, ChatDb, ChatDbRow } from './chat-db.js';
 import type { RowRange } from './sync-log.js';
 import { isLinked, type SentRow, sentRow, syncedUpdate, updatesInput } from './sync-payload.js';
 
@@ -83,7 +83,7 @@ export class ChangeScan {
    * change time.
    */
   inserted(rows: SentRow[]): void {
-    for (const row of rows) this.remember(syncedUpdate(row), changeTimeOf(row));
+    for (const row of rows) this.remember(syncedUpdate(row), row.changedAt);
   }
 
   // A message's confirmed state with its row's change time in chat.db, unless the row has none (a scan never reaches
@@ -94,7 +94,7 @@ export class ChangeScan {
 
   // The update for this row, with the row; none for a row never stored (no chat link, or no stored service) or one
   // whose state the bridge has confirmed.
-  private changeOf(row: ChangedRow): { row: ChangedRow; update: SyncedUpdate } | undefined {
+  private changeOf(row: ChatDbRow): { row: ChatDbRow; update: SyncedUpdate } | undefined {
     const sent = isLinked(row) ? sentRow(row) : undefined;
     if (sent === undefined) return undefined;
     const update = syncedUpdate(sent);
@@ -103,7 +103,7 @@ export class ChangeScan {
 }
 
 // The call for the first of these changes, in order, whose body stays within the limit; none when there are no changes.
-function pushOf(changes: { row: ChangedRow; update: SyncedUpdate }[]): ChangeCall['push'] {
+function pushOf(changes: { row: ChatDbRow; update: SyncedUpdate }[]): ChangeCall['push'] {
   if (changes.length === 0) return undefined;
   const input = updatesInput(changes.map(({ update }) => update));
   const rows = changes.slice(0, input.updates.length).map(({ row }) => row);
@@ -113,11 +113,6 @@ function pushOf(changes: { row: ChangedRow; update: SyncedUpdate }[]): ChangeCal
 // The lowest and highest of these ROWIDs (a scan reads its rows in change-time order, not ROWID order).
 function rangeOf(rowids: number[]): RowRange {
   return { firstRowid: Math.min(...rowids), lastRowid: Math.max(...rowids) };
-}
-
-// The newest of a row's change columns, which is chat.db's change time for it (0 for none).
-function changeTimeOf({ editedAt, retractedAt, deliveredAt, readAt }: Pick<ChatDbRow, 'editedAt' | 'retractedAt' | 'deliveredAt' | 'readAt'>): number {
-  return Math.max(0, editedAt ?? 0, retractedAt ?? 0, deliveredAt ?? 0, readAt ?? 0);
 }
 
 // A message's state as one comparable value.

@@ -25,6 +25,8 @@ export type ChatDbRow = {
   editedAt: number | null;
   /** When the message was unsent with a retract time (message.date_retracted); null when it has none. */
   retractedAt: number | null;
+  /** The newest of the change columns (date_edited, date_retracted, date_delivered, date_read), epoch ms; 0 for none. */
+  changedAt: number;
   error: number;
   /** Non-zero for system rows (renames, member changes, group photos). */
   itemType: number;
@@ -42,8 +44,6 @@ export type ChatDbRow = {
   chatService: string | null;
   chatName: string | null;
 };
-/** A message row read for a change (F006), with its change time: the newest of its change columns (epoch ms). */
-export type ChangedRow = ChatDbRow & { changedAt: number };
 /** Where a change scan has read up to: the change time and ROWID of the last row read (rows after it come next). */
 export type ChangePosition = { changedAt: number; rowid: number };
 
@@ -72,22 +72,23 @@ const CHANGE_COLUMNS = ['date_edited', 'date_retracted', 'date_delivered', 'date
 
 function rowStatements(columns: ReadonlySet<string>): RowStatements {
   const optional = (name: string): string => (columns.has(name) ? `m.${name}` : 'NULL');
+  const changeColumns = CHANGE_COLUMNS.filter((name) => columns.has(name));
+  // A row's change time: the newest of its change columns, 0 when none is set (the scalar MAX of two or more values;
+  // COALESCE, because the scalar MAX of any NULL is NULL).
+  const changedAt = changeColumns.length === 0 ? '0' : `MAX(0, ${changeColumns.map((name) => `COALESCE(${epochMs(`m.${name}`)}, 0)`).join(', ')})`;
   // A message row as ChatDbRow reads it; a message linked to several chats is filed under the first.
   const rowColumns = `
   m.ROWID AS rowid, m.guid AS guid, m.text AS text, m.attributedBody AS attributedBody, m.is_from_me AS isFromMe, h.id AS handle, m.service AS service, m.cache_has_attachments AS hasAttachments,
     ${epochMs('m.date')} AS sentAt, ${epochMs('m.date_delivered')} AS deliveredAt, ${epochMs('m.date_read')} AS readAt, ${epochMs(optional('date_edited'))} AS editedAt,
     ${epochMs(optional('date_retracted'))} AS retractedAt, m.error AS error, m.item_type AS itemType, m.associated_message_type AS associatedMessageType,
     m.associated_message_guid AS associatedMessageGuid, ${optional('associated_message_emoji')} AS associatedMessageEmoji,
-    ${optional('thread_originator_guid')} AS replyToGuid, c.ROWID AS chatId, c.guid AS chatGuid, c.style AS chatStyle, c.service_name AS chatService, c.display_name AS chatName`;
+    ${optional('thread_originator_guid')} AS replyToGuid, c.ROWID AS chatId, c.guid AS chatGuid, c.style AS chatStyle, c.service_name AS chatService, c.display_name AS chatName,
+    ${changedAt} AS changedAt`;
   const rowsAfter = `SELECT ${rowColumns} ${ROW_FROM} WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`;
-  const changeColumns = CHANGE_COLUMNS.filter((name) => columns.has(name));
   if (changeColumns.length === 0) return { rowsAfter };
-  // A row's change time: the newest of its change columns, 0 when none is set (the scalar MAX of two or more values;
-  // COALESCE, because the scalar MAX of any NULL is NULL).
-  const changedAt = `MAX(0, ${changeColumns.map((name) => `COALESCE(${epochMs(`m.${name}`)}, 0)`).join(', ')})`;
   // The real messages (no system rows or tapbacks) at or below the watermark changed after a position, in change-time
   // order, ties by ROWID.
-  const changedRows = `SELECT ${rowColumns}, ${changedAt} AS changedAt ${ROW_FROM}
+  const changedRows = `SELECT ${rowColumns} ${ROW_FROM}
   WHERE m.ROWID <= ? AND m.item_type = 0 AND m.associated_message_type = 0 AND (${changedAt} > ? OR (${changedAt} = ? AND m.ROWID > ?))
   ORDER BY changedAt, m.ROWID LIMIT ?`;
   return { rowsAfter, changedRows, maxChangedAt: `SELECT MAX(${changedAt}) AS changedAt FROM message m` };
@@ -120,10 +121,10 @@ export class ChatDb {
    * Up to `limit` real messages with ROWID at or below `watermark` changed after this position (a later change time,
    * or the same one and a higher ROWID), in change-time order, ties by ROWID.
    */
-  changedRows(after: ChangePosition, watermark: number, limit: number): ChangedRow[] {
+  changedRows(after: ChangePosition, watermark: number, limit: number): ChatDbRow[] {
     const { changedRows } = this.statements;
     if (changedRows === undefined) return [];
-    return this.db.prepare(changedRows).all(watermark, after.changedAt, after.changedAt, after.rowid, limit) as ChangedRow[];
+    return this.db.prepare(changedRows).all(watermark, after.changedAt, after.changedAt, after.rowid, limit) as ChatDbRow[];
   }
 
   /** The newest change time of any message, or null when none has changed. */

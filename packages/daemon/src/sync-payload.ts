@@ -42,7 +42,7 @@ type CallItem = { bytes: number; add(): void };
  */
 export type RowTrims = { rowid: number; handles: number; names: number; participants: number };
 /** One call (sync.pushMessages's input), and what each of its messages left out or cut to the bridge's limits. */
-export type PushCall = { input: PushMessagesInput; trims: RowTrims[] };
+type PushCall = { input: PushMessagesInput; trims: RowTrims[] };
 /** A Contacts name for a handle, cut to the bridge's limit. */
 type NameFor = (handle: string) => string | null;
 
@@ -112,8 +112,8 @@ function tapbackKind(associatedMessageType: number): Pick<SyncedReaction, 'type'
 /**
  * The tapback's row with the reaction it puts on its message, which needs no chat link or stored service: from "me"
  * for the owner's, else its sender's stored handle; its type; the emoji for the emoji type only; its sent time; and
- * removed when it takes back its sender's tapback of that type. Undefined for a row that is no tapback, or one beyond
- * the bridge's limits (dropped, so the call is never refused).
+ * removed when it takes back its sender's tapback of that type. Undefined for a row that is no tapback, one with no
+ * sent time, or one beyond the bridge's limits (dropped, so the call is never refused).
  */
 export function reactionRow(row: ChatDbRow): ReactionRow | undefined {
   const kind = tapbackKind(row.associatedMessageType);
