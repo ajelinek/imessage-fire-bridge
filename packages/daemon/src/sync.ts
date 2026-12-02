@@ -4,21 +4,26 @@
 // pass queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a
 // confirmed call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is
 // abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
-// the watermark in ROWID order, skips system and tapback rows and rows on no service it knows (the watermark still
-// passes them), stops before a message with no chat link yet (retried on later passes; once it has waited 2 minutes it
-// is skipped and counted instead), and sends the rest with their chats in chunks, one call at a time, each of at most
-// 200 messages and a body of at most 1 MiB; the watermark advances, and is saved, only once the bridge has confirmed a
-// call. With no saved watermark for this bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. Log
-// lines carry counts, ROWIDs, durations and error classes only: never text, handles, names or GUIDs.
+// the watermark in ROWID order, skips system rows, attached rows other than tapbacks and rows on no service it knows
+// (the watermark still passes them), stops before a message with no chat link yet (retried on later passes; once it
+// has waited 2 minutes it is skipped and counted instead), and sends the rest with their chats, and each tapback as a
+// reaction on its message (F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
+// the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
+// bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. After the new rows, each pass sends the
+// changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the change cursor is saved
+// with the watermark. Log lines carry counts, ROWIDs, durations and error classes only (sync-log.ts): never text,
+// handles, names, GUIDs or emoji; a call's count lines are logged once the bridge confirms it, never on each retry.
 import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
-import type { PushMessagesInput } from '../../function/src/router.js';
-import { ChatDb, type ChatDbRow } from './chat-db.js';
+import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import { ChatDb, type ChangePosition, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
-import { pushInput, sentRow, type LinkedRow, type SentRow } from './sync-payload.js';
+import { ChangeScan, type ChangeCall } from './sync-changes.js';
+import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, withheldLines, type RowRange } from './sync-log.js';
+import { isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
 /** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
 export type PowerEvents = {
@@ -43,13 +48,14 @@ export type MessageSyncOptions = MessageSyncPaths & {
   bridgeUrl: URL;
   logger: Logger;
   /** sync.pushMessages on the bridge; resolves once the bridge has stored the call, and is cancelled by the signal. */
-  push: (input: PushMessagesInput, signal: AbortSignal) => Promise<unknown>;
+  push: (input: PushMessagesInput, signal: AbortSignal) => Promise<PushMessagesResult>;
 };
 /**
- * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, and the call for its
- * messages.
+ * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
+ * messages and the rows of the messages it sends, and its skipped, withheld and trimmed count lines, logged once that
+ * call is confirmed.
  */
-type Chunk = { firstRowid: number; lastRowid: number; more: boolean; input: PushMessagesInput | undefined };
+type Chunk = RowRange & { more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; lines: string[] };
 /** How a pass (or one of its calls) ended: confirmed, failed, or abandoned at the sync call timeout. */
 type Outcome = 'confirmed' | 'failed' | 'timedOut';
 
@@ -69,6 +75,8 @@ export class MessageSync {
   private readonly contacts: ContactsBook;
   // The last ROWID the bridge confirmed; undefined until chat.db could first be read.
   private watermark: number | undefined;
+  // The change cursor, and the change states the bridge confirmed (F006).
+  private readonly changes = new ChangeScan();
   // When each message after the watermark with no chat link yet was first read, by ROWID (memory only).
   private readonly unlinkedSince = new Map<number, number>();
   // The Messages folder's watch (under the folder's own name) and each watched file's.
@@ -164,35 +172,65 @@ export class MessageSync {
     }
   }
 
+  // The new rows, then the changes, unless the new rows' calls did not all go through or sync stopped meanwhile.
   private async pass(): Promise<Outcome> {
-    this.watermark ??= this.startingWatermark();
+    const outcome = await this.sendNewRows();
+    return outcome !== 'confirmed' || this.stopped || this.suspended ? outcome : this.sendChanges();
+  }
+
+  // The rows after the watermark, a chunk at a time; the watermark passes each chunk once its call is confirmed.
+  private async sendNewRows(): Promise<Outcome> {
     for (;;) {
-      const chunk = this.readChunk(this.watermark);
+      const chunk = this.readChunk(this.currentWatermark());
       if (chunk === undefined) return 'confirmed';
-      const outcome = chunk.input ? await this.sendChunk(chunk, chunk.input) : 'confirmed';
+      const outcome = await this.sendChunk(chunk);
       if (outcome !== 'confirmed') return outcome;
+      this.changes.inserted(chunk.sentMessages);
       this.advanceWatermark(chunk.lastRowid);
       if (!chunk.more || this.stopped || this.suspended) return 'confirmed';
     }
   }
 
-  // How the call ended; a confirmed one resets the retry delay; a failed call is logged by its ROWID range, and an
+  // The scan's calls, in order, each once the one before it is confirmed, and its count lines logged once it is; the
+  // cursor is saved when a call moves it.
+  private async sendChanges(): Promise<Outcome> {
+    const watermark = this.currentWatermark();
+    for (let after = this.changes.start(); ; ) {
+      const call = this.readChanges(watermark, after);
+      if (call === undefined) return 'confirmed';
+      const outcome = call.push ? await this.sendChunk(call.push) : 'confirmed';
+      if (outcome !== 'confirmed') return outcome;
+      if (this.changes.confirm(call)) this.saveWatermark(watermark);
+      if (!call.more || this.stopped || this.suspended) return 'confirmed';
+      after = call.position;
+    }
+  }
+
+  // How the chunk's call (when it has one), or a change call, ended; once it is confirmed, its count lines are logged.
+  private async sendChunk(chunk: RowRange & Pick<Chunk, 'input' | 'lines'>): Promise<Outcome> {
+    const outcome = chunk.input ? await this.sendCall(chunk.input, chunk) : 'confirmed';
+    if (outcome === 'confirmed') for (const line of chunk.lines) this.options.logger.info(line);
+    return outcome;
+  }
+
+  // How the call over this ROWID range ended; a confirmed one resets the retry delay, and is logged with its ROWID
+  // range and counts (the bridge's dropped count among them); a failed call is logged by its ROWID range, and an
   // abandoned one (timed out or stopped) by why it was abandoned.
-  private async sendChunk({ firstRowid, lastRowid }: Chunk, input: PushMessagesInput): Promise<Outcome> {
+  private async sendCall(input: PushMessagesInput, range: RowRange): Promise<Outcome> {
     const startedAt = Date.now();
     const timeout = AbortSignal.timeout(this.options.callTimeoutMs ?? CALL_TIMEOUT_MS);
     const signal = AbortSignal.any([timeout, this.stopping.signal]);
+    let answer: PushMessagesResult;
     try {
-      await settledOrAbandoned(this.options.push(input, signal), timeout);
+      answer = await settledOrAbandoned(this.options.push(input, signal), timeout);
     } catch (error) {
-      this.options.logger.error(syncFailureLine(callFailure(error, signal), `message sync call for rows ${firstRowid}-${lastRowid}`));
+      this.options.logger.error(syncFailureLine(callFailure(error, signal), `message sync call for ${rowsOf(range)}`));
       // A call refused for another API version is not retried: sync holds until it is started anew.
       if (error instanceof ApiVersionMismatchError) this.stopped = true;
       return timeout.aborted && !isRefusal(error) ? 'timedOut' : 'failed';
     }
     this.retryMs = FIRST_RETRY_MS;
-    const counts = `messages=${input.messages.length} chats=${input.chats.length}`;
-    this.options.logger.info(`message sync pushed rows ${firstRowid}-${lastRowid}: ${counts} in ${Date.now() - startedAt}ms`);
+    this.options.logger.info(pushedLine(range, input, answer, Date.now() - startedAt));
     return 'confirmed';
   }
 
@@ -209,6 +247,11 @@ export class MessageSync {
     this.retryMs = Math.min(this.retryMs * 2, MAX_RETRY_MS);
   }
 
+  // The watermark, read (with the change cursor) when sync could not read it at start.
+  private currentWatermark(): number {
+    return (this.watermark ??= this.startingWatermark());
+  }
+
   // The bridge confirmed the rows up to this ROWID: the watermark passes them, and their chat-link waits are forgotten.
   private advanceWatermark(rowid: number): void {
     this.watermark = rowid;
@@ -219,15 +262,17 @@ export class MessageSync {
   // The rows after the watermark up to the first message with no chat link yet still within its wait (retried on a
   // later pass); one past its wait is read with them, and skipped.
   private readChunk(watermark: number): Chunk | undefined {
-    const chatDb = this.openChatDb();
-    try {
+    return this.withChatDb((chatDb) => {
       const read = chatDb.rowsAfter(watermark, MAX_MESSAGES_PER_CALL);
       const held = read.findIndex((row) => isUnlinked(row) && this.awaitingChatLink(row.rowid));
       const rows = held === -1 ? read : read.slice(0, held);
       return this.chunk(rows, read.length === MAX_MESSAGES_PER_CALL && held === -1, chatDb);
-    } finally {
-      chatDb.close();
-    }
+    });
+  }
+
+  // The scan's next call after this position.
+  private readChanges(watermark: number, after: ChangePosition): ChangeCall | undefined {
+    return this.withChatDb((chatDb) => this.changes.next(chatDb, watermark, after));
   }
 
   // Whether this message with no chat link yet is still within its wait, counted from when it was first read.
@@ -237,63 +282,56 @@ export class MessageSync {
     return Date.now() - since < (this.options.chatLinkWaitMs ?? CHAT_LINK_WAIT_MS);
   }
 
-  // The chunk of these rows (more when rows may follow them) and the call for their messages. A call cut short at the
-  // body limit covers the rows up to its last message; the rest are read next.
+  // The chunk of these rows (more when rows may follow them) and the call for their messages and their tapbacks'
+  // reactions, in ROWID order. A call cut short at the body limit covers the rows up to its last item; the rest are
+  // read next.
   private chunk(rows: ChatDbRow[], more: boolean, chatDb: ChatDb): Chunk | undefined {
     const first = rows[0];
     const last = rows.at(-1);
     if (first === undefined || last === undefined) return undefined;
-    const linked = rows.filter((row): row is LinkedRow => isMessageRow(row) && row.chatId !== null && row.chatGuid !== null);
+    const linked = rows.filter(isLinked).filter(isMessageRow);
     const messages = linked.flatMap((row) => sentRow(row) ?? []);
-    const input = messages.length > 0 ? pushInput(messages, chatDb, this.contacts.current()) : undefined;
-    const sent = messages.slice(0, input?.messages.length);
-    const cut = sent.length < messages.length;
-    const lastRowid = cut ? (sent.at(-1) as SentRow).rowid : last.rowid;
-    const covered = linked.filter((row) => row.rowid <= lastRowid).length;
-    if (sent.length < covered) this.logSkipped(covered - sent.length, first.rowid, lastRowid);
-    this.logUnlinked(rows.filter((row) => isUnlinked(row) && row.rowid <= lastRowid));
-    this.logWithheld(sent);
-    return { firstRowid: first.rowid, lastRowid, more: cut || more, input };
+    const items = [...messages, ...rows.flatMap((row) => reactionRow(row) ?? [])].sort((a, b) => a.rowid - b.rowid);
+    const call = items.length > 0 ? pushInput(items, chatDb, this.contacts.current()) : undefined;
+    const input = call?.input;
+    const sentMessageCount = input?.messages.length ?? 0;
+    const sentReactionCount = input?.reactions?.length ?? 0;
+    const sent = items.slice(0, sentMessageCount + sentReactionCount);
+    const cut = sent.length < items.length;
+    const lastRowid = cut ? (sent.at(-1) as SentRow | ReactionRow).rowid : last.rowid;
+    const covered = (row: ChatDbRow): boolean => row.rowid <= lastRowid;
+    const sentMessages = messages.slice(0, sentMessageCount);
+    const range = { firstRowid: first.rowid, lastRowid };
+    const lines = [
+      ...skippedLines(linked.filter(covered).length - sentMessages.length, 'with an unknown service', range),
+      ...skippedLines(rows.filter((row) => isTapback(row) && covered(row)).length - sentReactionCount, "beyond the bridge's limits", range, 'tapback'),
+      ...unlinkedLines(rows.filter((row) => isUnlinked(row) && covered(row))),
+      ...withheldLines(sentMessages),
+      ...trimmedLines(call?.trims ?? []),
+    ];
+    return { ...range, more: cut || more, input, sentMessages, lines };
   }
 
-  // A message on no service the cloud copy stores is skipped (the watermark still passes it), so it never holds up
-  // later ones.
-  private logSkipped(count: number, firstRowid: number, lastRowid: number): void {
-    this.options.logger.info(`message sync skipped ${counted(count, 'message', 'messages')} with an unknown service in rows ${firstRowid}-${lastRowid}`);
-  }
-
-  // A message still with no chat link past its wait is skipped (the watermark passes it), so it never stalls sync; it
-  // is counted by ROWID.
-  private logUnlinked(rows: ChatDbRow[]): void {
-    if (rows.length === 0) return;
-    this.options.logger.info(`message sync skipped ${counted(rows.length, 'message', 'messages')} with no chat link: rows ${rows.map(({ rowid }) => rowid).join(', ')}`);
-  }
-
-  // A message whose text is withheld is still sent (with text null), so it never stalls sync; it is counted by ROWID.
-  private logWithheld(rows: SentRow[]): void {
-    const rowids = rows.filter((row) => row.textWithheld).map((row) => row.rowid);
-    if (rowids.length === 0) return;
-    const withheld = counted(rowids.length, 'message without its text', 'messages without their text');
-    this.options.logger.info(`message sync stored ${withheld}: rows ${rowids.join(', ')}`);
-  }
-
-  // The saved watermark for this bridge, or else chat.db's highest ROWID, saved at once.
+  // The saved watermark and change cursor for this bridge, or else chat.db's highest ROWID and newest change time (now
+  // when none has changed) for whichever is missing, saved at once.
   private startingWatermark(): number {
     const saved = savedWatermark(this.watermarkPath(), this.options.bridgeUrl);
-    if (saved !== undefined) return saved;
-    const chatDb = this.openChatDb();
-    try {
-      const rowid = chatDb.maxRowid();
+    if (saved?.changedAt !== undefined) {
+      this.changes.startAt(saved.changedAt);
+      return saved.rowid;
+    }
+    return this.withChatDb((chatDb) => {
+      const rowid = saved?.rowid ?? chatDb.maxRowid();
+      this.changes.startAt(chatDb.maxChangedAt() ?? Date.now());
       this.saveWatermark(rowid);
       return rowid;
-    } finally {
-      chatDb.close();
-    }
+    });
   }
 
+  // The watermark, with the change cursor.
   private saveWatermark(rowid: number): void {
     const path = this.watermarkPath();
-    writeFileSync(`${path}.tmp`, JSON.stringify({ baseUrl: this.options.bridgeUrl.href, rowid }));
+    writeFileSync(`${path}.tmp`, JSON.stringify({ baseUrl: this.options.bridgeUrl.href, rowid, changedAt: this.changes.cursor }));
     renameSync(`${path}.tmp`, path);
   }
 
@@ -341,8 +379,14 @@ export class MessageSync {
     }
   }
 
-  private openChatDb(): ChatDb {
-    return new ChatDb(join(this.options.messagesDir, CHAT_DB));
+  // Reads chat.db, closing it however the read ends.
+  private withChatDb<T>(read: (chatDb: ChatDb) => T): T {
+    const chatDb = new ChatDb(join(this.options.messagesDir, CHAT_DB));
+    try {
+      return read(chatDb);
+    } finally {
+      chatDb.close();
+    }
   }
 
   private watermarkPath(): string {
@@ -350,7 +394,7 @@ export class MessageSync {
   }
 }
 
-// Only real messages are sent: system rows (item_type) and tapbacks or other associated rows are skipped.
+// Only real messages are sent as messages: system rows (item_type) and tapbacks or other associated rows are not.
 function isMessageRow({ itemType, associatedMessageType }: ChatDbRow): boolean {
   return itemType === 0 && associatedMessageType === 0;
 }
@@ -360,11 +404,13 @@ function isUnlinked(row: ChatDbRow): boolean {
   return isMessageRow(row) && row.chatGuid === null;
 }
 
-// The saved watermark when it is this bridge's; a missing or unreadable file, or another bridge's, gives none.
-function savedWatermark(path: string, bridgeUrl: URL): number | undefined {
+// The saved watermark when it is this bridge's, with the change cursor saved with it (none in a file from F005); a
+// missing or unreadable file, or another bridge's, gives none.
+function savedWatermark(path: string, bridgeUrl: URL): { rowid: number; changedAt: number | undefined } | undefined {
   try {
-    const saved = JSON.parse(readFileSync(path, 'utf8')) as { baseUrl?: unknown; rowid?: unknown };
-    return saved.baseUrl === bridgeUrl.href && Number.isSafeInteger(saved.rowid) ? (saved.rowid as number) : undefined;
+    const saved = JSON.parse(readFileSync(path, 'utf8')) as { baseUrl?: unknown; rowid?: unknown; changedAt?: unknown };
+    if (saved.baseUrl !== bridgeUrl.href || !Number.isSafeInteger(saved.rowid)) return undefined;
+    return { rowid: saved.rowid as number, changedAt: Number.isSafeInteger(saved.changedAt) ? (saved.changedAt as number) : undefined };
   } catch {
     return undefined;
   }
@@ -392,9 +438,4 @@ function syncFailureLine(error: unknown, action = 'message sync'): string {
   if (isRefusal(error)) return failureLine(action, error);
   const code = (error as { code?: unknown } | undefined)?.code;
   return `${action} failed: ${error instanceof Error ? error.name : typeof error}${typeof code === 'string' ? ` (${code})` : ''}`;
-}
-
-// A count with its noun, as "1 message" or "3 messages".
-function counted(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
 }

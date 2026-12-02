@@ -19,11 +19,11 @@ Enterprise-edition behaviour until the real project matches them.
 | Non-owner account read of the outbox is denied | emulator | TBD | |
 | Non-owner account read of the outbox is denied | prod | TBD | |
 | `search()` finds a seeded message by a body word with a chat filter | prod | TBD | |
-| Editing a test message changes `date_edited` | mac | TBD | |
-| Unsending a test message changes `date_retracted` | mac | TBD | |
-| Delivery changes `date_delivered` | mac | TBD | |
-| Reading changes `date_read` | mac | TBD | |
-| Tapback rows link to their target (`associated_message_guid` shape) | mac | TBD | |
+| Editing a test message changes `date_edited` | mac | schema/aggregate evidence (F006) | `date_edited` exists and is set on edited rows; read from the schema and aggregate counts only, no message content. The owner's manual check is optional and not run |
+| Unsending a test message changes `date_retracted` | mac | schema/aggregate evidence (F006): not as expected | `date_retracted` is set on no rows on this macOS; an unsent row has `date_edited`, no body and a retracted-parts entry in `message_summary_info`, so F006 detects an unsend as `date_edited` with no body. The manual check is not run |
+| Delivery changes `date_delivered` | mac | schema/aggregate evidence (F006) | `date_delivered` is a change column F006 scans, with `date_read`; read from the schema only. The manual check is not run |
+| Reading changes `date_read` | mac | schema/aggregate evidence (F006) | As `date_delivered` above. The manual check is not run |
+| Tapback rows link to their target (`associated_message_guid` shape) | mac | schema/aggregate evidence (F006) | The target is `associated_message_guid` with any `p:<n>/` or `bp:` prefix removed; bare GUIDs also occur. Types 2000-2006 add and 3000-3006 remove; the emoji is in `associated_message_emoji`. Inline replies use `thread_originator_guid` (about 150 rows), not `reply_to_guid` (about 70% of rows). The manual check is not run |
 | Chat GUID prefix on the current macOS | mac | TBD | |
 | Send to a handle with an existing chat (chat method) | mac | TBD | |
 | Send to a handle with no existing chat, and the method that worked | mac | TBD | |

@@ -34,8 +34,12 @@ Project imessage_fire_bridge {
 Note messages_overview {
   '''
   Keyed by message.guid, which is unique in chat.db and the same on every device. New rows are inserted in
-  ROWID order. A message is rewritten in full when its date_edited, date_retracted, date_delivered or date_read
-  changes, or when a tapback targets it. A chat is rewritten when one of its messages is written.
+  ROWID order. When its date_edited, date_retracted, date_delivered or date_read changes, a stored message is merged
+  with only the fields F006 owns (text, isOtp, editedAt, retractedAt, deliveredAt, readAt, updatedAt), so attachments
+  and reactions survive; a tapback that targets it is folded into its reactions. A chat is written with a new message,
+  and not rewritten for an update or a reaction. Values the bridge's insert limits would refuse are trimmed on the Mac
+  first (Q1): a refused handle becomes null, a name is cut to 1,000 characters, and a chat keeps its first 200
+  participants.
   Live sync never deletes. A rebuild (on demand or scheduled) wipes messages and chats, reloads them from
   chat.db, and increments settings.syncEpoch.
   '''
@@ -52,8 +56,8 @@ Table chats {
   chatGuid string [pk, note: 'chat.guid, for example "iMessage;-;+15551234567" for a DM or "iMessage;+;chat<hash>" for a group. Also the AppleScript send target']
   service service [not null]
   isGroup bool [not null]
-  displayName string [note: 'Group name, or the other participant\'s name for a DM. Full-text search index. SENSITIVE']
-  participants json [not null, note: '[{ handle: E.164 or lowercase email, name: Contacts name or null }]. SENSITIVE']
+  displayName string [note: 'Group name, or the other participant\'s name for a DM. Cut to 1,000 characters (Q1). Full-text search index. SENSITIVE']
+  participants json [not null, note: '[{ handle: E.164 or lowercase email, name: Contacts name or null }]. At most the first 200 (Q1); a refused handle is left out. SENSITIVE']
   participantHandles "text[]" [not null, note: 'Copy of participants[].handle, for array-contains queries']
   lastMessageAt timestamp
   syncedAt timestamp [not null]
@@ -71,8 +75,8 @@ Table messages {
   chatGuid string [not null, ref: > chats.chatGuid]
   rowid int [not null, note: 'message.ROWID. Monotonic on one Mac, and the "new messages" cursor for messages_since. Committed in strict order. Cursors are only valid within one settings.syncEpoch']
   isFromMe bool [not null]
-  senderHandle string [note: 'Null when isFromMe']
-  senderName string [note: 'Copied from Contacts so readers need no join. Rewritten by the sync if the name changes. SENSITIVE']
+  senderHandle string [note: 'Null when isFromMe, or when the handle is empty or over 320 characters (Q1)']
+  senderName string [note: 'Copied from Contacts so readers need no join. Rewritten by the sync if the name changes. Cut to 1,000 characters (Q1). SENSITIVE']
   service service [not null]
   text string [note: 'Decoded body (text or attributedBody), plus any attachment captions appended. Full-text search index. SENSITIVE']
   isOtp bool [not null, default: false, note: 'Likely one-time code (short-code sender or code pattern). Omitted from MCP results by default']
@@ -80,12 +84,12 @@ Table messages {
   deliveredAt timestamp
   readAt timestamp
   editedAt timestamp
-  retractedAt timestamp [note: 'Unsent. text is cleared']
+  retractedAt timestamp [note: 'Unsent. text is cleared. Detected by date_retracted, or by date_edited with no text and no attributedBody (date_retracted is never set on the owner\'s macOS; then retractedAt is date_edited)']
   error int [note: 'message.error. Non-zero means a failed outbound send. Used to confirm outbox delivery']
-  replyToGuid string [ref: > messages.messageGuid, note: 'Inline reply target']
-  reactions json [note: '[{ from: handle or "me", type: love|like|dislike|laugh|emphasize|question|emoji, emoji?, at }]. Folded in from the tapback rows in chat.db; a removal deletes the entry']
+  replyToGuid string [ref: > messages.messageGuid, note: 'Inline reply target, from chat.db thread_originator_guid (never reply_to_guid). Set at insert and never updated; null when the id is over the bridge\'s limit']
+  reactions json [note: '[{ from: handle or "me", type: love|like|dislike|laugh|emphasize|question|emoji, emoji?, at }]. Folded in from the tapback rows in chat.db; one entry per sender (an add replaces that sender\'s entry); a removal deletes it when the type (and emoji) matches']
   attachments json [note: '[{ guid, name, mimeType, caption? }]. Metadata only; files are never uploaded to Firebase. caption comes from the optional configured command; the message waits up to 2 minutes for it before insert']
-  updatedAt timestamp [not null, note: 'Changes when the message is edited, unsent, delivered, read, or reacted to']
+  updatedAt timestamp [not null, note: 'Changes when the message is edited, unsent, delivered, read, or reacted to, and only when a stored value actually changes']
 
   Indexes {
     (chatGuid, sentAt) [note: 'Read a thread']

@@ -28,6 +28,7 @@ import type { Logger } from '../src/logger.js';
 import type { ConfirmAlert } from '../src/menu.js';
 import { recordingRunner, storedTokens, withTestKeychain, type TestKeychain, type TokenPair } from './keychain-support.js';
 import { chooseFromMenu, menuShown } from './menu-support.js';
+import { runsFoundIn, SENTINEL_RUN } from './sentinels.js';
 
 export * from './menu-support.js';
 export * from './revoke-support.js';
@@ -41,7 +42,10 @@ export type LaunchedApp = {
   app: BridgeApp;
   /** Every page the app asked the browser to open, in order; `firstOpen` resolves with the first one. */
   browser: { opened: URL[]; firstOpen: Promise<URL> };
+  /** Every line the app logged, as information or as an error, in order. */
   logs: string[];
+  /** The lines the app logged as errors, in order (also in `logs`). */
+  errors: string[];
   /** The argv (command first) of every process the app started. */
   commands: string[][];
   /** Every exit code the app asked to exit with, in order. */
@@ -139,11 +143,18 @@ export function waitForNewTokens(keychain: TestKeychain, previous: TokenPair): P
 function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: LaunchOptions = {}): LaunchedApp {
   const { run: recordedRun, commands } = recordingRunner(underlyingRun);
   const logs: string[] = [];
+  const errors: string[] = [];
   const exits: number[] = [];
   const opened: URL[] = [];
   let resolveFirstOpen: (url: URL) => void = () => {};
   const firstOpen = new Promise<URL>((resolve) => (resolveFirstOpen = resolve));
-  const logger: Logger = { info: (line) => logs.push(line), error: (line) => logs.push(line) };
+  const logger: Logger = {
+    info: (line) => logs.push(line),
+    error: (line) => {
+      logs.push(line);
+      errors.push(line);
+    },
+  };
   function openBrowser(url: URL): void {
     opened.push(url);
     resolveFirstOpen(url);
@@ -157,7 +168,7 @@ function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: L
     logger,
     exit: (code) => exits.push(code),
   });
-  return { app, browser: { opened, firstOpen }, logs, commands, exits };
+  return { app, browser: { opened, firstOpen }, logs, errors, commands, exits };
 }
 
 /**
@@ -352,6 +363,18 @@ const BRIDGE_LOG_POLL_MS = 250;
  */
 export function bridgeLogLinesWithin<T>(offset: number, check: (lines: string[]) => T): Promise<T> {
   return vi.waitFor(async () => check((await bridgeLogSince(offset)).split('\n')), { timeout: LOG_WAIT_MS, interval: BRIDGE_LOG_POLL_MS });
+}
+
+/**
+ * Neither the app's log nor the bridge's log since `offset` contains any run of SENTINEL_RUN characters of these
+ * secrets; the bridge's log is read once it has logged a sync call's request.
+ */
+export async function expectNoSecretRunsInLogs(appLogs: string[], offset: number, secrets: string[]): Promise<void> {
+  const bridgeLog = await bridgeLogLinesWithin(offset, (lines) => {
+    expect(lines).toContainEqual(expect.stringContaining('http POST /trpc'));
+    return lines.join('\n');
+  });
+  for (const searched of [appLogs.join('\n'), bridgeLog]) expect(runsFoundIn(searched, secrets, SENTINEL_RUN)).toEqual([]);
 }
 
 /** This consent page shows the app's name (this Mac app's unless another is given) as the client asking for access. */

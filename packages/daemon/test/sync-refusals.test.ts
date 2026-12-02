@@ -6,14 +6,23 @@
 // bridge's log quotes any of its content, while a following 100,000-character text is stored whole (TS016). The Mac
 // is a fixture (sync-call-record's TSM004 setup, with the safety poll lengthened beyond the scenario); the cloud copy
 // is read as an administrator.
-import { randomInt, randomUUID } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
-import type { PushMessagesInput } from '../../function/src/router.js';
 import { clientRecordId, connectWith, expectNotSignedIn, jwtPayload, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestRevoke } from '../../function/test/support.js';
 import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
-import { appTestCredential, appTestToken, sendSyncCall, SYNC_CALL_PATH, TEST_TOKEN_LIFETIME_S, withRecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
-import { randomPhone, runsFoundIn, sentinel, SENTINEL_LENGTH } from './sentinels.js';
+import { SENTINEL_LENGTH, Sentinels } from './sentinels.js';
+import {
+  appTestCredential,
+  appTestToken,
+  expectNotPushed,
+  sendSyncCall,
+  sentinelSyncCall,
+  SYNC_CALL_PATH,
+  TEST_TOKEN_LIFETIME_S,
+  wellFormedSyncCall,
+  withRecordedLinkedApp,
+  type SyncCredential,
+} from './sync-call-record.js';
 
 /**
  * The access tokens a row picks its credential from: the app's test token and Claude Code's (for the bridge's MCP
@@ -107,10 +116,7 @@ test.each(REFUSALS)('a sync call made with $credential is refused as $answer and
     await expectAnswer(response);
     if (credential.accessToken) expect(Number(jwtPayload(credential.accessToken)['exp']) * 1_000).toBeGreaterThan(Date.now());
     // And the bridge's log holds no "sync pushed" line for that call (read once it holds the call's request line).
-    await bridgeLogLinesWithin(logOffset, (lines) => {
-      expect(lines).toContainEqual(expect.stringContaining(`http POST ${SYNC_CALL_PATH} ${response.status} `));
-      expect(lines.filter((line) => line.includes(SYNC_PUSHED_PREFIX))).toEqual([]);
-    });
+    await expectNotPushed(logOffset, response);
     // And the cloud copy holds only "Before" and its chat, both unchanged.
     expect(await cloudCopy('messages')).toEqual(stored.messages);
     expect(await cloudCopy('chats')).toEqual(stored.chats);
@@ -123,7 +129,7 @@ test.each(REFUSALS)('a sync call made with $credential is refused as $answer and
 
 // @TS016: a refused call's content is sentinels, random strings each searched for by its every run of SENTINEL_RUN
 // characters.
-const SENTINEL_RUN = 8;
+
 // The bridge refuses a body over 1,200 KiB as too large, whatever it holds.
 const BODY_LIMIT_BYTES = 1_200 * 1_024;
 const OVERSIZED_MESSAGES = 13;
@@ -131,32 +137,6 @@ const TEXT_FIELD = '"text":"';
 // A body that is not JSON is refused by the Functions runtime's own body parser, which logs the parse error, not the
 // bridge.
 const RUNTIME_PARSE_ERROR_LINE = 'SyntaxError: ';
-
-/** The sentinels one sync call is made of, each kept as the text whose runs are searched for. */
-class Sentinels {
-  readonly #searched: string[] = [];
-
-  /** A new sentinel. */
-  next(): string {
-    const value = sentinel();
-    this.#searched.push(value);
-    return value;
-  }
-
-  /**
-   * A text of this length repeating a new sentinel: its runs are those of one cycle of the sentinel, wrapping round.
-   */
-  text(length: number): string {
-    const unit = sentinel();
-    this.#searched.push(unit + unit.slice(0, SENTINEL_RUN - 1));
-    return unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
-  }
-
-  /** The runs of SENTINEL_RUN characters from any sentinel that this text holds. */
-  runsIn(text: string): string[] {
-    return runsFoundIn(text, this.#searched, SENTINEL_RUN);
-  }
-}
 
 /**
  * One row of @TS016's examples: the problem with the test's sync call, the body that carries it, the answer's status,
@@ -218,25 +198,6 @@ test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes not
   });
 });
 
-/**
- * The well-formed sync call's shape with sentinel texts, handles, names and Messages IDs: its message repeated
- * `messages` times, varied as given.
- */
-function sentinelSyncCall(
-  s: Sentinels,
-  { messages = 1, textLength = SENTINEL_LENGTH, service = 'iMessage', messageGuid = () => s.next() }: { messages?: number; textLength?: number; service?: string; messageGuid?: () => string } = {},
-): { messages: object[]; chats: object[] } {
-  const call = wellFormedSyncCall();
-  const handle = s.next();
-  const chatGuid = `iMessage;-;${handle}`;
-  return {
-    messages: call.messages.flatMap((message) =>
-      Array.from({ length: messages }, (_, index) => ({ ...message, messageGuid: messageGuid(), chatGuid, rowid: message.rowid + index, senderHandle: handle, senderName: s.next(), service, text: s.text(textLength) })),
-    ),
-    chats: call.chats.map((chat) => ({ ...chat, chatGuid, displayName: s.next(), participants: [{ handle, name: s.next() }], participantHandles: [handle] })),
-  };
-}
-
 /** A sentinel sync call's JSON, cut off halfway through its message's text. */
 function cutOffBody(s: Sentinels): string {
   const json = JSON.stringify(sentinelSyncCall(s));
@@ -263,33 +224,4 @@ async function revokedAppToken(appToken: string): Promise<string> {
   const token = await longLivedCopy(other.tokens.access_token, TEST_TOKEN_LIFETIME_S);
   expect((await requestRevoke(appToken, clientRecordId(other.clientId))).status).toBe(200);
   return token;
-}
-
-/**
- * A sync call of one new message (with this text) in a new one-to-one chat, as the app builds them from chat.db's rows.
- */
-function wellFormedSyncCall(text = 'A refused text'): PushMessagesInput {
-  const handle = randomPhone();
-  const chatGuid = `iMessage;-;${handle}`;
-  const sentAt = Date.now();
-  return {
-    messages: [
-      {
-        messageGuid: randomUUID().toUpperCase(),
-        chatGuid,
-        rowid: randomInt(1_000_000, 2_000_000),
-        isFromMe: false,
-        senderHandle: handle,
-        senderName: null,
-        service: 'iMessage',
-        text,
-        isOtp: false,
-        sentAt,
-        deliveredAt: null,
-        readAt: null,
-        error: 0,
-      },
-    ],
-    chats: [{ chatGuid, service: 'iMessage', isGroup: false, displayName: null, participants: [{ handle, name: null }], participantHandles: [handle], lastMessageAt: sentAt }],
-  };
 }

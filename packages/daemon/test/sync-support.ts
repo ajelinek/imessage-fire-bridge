@@ -1,7 +1,8 @@
-// F005 fixtures: the Mac's Messages database and Contacts as the app reads them, built with node:sqlite in temp
+// F005 and F006 fixtures: the Mac's Messages database and Contacts as the app reads them, built with node:sqlite in temp
 // folders the app is pointed at in place of ~/Library/Messages and ~/Library/Application Support/AddressBook, and the
-// bridge's cloud copy (messages, chats) read as an administrator on the Firestore emulator. Only the tables and
-// columns the app reads are created. No fixture opens the real chat.db or Contacts.
+// bridge's cloud copy (messages, chats) read as an administrator on the Firestore emulator; F006's writers (edits, unsends,
+// receipts, tapbacks, linked replies) are FixtureMessages methods, and storedMatching waits for a stored message's
+// changed fields. Only the tables and columns the app reads are created. No fixture opens the real chat.db or Contacts.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -39,7 +40,8 @@ export type MacFixture = {
  * it has an attachment (cache_has_attachments), its service column when it is not the chat's, and the member who sent
  * it (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
  * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them), and chatLink false to write the
- * row with no chat link yet (no chat_message_join row; addChatLink writes it).
+ * row with no chat link yet (no chat_message_join row; addChatLink writes it), and any other chat.db columns it holds
+ * (writeLinked's reply links).
  */
 type MessageOptions = {
   text: string | null;
@@ -53,7 +55,30 @@ type MessageOptions = {
   readAtMs?: number;
   timeUnit?: AppleTimeUnit;
   chatLink?: boolean;
+  columns?: RowColumns;
 };
+/**
+ * A message's links to earlier ones in its chat: the chat's previous message, which Messages names on most rows
+ * (reply_to_guid), and for an inline reply the message it answers (thread_originator_guid).
+ */
+type MessageLinks = { previous: WrittenMessage; inlineReplyTo?: WrittenMessage };
+/** A tapback's kind, as the cloud copy names it. */
+export type TapbackKind = 'love' | 'like' | 'dislike' | 'laugh' | 'emphasize' | 'question' | 'emoji';
+/** How a tapback addresses its message in associated_message_guid: before its Messages ID ("" for the bare ID). */
+export type TapbackReference = 'p:0/' | 'p:1/' | 'bp:' | '';
+/**
+ * The text of the message a tapback reacts to (its own text quotes it), the tapback's kind (love unless given), how it
+ * addresses its message (p:0/ unless given), its emoji, fromMe, and removed for taking back a tapback of that kind.
+ */
+type TapbackOptions = { quoting: string; kind?: TapbackKind; reference?: TapbackReference; emoji?: string; fromMe?: boolean; removed?: boolean };
+/** The message columns an older macOS's chat.db does not have yet (e.g. date_edited, associated_message_emoji). */
+export type FixtureMessagesOptions = { missingColumns?: string[] };
+/** The message columns an older macOS's chat.db lacks: F006's emoji, edit, unsend and inline-reply columns (F005's stay). */
+export const OLDER_MACOS_MISSING_COLUMNS = ['associated_message_emoji', 'date_edited', 'date_retracted', 'thread_originator_guid'];
+/** An edit's new body (its text column and attributedBody blob) and its edit time (epoch ms). */
+type EditOptions = { text?: string | null; attributedBody?: Uint8Array | null; editedAtMs?: number };
+/** A receipt Messages records on a message row: delivered or read. */
+type Receipt = 'delivered' | 'read';
 /** The unit of chat.db's times: Apple-epoch nanoseconds, or seconds in older rows. */
 export type AppleTimeUnit = 'nanoseconds' | 'seconds';
 /** A value node:sqlite binds to a statement parameter or reads from a column. */
@@ -73,13 +98,25 @@ const MS_PER_SECOND = 1000;
 // chat.style for a one-to-one chat and for a group.
 const ONE_TO_ONE_STYLE = 45;
 const GROUP_STYLE = 43;
-// How Messages writes a group's events (message.item_type, with group_action_type) and a "love" tapback
-// (associated_message_type, pointing at its message through associated_message_guid).
+// How Messages writes a group's events (message.item_type, with group_action_type).
 const MEMBER_ADDED = { item_type: 1, group_action_type: 0 };
 const RENAMED = { item_type: 2 };
 const MEMBER_LEFT = { item_type: 3, group_action_type: 0 };
 const PHOTO_CHANGED = { item_type: 3, group_action_type: 1 };
-const LOVE_TAPBACK = 2000;
+// How Messages writes each tapback kind: its associated_message_type, and the verb its text starts with (the emoji
+// kind's names its emoji). Taking one back is a row of its type plus REMOVED_TAPBACK (3000 to 3006).
+const REMOVED_TAPBACK = 1000;
+const TAPBACKS: Record<TapbackKind, { type: number; verb: (emoji: string) => string }> = {
+  love: { type: 2000, verb: () => 'Loved' },
+  like: { type: 2001, verb: () => 'Liked' },
+  dislike: { type: 2002, verb: () => 'Disliked' },
+  laugh: { type: 2003, verb: () => 'Laughed at' },
+  emphasize: { type: 2004, verb: () => 'Emphasized' },
+  question: { type: 2005, verb: () => 'Questioned' },
+  emoji: { type: 2006, verb: (emoji) => `Reacted ${emoji} to` },
+};
+// The message column each receipt's time is written in.
+const RECEIPT_COLUMNS: Record<Receipt, string> = { delivered: 'date_delivered', read: 'date_read' };
 const CHAT_DB_SCHEMA = `
   CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, service TEXT NOT NULL);
   CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, style INTEGER, service_name TEXT,
@@ -87,7 +124,8 @@ const CHAT_DB_SCHEMA = `
   CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0,
     service TEXT, cache_has_attachments INTEGER DEFAULT 0, is_from_me INTEGER DEFAULT 0, date INTEGER DEFAULT 0, date_delivered INTEGER DEFAULT 0, date_read INTEGER DEFAULT 0,
     error INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, associated_message_guid TEXT,
-    group_title TEXT, group_action_type INTEGER DEFAULT 0, other_handle INTEGER DEFAULT 0);
+    group_title TEXT, group_action_type INTEGER DEFAULT 0, other_handle INTEGER DEFAULT 0, date_edited INTEGER DEFAULT 0, date_retracted INTEGER DEFAULT 0,
+    associated_message_emoji TEXT, thread_originator_guid TEXT, reply_to_guid TEXT);
   CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
   CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER, UNIQUE (chat_id, handle_id));
 `;
@@ -104,15 +142,17 @@ export const GROUP_MEMBER = '+15550001111';
 
 /**
  * The fixture chat.db, kept open for writing as Messages keeps it (WAL mode, so each write also touches chat.db-wal);
- * it writes rows as Messages does: the next ROWID, a new Messages ID and a sent time in Apple-epoch nanoseconds.
+ * it writes rows as Messages does: the next ROWID, a new Messages ID and a sent time in Apple-epoch nanoseconds. Its
+ * message table lacks any missing columns given, as an older macOS's does.
  */
 export class FixtureMessages {
   private readonly db: DatabaseSync;
 
-  constructor(dir: string) {
+  constructor(dir: string, { missingColumns = [] }: FixtureMessagesOptions = {}) {
     this.db = new DatabaseSync(join(dir, 'chat.db'));
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec(CHAT_DB_SCHEMA);
+    for (const column of missingColumns) this.db.exec(`ALTER TABLE message DROP COLUMN ${column}`);
   }
 
   /** A one-to-one chat with this handle on this service, as Messages files it. */
@@ -134,8 +174,22 @@ export class FixtureMessages {
    * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given.
    */
   write(chat: FixtureChat, options: MessageOptions): WrittenMessage {
-    const { text, attributedBody, attachment = false, service = chat.service, fromMe = false, from, sentAtMs, deliveredAtMs, readAtMs, timeUnit = 'nanoseconds', chatLink } = options;
+    const {
+      text,
+      attributedBody,
+      attachment = false,
+      service = chat.service,
+      fromMe = false,
+      from,
+      sentAtMs,
+      deliveredAtMs,
+      readAtMs,
+      timeUnit = 'nanoseconds',
+      chatLink,
+      columns: other,
+    } = options;
     const columns = {
+      ...other,
       text,
       attributedBody: attributedBody ?? null,
       service,
@@ -147,17 +201,67 @@ export class FixtureMessages {
     return this.row(chat, from, columns, { sentAtMs, unit: timeUnit, chatLink });
   }
 
+  /**
+   * Writes a message into this chat as write does, linked as Messages links it: reply_to_guid the previous message's
+   * Messages ID, and thread_originator_guid the answered message's for an inline reply (none for a plain text).
+   */
+  writeLinked(chat: FixtureChat, { previous, inlineReplyTo }: MessageLinks, options: MessageOptions): WrittenMessage {
+    const links = { reply_to_guid: previous.guid, ...(inlineReplyTo === undefined ? {} : { thread_originator_guid: inlineReplyTo.guid }) };
+    return this.write(chat, { ...options, columns: { ...options.columns, ...links } });
+  }
+
+  /**
+   * This message is edited (on the owner's iPhone, say), as Messages records an edit: the row's text and attributedBody
+   * become the new body (each null unless given), and date_edited is set to the edit time, now unless given, in
+   * Apple-epoch nanoseconds. Returns the edit time (epoch ms).
+   */
+  edit({ rowid }: WrittenMessage, { text = null, attributedBody = null, editedAtMs = Date.now() }: EditOptions): number {
+    this.db.prepare('UPDATE message SET text = ?, attributedBody = ?, date_edited = ? WHERE ROWID = ?').run(text, attributedBody, appleTime(editedAtMs, 'nanoseconds'), rowid);
+    return editedAtMs;
+  }
+
+  /**
+   * The owner unsends this message (from their iPhone, say): the row's text and attributedBody are emptied, and the
+   * unsend time, now, is set in date_edited as this macOS writes an unsend, or with retractTime in date_retracted, in
+   * Apple-epoch nanoseconds. Returns the unsend time (epoch ms).
+   */
+  unsend({ rowid }: WrittenMessage, { retractTime = false }: { retractTime?: boolean } = {}): number {
+    const unsentAtMs = Date.now();
+    const column = retractTime ? 'date_retracted' : 'date_edited';
+    this.db.prepare(`UPDATE message SET text = NULL, attributedBody = NULL, ${column} = ? WHERE ROWID = ?`).run(appleTime(unsentAtMs, 'nanoseconds'), rowid);
+    return unsentAtMs;
+  }
+
+  /**
+   * Messages records this message delivered (date_delivered) or read (date_read) at this time, now unless given, in
+   * Apple-epoch nanoseconds, or with null sets that time back to unset (0). Returns the receipt time (epoch ms), or null.
+   */
+  markReceipt(message: WrittenMessage, receipt: Receipt, atMs?: number): number;
+  markReceipt(message: WrittenMessage, receipt: Receipt, atMs: null): null;
+  markReceipt({ rowid }: WrittenMessage, receipt: Receipt, atMs: number | null = Date.now()): number | null {
+    this.db.prepare(`UPDATE message SET ${RECEIPT_COLUMNS[receipt]} = ? WHERE ROWID = ?`).run(appleTime(atMs ?? undefined, 'nanoseconds'), rowid);
+    return atMs;
+  }
+
   /** Messages adds this message's chat link (its chat_message_join row), as for one written with no chat link yet. */
   addChatLink(chat: FixtureChat, { rowid, sentAtMs }: WrittenMessage): void {
     this.db.prepare('INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)').run(chat.rowid, rowid, appleTime(sentAtMs, 'nanoseconds'));
   }
 
   /**
-   * This member "loves" that message with a tapback: a row attached to the message by its Messages ID, whose text
-   * quotes the message's (targetText) as Messages writes it.
+   * This member (or with fromMe the owner, on whose row Messages still sets the member's handle) reacts to that message
+   * with a tapback of this kind (love unless given): a row attached to the message by its Messages ID after the
+   * reference (p:0/ unless given), with its emoji for the emoji kind, whose text quotes the message's (quoting) as
+   * Messages writes it; with removed, the row that takes back this member's tapback of that kind.
    */
-  tapback(chat: FixtureChat, from: string, target: WrittenMessage, targetText: string): WrittenMessage {
-    const columns = { text: `Loved \u201c${targetText}\u201d`, associated_message_type: LOVE_TAPBACK, associated_message_guid: `p:0/${target.guid}` };
+  tapback(chat: FixtureChat, from: string, target: WrittenMessage, options: TapbackOptions): WrittenMessage {
+    const { quoting, kind = 'love', reference = 'p:0/', emoji, fromMe = false, removed = false } = options;
+    const columns = {
+      ...tapbackColumns(kind, quoting, emoji, removed),
+      is_from_me: fromMe ? 1 : 0,
+      associated_message_guid: `${reference}${target.guid}`,
+      ...(emoji === undefined ? {} : { associated_message_emoji: emoji }),
+    };
     return this.row(chat, from, columns);
   }
 
@@ -255,15 +359,23 @@ export class FixtureMessages {
   }
 }
 
+// How Messages writes a tapback of this kind, or with removed the row taking one back: its associated_message_type,
+// and its text, which quotes its message's.
+function tapbackColumns(kind: TapbackKind, quoting: string, emoji: string | undefined, removed: boolean): RowColumns {
+  const { type, verb } = TAPBACKS[kind];
+  if (removed) return { associated_message_type: type + REMOVED_TAPBACK, text: `Removed a tapback from \u201c${quoting}\u201d` };
+  return { associated_message_type: type, text: `${verb(emoji ?? '')} \u201c${quoting}\u201d` };
+}
+
 /**
- * Runs the body on a fresh fixture Mac (Messages, Contacts and app data in temp folders) and deletes it however the
- * body ends.
+ * Runs the body on a fresh fixture Mac (Messages, Contacts and app data in temp folders), its chat.db without any
+ * missing columns given, and deletes it however the body ends.
  */
-export async function withMacFixture(body: (mac: MacFixture) => Promise<void>): Promise<void> {
+export async function withMacFixture(body: (mac: MacFixture) => Promise<void>, options: FixtureMessagesOptions = {}): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'daemon-mac-'));
   const [messagesDir, contactsDir, userDataDir] = ['Messages', 'AddressBook', 'userData'].map((name) => join(root, name)) as [string, string, string];
   for (const dir of [messagesDir, contactsDir, userDataDir]) mkdirSync(dir);
-  const messages = new FixtureMessages(messagesDir);
+  const messages = new FixtureMessages(messagesDir, options);
   const contacts = new FixtureContacts(contactsDir);
   try {
     await body({ messages, contacts, appOptions: { messageSync: { messagesDir, contactsDir, userDataDir } } });
@@ -399,6 +511,43 @@ function appleTime(epochMs: number | undefined, unit: AppleTimeUnit): bigint {
   if (epochMs === undefined) return 0n;
   const sinceEpochMs = epochMs - APPLE_EPOCH_MS;
   return unit === 'seconds' ? BigInt(Math.floor(sinceEpochMs / MS_PER_SECOND)) : BigInt(sinceEpochMs) * NS_PER_MS;
+}
+
+/**
+ * How a wait for a stored message is bounded: updatedAt past this earlier document's, and the budget (the sync budget
+ * unless given).
+ */
+type StoredWait = { before?: SyncedDocument; budgetMs?: number };
+
+/**
+ * The stored message once it holds these fields (as toMatchObject reads them) and, given how it was stored before, an
+ * updatedAt past that one's, failing if that is not within the budget of `sinceMs`.
+ */
+export function storedMatching(guid: string, fields: SyncedDocument, sinceMs: number, { before, budgetMs = SYNC_BUDGET_MS }: StoredWait = {}): Promise<SyncedDocument> {
+  return vi.waitFor(
+    async () => {
+      const document = (await cloudCopy('messages')).get(guid);
+      expect(document).toMatchObject(fields);
+      if (before !== undefined) expect(updatedAtMs(document as SyncedDocument)).toBeGreaterThan(updatedAtMs(before));
+      return document as SyncedDocument;
+    },
+    { timeout: remainingBudgetMs(sinceMs, budgetMs), interval: CLOUD_COPY_POLL_MS },
+  );
+}
+
+/** The stored message once it holds this text, failing if it does not within the sync budget of `sinceMs`. */
+export function storedWithText(guid: string, text: string | null, sinceMs: number, wait?: StoredWait): Promise<SyncedDocument> {
+  return storedMatching(guid, { text }, sinceMs, wait);
+}
+
+/** A stored message's updatedAt, in epoch ms. */
+function updatedAtMs(document: SyncedDocument): number {
+  return (document['updatedAt'] as Date).getTime();
+}
+
+/** These fields of a stored message, for comparing a chosen set of them before and after. */
+export function fieldsOf(document: SyncedDocument | undefined, fields: string[]): SyncedDocument {
+  return Object.fromEntries(fields.map((field) => [field, document?.[field]]));
 }
 
 /** Asserts this value is a stored time within [fromMs, toMs]. */

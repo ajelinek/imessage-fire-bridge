@@ -1,34 +1,39 @@
 // The bridge's one tRPC router (D04), mounted at /trpc behind the Mac app's bearer check and the API-version check
 // (index.ts). Procedures get the verified token's { uid, clientId } as context and take zod-checked input. Error
 // answers never echo input: the formatter keeps only the error's code. F005 adds sync.pushMessages: the Mac's new
-// chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write.
+// chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write; F006
+// adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and retractedAt;
+// a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same
+// write (message-store.ts).
 import { initTRPC } from '@trpc/server';
-import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import { MAX_MESSAGES_PER_CALL, MAX_TEXT_LENGTH } from './api-contract.js';
-import { db } from './firebase.js';
+import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from './api-contract.js';
+import { storeMessages, type Stored } from './message-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
 export type Context = { uid: string; clientId: string };
 export type PushMessagesInput = z.infer<typeof pushMessagesInput>;
 export type SyncedMessage = PushMessagesInput['messages'][number];
 export type SyncedChat = PushMessagesInput['chats'][number];
+export type SyncedUpdate = NonNullable<PushMessagesInput['updates']>[number];
+export type SyncedReaction = NonNullable<PushMessagesInput['reactions']>[number];
+/** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
+export type PushMessagesResult = Stored;
 
-// Far above any group chat's member count.
-const MAX_PARTICIPANTS = 200;
-// The schema version of the messages and chats documents (D03).
-const SCHEMA_VERSION = 1;
+// A string within a limit in UTF-16 code units (String.length), as api-contract.ts and the app measure it: zod's max
+// counts code points, which lets a string of astral characters through at up to twice the limit.
+const utf16Max = (max: number) => z.string().refine((value) => value.length <= max);
 // Firestore document ids: never a path separator.
-const documentId = z
-  .string()
-  .min(1)
-  .max(1_500)
+const documentId = utf16Max(MAX_DOCUMENT_ID_LENGTH)
+  .refine((id) => id.length > 0)
   .refine((id) => !id.includes('/'));
-const handle = z.string().min(1).max(320);
-const name = z.string().max(1_000).nullable();
+const handle = utf16Max(MAX_HANDLE_LENGTH).refine((value) => value.length > 0);
+const name = utf16Max(MAX_NAME_LENGTH).nullable();
 const service = z.enum(['iMessage', 'SMS', 'MMS', 'RCS']);
 // Times are epoch milliseconds; null when chat.db has none.
-const epochMs = z.number().int().nonnegative().nullable();
+const time = z.number().int().nonnegative();
+const epochMs = time.nullable();
+const text = utf16Max(MAX_TEXT_LENGTH).nullable();
 const message = z.object({
   messageGuid: documentId,
   chatGuid: documentId,
@@ -37,11 +42,15 @@ const message = z.object({
   senderHandle: handle.nullable(),
   senderName: name,
   service,
-  text: z.string().max(MAX_TEXT_LENGTH).nullable(),
+  text,
   isOtp: z.boolean(),
   sentAt: epochMs,
   deliveredAt: epochMs,
   readAt: epochMs,
+  editedAt: epochMs.optional(),
+  retractedAt: epochMs.optional(),
+  // The Messages ID of the message an inline reply answers (F006); set once, at insert, and never updated.
+  replyToGuid: documentId.nullable().optional(),
   error: z.number().int(),
 });
 const chat = z.object({
@@ -53,12 +62,48 @@ const chat = z.object({
   participantHandles: z.array(handle).max(MAX_PARTICIPANTS),
   lastMessageAt: epochMs,
 });
-const pushMessagesInput = z.object({
-  messages: z.array(message).min(1).max(MAX_MESSAGES_PER_CALL),
-  chats: z.array(chat).max(MAX_MESSAGES_PER_CALL),
-  // True when the Mac couldn't read its Contacts for this call, so its null names are unknown (absent: false).
-  namesUnknown: z.boolean().optional(),
-});
+// A stored message's current state, as the Mac read it after the message changed (F006): at least one of its fields
+// (an unsend carries no editedAt, and nothing clears a stored editedAt, retractedAt, deliveredAt or readAt).
+const update = z
+  .object({
+    messageGuid: documentId,
+    text: text.optional(),
+    isOtp: z.boolean().optional(),
+    editedAt: time.optional(),
+    retractedAt: time.optional(),
+    deliveredAt: time.optional(),
+    readAt: time.optional(),
+  })
+  .refine(({ messageGuid: _id, ...fields }) => Object.values(fields).some((value) => value !== undefined));
+// A tapback on a stored message (F006): who sent it ("me" for the owner, else their handle), its type, its emoji (only,
+// and always, for the emoji type), when it was sent, and removed when it takes back its sender's tapback of that type
+// (and emoji).
+const reaction = z
+  .object({
+    messageGuid: documentId,
+    from: handle,
+    type: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji']),
+    emoji: utf16Max(MAX_EMOJI_LENGTH)
+      .refine((emoji) => emoji.length > 0)
+      .optional(),
+    at: time,
+    removed: z.literal(true).optional(),
+  })
+  .refine(({ type, emoji }) => (type === 'emoji') === (emoji !== undefined));
+// A call carries at least one item, and at most MAX_MESSAGES_PER_CALL of every kind together.
+const pushMessagesInput = z
+  .object({
+    messages: z.array(message).max(MAX_MESSAGES_PER_CALL).default([]),
+    updates: z.array(update).max(MAX_MESSAGES_PER_CALL).optional(),
+    reactions: z.array(reaction).max(MAX_MESSAGES_PER_CALL).optional(),
+    chats: z.array(chat).max(MAX_MESSAGES_PER_CALL),
+    // True when the Mac couldn't read its Contacts for this call, so its null names are unknown (absent: false).
+    namesUnknown: z.boolean().optional(),
+  })
+  .refine(({ messages, updates = [], reactions = [] }) => {
+    const items = messages.length + updates.length + reactions.length;
+    return items > 0 && items <= MAX_MESSAGES_PER_CALL;
+  });
 
 const t = initTRPC.context<Context>().create({
   // Only the code leaves the bridge: a zod issue or a Firestore error can quote the input (text, handles, GUIDs).
@@ -69,66 +114,12 @@ export const appRouter = t.router({
   sync: t.router({
     pushMessages: t.procedure.input(pushMessagesInput).mutation(async ({ input, ctx }) => {
       const stored = await storeMessages(input);
-      console.log(`sync pushed: messages=${input.messages.length} chats=${input.chats.length} client=${ctx.clientId}`);
-      return { stored };
+      const [updates, reactions] = [input.updates?.length ?? 0, input.reactions?.length ?? 0];
+      const { updated, reacted, dropped } = stored;
+      console.log(`sync pushed: messages=${input.messages.length} chats=${input.chats.length} client=${ctx.clientId} updates=${updates} reactions=${reactions} updated=${updated} reacted=${reacted} dropped=${dropped}`);
+      return stored;
     }),
   }),
 });
 
 export type AppRouter = typeof appRouter;
-
-// One read of the messages already stored (and, when the names are unknown, of the call's chats), then one batched
-// write (all or nothing): each message not yet stored is created, so a replay writes nothing and keeps its updatedAt;
-// each chat is merged with only the fields F005 owns.
-async function storeMessages({ messages, chats, namesUnknown = false }: PushMessagesInput): Promise<number> {
-  const refs = messages.map(({ messageGuid }) => db.collection('messages').doc(messageGuid));
-  const chatRefs = namesUnknown ? chats.map(({ chatGuid }) => db.collection('chats').doc(chatGuid)) : [];
-  const read = await db.getAll(...refs, ...chatRefs);
-  const existing = read.slice(0, refs.length);
-  const storedChats = read.slice(refs.length);
-  const batch = db.batch();
-  const created = new Set<string>();
-  existing.forEach((snapshot, index) => {
-    const pushed = messages[index];
-    if (snapshot.exists || pushed === undefined || created.has(pushed.messageGuid)) return;
-    created.add(pushed.messageGuid);
-    batch.create(snapshot.ref, messageDocument(pushed));
-  });
-  chats.forEach((pushed, index) => {
-    batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withStoredNames(pushed, storedChats[index])), { merge: true });
-  });
-  await batch.commit();
-  return created.size;
-}
-
-function messageDocument({ messageGuid: _id, sentAt, deliveredAt, readAt, ...fields }: SyncedMessage) {
-  return {
-    ...fields,
-    sentAt: timestamp(sentAt),
-    deliveredAt: timestamp(deliveredAt),
-    readAt: timestamp(readAt),
-    updatedAt: FieldValue.serverTimestamp(),
-    schemaVersion: SCHEMA_VERSION,
-  };
-}
-
-// While the Mac can't read its Contacts, a chat already stored keeps the names stored for it: each participant's stored
-// name (null for a handle not stored yet) and a one-to-one chat's displayName (a group's comes from chat.db).
-function withStoredNames(pushed: SyncedChat, stored: DocumentSnapshot | undefined): SyncedChat {
-  if (stored === undefined || !stored.exists) return pushed;
-  const { participants = [], displayName = null } = stored.data() as Partial<Pick<SyncedChat, 'participants' | 'displayName'>>;
-  const names = new Map(participants.map(({ handle, name }) => [handle, name]));
-  return {
-    ...pushed,
-    displayName: pushed.isGroup ? pushed.displayName : displayName,
-    participants: pushed.participants.map(({ handle }) => ({ handle, name: names.get(handle) ?? null })),
-  };
-}
-
-function chatDocument({ chatGuid: _id, lastMessageAt, ...fields }: SyncedChat) {
-  return { ...fields, lastMessageAt: timestamp(lastMessageAt), syncedAt: FieldValue.serverTimestamp(), schemaVersion: SCHEMA_VERSION };
-}
-
-function timestamp(epochMs: number | null): Timestamp | null {
-  return epochMs === null ? null : Timestamp.fromMillis(epochMs);
-}

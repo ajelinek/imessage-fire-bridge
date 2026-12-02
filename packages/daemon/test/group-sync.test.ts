@@ -30,7 +30,7 @@ test('a group chat lists each person by their Contacts name, and its renames, ph
       // When, in "Hiking Crew", these happen in order.
       const trailhead = mac.messages.write(chat, { from: BOB, text: 'Trailhead at 8?' });
       const events = [
-        mac.messages.tapback(chat, JANE, trailhead, 'Trailhead at 8?'),
+        mac.messages.tapback(chat, JANE, trailhead, { quoting: 'Trailhead at 8?' }),
         mac.messages.changePhoto(chat, JANE),
         mac.messages.addMember(chat, BOB, JOINER),
         mac.messages.leave(chat, JOINER),

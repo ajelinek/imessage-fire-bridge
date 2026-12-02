@@ -6,8 +6,6 @@
 // chat link is written, or until the app's wait for a chat link (shortened for the test) passes, when it is skipped and
 // counted in the app's log (TS022). The Mac is a fixture (sync-call-record's TSM004 setup, with the safety poll
 // lengthened beyond the scenario); the cloud copy is read and written as an administrator.
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { writeFirestoreDocument } from '../../function/test/support.js';
@@ -21,12 +19,21 @@ import {
   SYNC_BUDGET_MS,
   syncedWithinBudget,
   withCloudCopyReader,
-  withRestartedApp,
   type CloudCopyReader,
   type SyncedDocument,
   type WrittenMessage,
 } from './support.js';
-import { appTestCredential, sendSyncCall, withRecordedLinkedApp, type RecordedLinkedApp, type SyncCredential } from './sync-call-record.js';
+import {
+  ANSWERED_STATUS,
+  appTestCredential,
+  REPLAY_BUDGET_MS,
+  resendLastSyncCall,
+  rewindWatermark,
+  stopAndStart,
+  withRecordedLinkedApp,
+  type RecordedLinkedApp,
+  type SyncCredential,
+} from './sync-call-record.js';
 
 /** The three texts as written, in order: "One", "Two" and "Three". */
 type Texts = [one: WrittenMessage, two: WrittenMessage, three: WrittenMessage];
@@ -37,11 +44,6 @@ type Unfiled = { unfiled: WrittenMessage; filed: WrittenMessage };
 /** One row of @TS022's examples: the resolution, run once both texts are held back, and its Thens. */
 type Resolution = { resolution: string; run: (setup: RecordedLinkedApp, texts: Unfiled, reader: CloudCopyReader) => Promise<void> };
 
-// The app's watermark file in its data folder (sync.ts): the bridge it belongs to and the last ROWID the bridge
-// confirmed.
-const WATERMARK_FILE = 'message-sync.json';
-// The restarted app has signed in again and replayed its pass within this long.
-const REPLAY_BUDGET_MS = 15_000;
 // Linking and either scenario's steps (TS021's restart and replayed pass; TS022's 5-second hold and chat-link wait),
 // with room to spare.
 const TEST_TIMEOUT_MS = 60_000;
@@ -59,33 +61,29 @@ const CHAT_LINK_WAIT_MARGIN_MS = 2_000;
 // The app's main process stops, its watermark file is set back to before "One", and it is started again: its pass
 // sends what is left after that watermark ("Two" and "Three", with their chat) once more.
 async function restartFromBeforeOne({ launched, keychain, options, syncCalls }: RecordedLinkedApp, [one, two, three]: Texts, following: () => Promise<void>): Promise<void> {
-  await launched.app.stop();
-  const path = join(options.messageSync.userDataDir, WATERMARK_FILE);
-  const saved = JSON.parse(readFileSync(path, 'utf8')) as { baseUrl: string; rowid: number };
-  expect(saved.rowid).toBe(three.rowid);
-  writeFileSync(path, JSON.stringify({ ...saved, rowid: one.rowid - 1 }));
   const callsBefore = syncCalls.calls.length;
-  await withRestartedApp(
-    keychain,
-    async (restarted) => {
-      await restarted.app.start();
-      await vi.waitFor(() => expect(syncCalls.calls.slice(callsBefore)).toContainEqual(expect.objectContaining({ rowids: [two.rowid, three.rowid], status: 200 })), {
-        timeout: REPLAY_BUDGET_MS,
-        interval: CLOUD_COPY_POLL_MS,
-      });
-      await following();
+  await stopAndStart(
+    { launched, keychain, options },
+    {
+      async whilePaused() {
+        rewindWatermark(options, { expected: three.rowid, to: one.rowid - 1 });
+      },
+      async resumed() {
+        await vi.waitFor(
+          () => expect(syncCalls.calls.slice(callsBefore)).toContainEqual(expect.objectContaining({ rowids: [two.rowid, three.rowid], status: ANSWERED_STATUS })),
+          { timeout: REPLAY_BUDGET_MS, interval: CLOUD_COPY_POLL_MS },
+        );
+        await following();
+      },
     },
-    options,
   );
 }
 
 // The body of the app's last sync call (the one that carried all three texts) is sent again, unchanged, with the app's
 // test token.
 async function resendLastCall({ syncCalls, credential }: RecordedLinkedApp & { credential: SyncCredential }, texts: Texts, following: () => Promise<void>): Promise<void> {
-  const last = syncCalls.calls.at(-1);
+  const last = await resendLastSyncCall(syncCalls, credential);
   expect(last?.rowids).toEqual(texts.map(({ rowid }) => rowid));
-  const response = await sendSyncCall(credential, last?.body ?? '');
-  expect(response.status).toBe(200);
   await following();
 }
 

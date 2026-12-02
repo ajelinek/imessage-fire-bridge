@@ -181,9 +181,9 @@
 Items marked **(discuss)** need a conversation with the owner before the component designs start.
 
 - [x] **Menu-bar shell** (owner, 2026-11-29): Electron, built from source. No signed releases.
-- [ ] **`chat.db` change detection**: An FSEvents watcher on `chat.db-wal` with a periodic catch-up poll (recommended), or fixed-interval polling. Settle it in the daemon design.
+- [x] **`chat.db` change detection** (F005, F006, 2026-12-01): Watches on `chat.db` and `chat.db-wal` with a safety poll and a wake trigger (F005) find new rows. A change cursor with a 24-hour overlap finds edits, unsends and receipts on rows already read (F006).
 - [x] **Sleep behaviour** (owner, 2026-11-29): A settings toggle holds a power assertion (`powerSaveBlocker`) while sends are pending. Off by default.
 - [x] **Firebase sign-in on the function's domain** (F001, 2026-11-30): A Firebase Hosting rewrite (`<project>.web.app/**` → `api`) gives the function a domain root for OAuth discovery, and `web.app` is an authorized domain by default. See D04 §1.
 - [ ] **Node `search()` support**: Confirm that the Admin SDK version exposes the Pipeline `search()` stage, then pin that version.
 - [x] **OAuth facade details** (F001, 2026-11-30): The SDK auth router works on a stateless function, with DCR clients in Firestore and JWT codes and tokens. SDK 1.32.2 has no server-side CIMD support, so the function fetches CIMD documents itself. Claude.ai connects through CIMD. Gaps and the v2 SDK move are in D04 §6.
-- [ ] **Decoder port**: Port `attributedBody` and typedstream decoding from the Python plugin, or adopt an existing Node library after review. Settle it with fixture parity tests in the daemon design.
+- [x] **Decoder port** (F005, 2026-12-01): The `attributedBody` decoder is ported from the iphone plugin into the daemon (`attributed-body.ts`), covering the common single-string case.
