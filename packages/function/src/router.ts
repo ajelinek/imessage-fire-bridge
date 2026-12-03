@@ -12,6 +12,8 @@
 // recent first (all, or a person's), and a chat's thread, page by page from the cloud copy (message-reads.ts), one-time
 // codes left out. Its procedures are what the MCP read tools call (mcp.ts). F010 adds the search procedures to it: the
 // messages with a query's words (by chat, sender or sent time), newest first, and the chats by name (message-search.ts).
+// F011 adds read.messagesSince: the messages stored after an opaque cursor, in chat.db ROWID order, a page at a time,
+// one-time codes left out; a cursor from before a rebuild (sync.wipe increments syncEpoch) is stale (message-reads.ts).
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -27,7 +29,7 @@ import {
   MAX_PARTICIPANTS,
   MAX_TEXT_LENGTH,
 } from './api-contract.js';
-import { listChats, readThread } from './message-reads.js';
+import { CURSOR_PATTERN, listChats, messagesSince, readThread } from './message-reads.js';
 import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 
@@ -43,6 +45,7 @@ export type ListChatsInput = z.infer<typeof listChatsInput>;
 export type ReadThreadInput = z.infer<typeof readThreadInput>;
 export type SearchMessagesInput = z.infer<typeof searchMessagesInput>;
 export type SearchChatsInput = z.infer<typeof searchChatsInput>;
+export type MessagesSinceInput = z.infer<typeof messagesSinceInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -155,6 +158,8 @@ const pageSize = (max: number, size: number) => z.number().int().min(1).max(max)
 export const listChatsInput = z.object({ person: handle.optional(), limit: pageSize(MAX_CHATS_PER_PAGE, CHATS_PER_PAGE), before: documentId.optional() });
 // A chat's thread, newest page first: the page before the message `before` (the previous page's nextBefore).
 export const readThreadInput = z.object({ chatGuid: documentId, limit: pageSize(MAX_MESSAGES_PER_PAGE, MESSAGES_PER_PAGE), before: documentId.optional() });
+// The messages stored since a cursor (F011): the page after `cursor` (a previous call's), or a starting cursor without one.
+export const messagesSinceInput = z.object({ cursor: z.string().regex(CURSOR_PATTERN).optional(), limit: pageSize(MAX_MESSAGES_PER_PAGE, MESSAGES_PER_PAGE) });
 
 // A search (F010): a query with a word in it, within a length; at most this many hits per call, this many unless the
 // call asks for fewer.
@@ -201,12 +206,14 @@ export const appRouter = t.router({
       return { deleted: messages + chats, done };
     }),
   }),
-  // A read names no other collection than chats and messages; an unknown chat or page start is NOT_FOUND.
+  // A read names no other collection than chats and messages (and system/settings, for the syncEpoch); an unknown chat or
+  // page start is NOT_FOUND.
   read: t.router({
     listChats: t.procedure.input(listChatsInput).query(async ({ input }) => (await listChats(input)) ?? notFound()),
     thread: t.procedure.input(readThreadInput).query(async ({ input }) => (await readThread(input)) ?? notFound()),
     searchMessages: t.procedure.input(searchMessagesInput).query(({ input }) => searchMessages(input)),
     searchChats: t.procedure.input(searchChatsInput).query(({ input }) => searchChats(input)),
+    messagesSince: t.procedure.input(messagesSinceInput).query(({ input }) => messagesSince(input)),
   }),
 });
 
