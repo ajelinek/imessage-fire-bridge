@@ -2,7 +2,8 @@
 // disabled cloud-copy line (a history load's percent, a rebuild's phase and progress or an unfinished one resuming, or
 // up to date), the disabled prompt line while a rebuild is recommended (TS007), "Rebuild Cloud Copy…" (disabled while
 // a rebuild runs, so enabled during a plain load), and the "Rebuild Schedule" submenu of radio items, the saved choice
-// selected, each enabled at all times (also during loads and rebuilds). Outside Linked, only a disabled line saying an
+// selected, each enabled at all times (also during loads and rebuilds), and last (F008) "Attachment Captioning…", which
+// opens the Captioning window and is enabled at all times. Outside Linked, only a disabled line saying an
 // unfinished rebuild resumes when linked (TS014). Pure, so each state is tested without Electron; menu.ts places them.
 import type { MenuItemConstructorOptions } from 'electron';
 import type { CloudCopyView } from './history-state.js';
@@ -33,6 +34,7 @@ export function cloudCopyItems(view: CloudCopySection | undefined, intents: Menu
     ...(view.rebuildRecommended ? [{ label: REBUILD_PROMPT, enabled: false }] : []),
     { label: 'Rebuild Cloud Copy…', enabled: !rebuilding, click: () => intents.rebuild() },
     { label: 'Rebuild Schedule', submenu: scheduleItems(view.schedule ?? DEFAULT_SCHEDULE, intents) },
+    { label: 'Attachment Captioning…', click: () => intents.openCaptioning() },
   ];
 }
 

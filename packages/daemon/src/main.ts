@@ -1,18 +1,26 @@
 // Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu follows the
 // core's status, its cloud-copy view (outside Linked only an unfinished rebuild) and, while linked, its connected-apps
-// view and the rebuild schedule chosen. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement,
-// set when scripts/build-app.mjs packages the app.
+// view and the rebuild schedule chosen. F008 adds the app's one window, the Captioning window (captioning-window.ts
+// holds its controller): small, not resizable, centered and brought to the front, its page (renderer/captioning.html)
+// in a sandbox with context isolation and no Node, given only its preload's two functions, kept from navigating or
+// opening other windows; closing it never quits the app or stops sync. The Dock icon is hidden by LSUIElement, set
+// when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { app, dialog, Menu, nativeImage, net, powerMonitor, shell, Tray, type NativeImage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, shell, Tray, type NativeImage } from 'electron';
 import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
+import { CaptioningWindow, type CaptioningWindowView } from './captioning-window.js';
 import { consoleLogger, failureLine } from './logger.js';
 import { MENU_ICON_FILES, menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
 
 let tray: Tray | undefined;
+// The Captioning window's size, in points.
+const CAPTIONING_WINDOW_SIZE = { width: 440, height: 380 };
 
+// The app lives in the menu bar: closing its only window (Captioning) leaves it running and syncing (D10).
+app.on('window-all-closed', () => {});
 void app.whenReady().then(start);
 
 async function start(): Promise<void> {
@@ -31,6 +39,7 @@ async function start(): Promise<void> {
       power: powerMonitor,
     },
   });
+  const captioning = new CaptioningWindow({ setting: () => core.captioning, createWindow: captioningWindow, ipc: ipcMain });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),
     signIn: () => void core.signIn().catch(logFailure('sign in')),
@@ -43,6 +52,7 @@ async function start(): Promise<void> {
       core.rebuildSchedule?.choose(schedule);
       show();
     },
+    openCaptioning: () => captioning.open(),
   };
   const show = () => showMenu(core, intents);
   core.onStatus(show);
@@ -80,6 +90,39 @@ function showMenu(core: BridgeApp, intents: MenuIntents): void {
 async function confirm(alert: ConfirmAlert): Promise<number> {
   app.focus({ steal: true });
   return (await dialog.showMessageBox(alert)).response;
+}
+
+// The Captioning window, as its controller uses it: shown centered and focused once its page is ready to show, its
+// page sandboxed with only its preload, never navigating away or opening another window.
+function captioningWindow(): CaptioningWindowView {
+  const window = new BrowserWindow({
+    ...CAPTIONING_WINDOW_SIZE,
+    title: 'Attachment Captioning',
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    center: true,
+    show: false,
+    webPreferences: { preload: join(import.meta.dirname, 'captioning-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  const { webContents } = window;
+  webContents.on('will-navigate', (event) => event.preventDefault());
+  webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const bringToFront = (): void => {
+    app.focus({ steal: true });
+    window.show();
+    window.focus();
+  };
+  window.once('ready-to-show', bringToFront);
+  void window.loadFile(join(app.getAppPath(), 'renderer', 'captioning.html')).catch(logFailure('opening the Captioning window'));
+  return {
+    send: (channel, snapshot) => webContents.send(channel, snapshot),
+    focus: bringToFront,
+    isFrom: (sender) => sender === webContents,
+    onReady: (listener) => webContents.on('did-finish-load', listener),
+    onClosed: (listener) => window.on('closed', listener),
+  };
 }
 
 // The icons ship in the package's assets folder, Electron's app path both unpackaged and inside the .app.

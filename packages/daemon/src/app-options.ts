@@ -44,7 +44,8 @@ export type AppOptions = {
   confirm: (alert: ConfirmAlert) => Promise<number>;
   /**
    * Where live message sync reads the Mac's Messages and Contacts and keeps its watermark (F005), with its safety-poll,
-   * call-timeout and chat-link-wait timings and the system's power events; no sync when omitted.
+   * call-timeout, chat-link-wait and (F008) caption-wait timings, the captioner's search path and the system's power
+   * events; no sync when omitted. Its data folder also holds the owner's captioning choice (F008).
    */
   messageSync?: MessageSyncPaths;
 };

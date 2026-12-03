@@ -1,5 +1,6 @@
 // The Firestore emulator's REST API as the Admin SDK would use it: the bridge's client records (`oauthClients`),
-// outbox and single-use code markers, and plain document writes, listings and deletes.
+// outbox and single-use code markers, and plain document writes, listings and deletes, and (F008) the database's
+// collection ids.
 import { createHash } from 'node:crypto';
 import { BRIDGE_DATABASE_ID, PROJECT_ID } from '../src/web-config.js';
 import { jwtPayload } from './token-copies.js';
@@ -96,6 +97,17 @@ export function clientRecordId(clientId: string): string {
 
 function clientRecordPath(clientId: string): string {
   return `oauthClients/${clientRecordId(clientId)}`;
+}
+
+/** The id of every top-level collection in the bridge's database (F008 TS009: every collection is searched). */
+export async function collectionIds(): Promise<string[]> {
+  const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}:listCollectionIds`, {
+    method: 'POST',
+    headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' },
+    body: JSON.stringify({ pageSize: RECORD_PAGE_SIZE }),
+  });
+  if (!response.ok) throw new Error(`firestore emulator listCollectionIds failed: ${response.status}`);
+  return ((await response.json()) as { collectionIds?: string[] }).collectionIds ?? [];
 }
 
 /**

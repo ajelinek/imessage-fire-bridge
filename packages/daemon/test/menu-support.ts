@@ -3,7 +3,8 @@
 // choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it (or
 // anything else read from the menu then), whether "Rebuild Cloud Copy…" can be chosen, the "Rebuild Schedule" submenu
 // with its selected choice, the cloud-copy section's lines, whether the rebuild prompt line shows, and the line outside
-// Linked while a rebuild is unfinished.
+// Linked while a rebuild is unfinished; and (F008) the Linked menu's "Attachment Captioning…" item, last in the
+// cloud-copy section.
 // support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
@@ -24,6 +25,7 @@ const NO_INTENTS: MenuIntents = {
   revoke: () => {},
   rebuild: () => {},
   setRebuildSchedule: () => {},
+  openCaptioning: () => {},
 };
 /** The "Rebuild Schedule" submenu's choices (F007), in order. */
 export type ScheduleChoice = (typeof SCHEDULE_CHOICES)[number];
@@ -38,6 +40,8 @@ export function scheduleSubmenu(selected: ScheduleChoice): MenuLine[] {
 export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = scheduleSubmenu('Off');
 /** The Linked menu's rebuild item (F007). */
 export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
+/** The Linked menu's item that opens the Captioning window (F008), last in the cloud-copy section. */
+export const CAPTIONING_ITEM = 'Attachment Captioning…';
 /** The cloud-copy line once the cloud copy is up to date (F007). */
 export const UP_TO_DATE = 'Cloud copy up to date';
 /** The cloud-copy line while a rebuild removes the old copy (F007); a count of documents removed may follow. */
@@ -52,11 +56,12 @@ export const REMOVED_LINE = /^Rebuilding: removing old copy… ([\d,]+) removed$
 export function numberShown(line: string | undefined, pattern: RegExp): number {
   return Number((pattern.exec(line ?? '')?.[1] ?? 'NaN').replaceAll(',', ''));
 }
-/** The Linked menu's cloud-copy section when the cloud copy is up to date (F007), after the Bridge line's separator. */
+/** The Linked menu's cloud-copy section when the cloud copy is up to date (F007, F008), after the Bridge line's separator. */
 export const UP_TO_DATE_LINES: MenuLine[] = [
   { line: UP_TO_DATE, canBeChosen: false },
   { line: REBUILD_ITEM, canBeChosen: true },
   { line: SCHEDULE_ITEM, canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
+  { line: CAPTIONING_ITEM, canBeChosen: true },
 ];
 // The cloud-copy line's texts (F007): a history load's percent, a rebuild's phase and progress, an unfinished rebuild
 // resuming, or up to date.
@@ -124,9 +129,9 @@ export function clickMenuItem(item: MenuItemConstructorOptions | undefined): voi
 
 /**
  * Clicks the enabled menu item with this label (given `submenuItem`, that item in its submenu), as the owner would;
- * resolves once the app has acted on it.
+ * resolves once the app has acted on it. "Attachment Captioning…" (F008) opens the window the test gives, if any.
  */
-export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string): Promise<void> {
+export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string, captioningWindow?: { open(): void }): Promise<void> {
   const actions: Promise<void>[] = [];
   const { items } = currentMenu(app, {
     ...NO_INTENTS,
@@ -137,6 +142,7 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
     revoke: (connected) => actions.push(app.revoke(connected)),
     rebuild: () => actions.push(app.rebuild()),
     setRebuildSchedule: (schedule) => app.rebuildSchedule?.choose(schedule),
+    openCaptioning: () => captioningWindow?.open(),
   });
   const item = enabledItem(items, label);
   clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));

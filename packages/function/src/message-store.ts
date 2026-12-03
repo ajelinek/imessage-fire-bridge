@@ -3,8 +3,11 @@
 // merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks' reactions into messages already stored,
 // or into the create of a message the same call stores; a chat merge keeps the later lastMessageAt (F007), so a
 // replayed history never moves it back. Also a rebuild's wipe (F007): one call's batched delete of messages, then chats.
-// Nothing here logs.
+// F008: a message's stored text is its body with its attachments' captions (api-contract.ts's textWithCaptions), at
+// create and on an edit (from its stored attachments, so an edit keeps them), and its attachments are stored only when
+// it has any. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { textWithCaptions } from './api-contract.js';
 import { db } from './firebase.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from './router.js';
 
@@ -110,13 +113,12 @@ function applyUpdate(
   creating: MessageDocument | undefined,
   changes: Map<string, Fields>,
 ): 'updated' | 'dropped' | undefined {
-  const fields = updateFields(pushed);
   if (creating !== undefined) {
-    Object.assign(creating, fields);
+    Object.assign(creating, updateFields(pushed, creating.attachments));
     return undefined;
   }
   if (stored === undefined || !stored.exists) return 'dropped';
-  return changeFields(changes, stored.id, changedFields(fields, stored.data() ?? {})) ? 'updated' : undefined;
+  return changeFields(changes, stored.id, changedFields(updateFields(pushed, stored.get('attachments')), stored.data() ?? {})) ? 'updated' : undefined;
 }
 
 // Each message's reactions with the call's reactions on it folded in: into its create when the call stores it (none
@@ -182,10 +184,18 @@ function changedFields(fields: Fields, current: Fields): Fields {
   return Object.fromEntries(Object.entries(fields).filter(([field, value]) => !sameValue(value, current[field])));
 }
 
-// The fields an update sets (only those it carries), as the messages document stores them.
-function updateFields({ text, isOtp, editedAt, retractedAt, deliveredAt, readAt }: SyncedUpdate): Fields {
-  const fields = { text, isOtp, editedAt: timestamp(editedAt), retractedAt: timestamp(retractedAt), deliveredAt: timestamp(deliveredAt), readAt: timestamp(readAt) };
+// The fields an update sets (only those it carries), as the messages document stores them: an edit's text (not an
+// unsend's null) with the captions of the message's attachments (F008).
+function updateFields({ text, isOtp, editedAt, retractedAt, deliveredAt, readAt }: SyncedUpdate, attachments: unknown): Fields {
+  const stored = text === undefined || retractedAt !== undefined ? text : textWithCaptions(text, captionsOf(attachments));
+  const fields = { text: stored, isOtp, editedAt: timestamp(editedAt), retractedAt: timestamp(retractedAt), deliveredAt: timestamp(deliveredAt), readAt: timestamp(readAt) };
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+// The captions a message's attachments field holds, as stored (any entry with no caption string holds none).
+function captionsOf(attachments: unknown): { caption: string }[] {
+  if (!Array.isArray(attachments)) return [];
+  return attachments.flatMap((attachment: { caption?: unknown } | null) => (typeof attachment?.caption === 'string' ? [{ caption: attachment.caption }] : []));
 }
 
 // Times compare to the millisecond; a field not stored yet compares as null.
@@ -197,9 +207,11 @@ function sameValue(pushed: unknown, stored: unknown): boolean {
 // A new message's document, with the reactions the same call puts on it (none unless it does).
 type MessageDocument = ReturnType<typeof messageDocument> & { reactions?: StoredReaction[] };
 
-function messageDocument({ messageGuid: _id, sentAt, deliveredAt, readAt, editedAt = null, retractedAt = null, replyToGuid = null, ...fields }: SyncedMessage) {
+function messageDocument({ messageGuid: _id, sentAt, deliveredAt, readAt, editedAt = null, retractedAt = null, replyToGuid = null, text, attachments = [], ...fields }: SyncedMessage) {
   return {
     ...fields,
+    text: textWithCaptions(text, attachments),
+    ...(attachments.length > 0 ? { attachments } : {}),
     replyToGuid,
     sentAt: timestamp(sentAt),
     deliveredAt: timestamp(deliveredAt),

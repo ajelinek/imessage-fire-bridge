@@ -4,8 +4,9 @@
 // holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, publish the status the menu
 // shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
 // (app-status.ts), the options (app-options.ts), the connected apps (F004, connected-apps-section.ts), the sync with its
-// cloud-copy view, rebuild and schedule (F007, linked-sync.ts), and the one-alert gate they share (alert-gate.ts). The
-// status is a latest-value snapshot with listeners; the link's open send requests and their changes pass through.
+// cloud-copy view, rebuild and schedule (F007) and captioning choice (F008, linked-sync.ts), and the one-alert gate they
+// share (alert-gate.ts). The status is a latest-value snapshot with listeners; the link's open send requests and their
+// changes pass through.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -105,6 +106,11 @@ export class BridgeApp {
   /** The rebuild schedule kept on this Mac (F007): the owner's choice, saved at once; none without message sync. */
   get rebuildSchedule(): LinkedSync['schedule'] {
     return this.messageSync.schedule;
+  }
+
+  /** The owner's captioning choice kept on this Mac (F008): saved at once; none without message sync. */
+  get captioning(): LinkedSync['captioning'] {
+    return this.messageSync.captioning;
   }
 
   /** The open send requests the link holds, by requestId; empty while unlinked. */

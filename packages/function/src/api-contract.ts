@@ -1,6 +1,8 @@
 // The API contract the Mac app and the bridge share (D04 versioning). A dependency-free leaf module: the
-// daemon compiles it into its own build, so it must import nothing. The REST calls and /trpc share the check.
-export const API_VERSION = 4;
+// daemon compiles it into its own build, so it must import nothing. The REST calls and /trpc share the check. F008
+// (API 5) adds a message's attachments, with their limits, and the one caption format (textWithCaptions) the bridge
+// stores a captioned message's text in.
+export const API_VERSION = 5;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -36,6 +38,35 @@ export const MAX_PARTICIPANTS = 200;
 // One call carries at most this many messages and chats (D02: chunks of up to 200), so its batch stays under 400
 // writes.
 export const MAX_MESSAGES_PER_CALL = 200;
+// A message carries at most this many attachments, each a MIME type of at most MAX_MIME_TYPE_LENGTH and a caption of at
+// most MAX_CAPTION_LENGTH, in UTF-16 code units (F008); the app leaves out the rest, a longer MIME type (null) and cuts
+// a longer caption.
+export const MAX_ATTACHMENTS_PER_MESSAGE = 100;
+export const MAX_MIME_TYPE_LENGTH = 255;
+export const MAX_CAPTION_LENGTH = 4_000;
+// What starts each caption's line in a captioned message's stored text (F008).
+export const CAPTION_LINE_PREFIX = '[Attachment] ';
+
+/**
+ * The first `max` UTF-16 code units of this text (one fewer when the cut would split a surrogate pair); a text within
+ * the limit as it is.
+ */
+export function cutToLength(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const unit = text.charCodeAt(max - 1);
+  return text.slice(0, unit >= 0xd800 && unit <= 0xdbff ? max - 1 : max);
+}
+
+/**
+ * The text a message is stored with (F008), the one source of the caption format: its body, then each attachment's
+ * caption on its own line as "[Attachment] <caption>", joined by "\n" (only the captions with no body; the body as it
+ * is with no caption), cut to MAX_TEXT_LENGTH: the body is within it, so only captions are ever cut.
+ */
+export function textWithCaptions(body: string | null, attachments: readonly { caption?: string }[] = []): string | null {
+  const lines = attachments.flatMap(({ caption }) => (caption ? [`${CAPTION_LINE_PREFIX}${caption}`] : []));
+  if (lines.length === 0) return body;
+  return cutToLength([...(body ? [body] : []), ...lines].join('\n'), MAX_TEXT_LENGTH);
+}
 
 /** Whether an app on `appVersion` can talk to a bridge on `bridgeVersion`, and if not, which side to update. */
 export type ApiVersionVerdict = 'compatible' | 'update-app' | 'redeploy-bridge';

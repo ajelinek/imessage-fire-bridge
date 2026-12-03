@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- The Captioning window's page (F008): the owner's captioner (Off, Claude, Codex or a custom command), saved by main. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<meta name="color-scheme" content="light dark">
+<title>Attachment Captioning</title>
+<link rel="stylesheet" href="captioning.css">
+<script src="captioning.js" defer></script>
+</head>
+<body>
+<main>
+  <form id="captioning" novalidate>
+    <fieldset>
+      <legend>Captioner</legend>
+      <label><input type="radio" name="captioner" value="off" checked> Off</label>
+      <label><input type="radio" name="captioner" value="claude"> Claude</label>
+      <label><input type="radio" name="captioner" value="codex"> Codex</label>
+      <label><input type="radio" name="captioner" value="custom"> Custom command</label>
+    </fieldset>
+    <label class="field" for="custom-command">Custom command</label>
+    <input id="custom-command" name="customCommand" type="text" maxlength="4000" spellcheck="false" autocomplete="off" aria-describedby="command-help" disabled>
+    <p id="command-help" class="help">The file's path is passed as {file} (or $1).</p>
+    <p class="help">Captions are made on this Mac by the captioner you choose. Only the caption text is sent to the bridge.</p>
+    <div class="actions"><button type="submit">Save</button></div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+</main>
+</body>
+</html>

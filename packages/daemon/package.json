@@ -8,7 +8,8 @@
   "main": "lib/daemon/src/main.js",
   "files": [
     "lib",
-    "assets"
+    "assets",
+    "renderer"
   ],
   "engines": {
     "node": "22"

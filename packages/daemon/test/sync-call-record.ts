@@ -434,13 +434,16 @@ export async function resendLastSyncCall({ calls }: Pick<SyncCallRecord, 'calls'
   return last;
 }
 
+/** How a sentinel sync call varies: its message count, text length, service, Messages IDs and (F008) attachments. */
+type SentinelCallOptions = { messages?: number; textLength?: number; service?: string; messageGuid?: () => string; attachments?: (s: Sentinels) => object[] };
+
 /**
  * The well-formed sync call's shape with sentinel texts, handles, names and Messages IDs: its message repeated
- * `messages` times, varied as given.
+ * `messages` times, varied as given, and (F008) carrying the attachments given.
  */
 export function sentinelSyncCall(
   s: Sentinels,
-  { messages = 1, textLength = SENTINEL_LENGTH, service = 'iMessage', messageGuid = () => s.next() }: { messages?: number; textLength?: number; service?: string; messageGuid?: () => string } = {},
+  { messages = 1, textLength = SENTINEL_LENGTH, service = 'iMessage', messageGuid = () => s.next(), attachments }: SentinelCallOptions = {},
 ): { messages: object[]; chats: object[] } {
   const call = wellFormedSyncCall();
   const handle = s.next();
@@ -456,6 +459,7 @@ export function sentinelSyncCall(
         senderName: s.next(),
         service,
         text: s.text(textLength),
+        ...(attachments === undefined ? {} : { attachments: attachments(s) }),
       })),
     ),
     chats: call.chats.map((chat) => ({ ...chat, chatGuid, displayName: s.next(), participants: [{ handle, name: s.next() }], participantHandles: [handle] })),
