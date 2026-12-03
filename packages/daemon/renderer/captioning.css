@@ -1,0 +1,96 @@
+/* The Captioning window (F008): small and plain, in the system font, following the system's light or dark mode. */
+:root {
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --surface: #ffffff;
+  --border: #c7c7cc;
+  --focus: #0a64d6;
+  --error: #b3261e;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #f5f5f7;
+    --muted: #a1a1a6;
+    --surface: #1e1e1e;
+    --border: #48484a;
+    --focus: #4c9bff;
+    --error: #ff8a80;
+  }
+}
+
+body {
+  margin: 0;
+  padding: 16px 20px;
+  background: var(--surface);
+  color: var(--text);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+fieldset {
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+fieldset label {
+  display: block;
+  padding: 2px 0;
+}
+
+.field {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+input[type='text'] {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+input[type='text']:disabled {
+  opacity: 0.5;
+}
+
+.help {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.actions {
+  margin-top: 14px;
+  text-align: right;
+}
+
+button {
+  padding: 4px 16px;
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+#status {
+  min-height: 1.4em;
+  margin: 10px 0 0;
+}
+
+#status.error {
+  color: var(--error);
+}

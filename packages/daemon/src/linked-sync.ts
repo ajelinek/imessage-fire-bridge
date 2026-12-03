@@ -5,10 +5,12 @@
 // (none until its history state is known; while none runs, unfinished if the saved file holds a rebuild's phase, read
 // at construction and when a sync stops, so the menu outside Linked can say so), with a listener for each change, the
 // owner's rebuild, confirmed in an alert through the app's one-alert gate, and the rebuild schedule kept on this Mac,
-// which each sync checks on its passes, so only while Linked, starting a rebuild that falls due with no alert (F007).
+// which each sync checks on its passes, so only while Linked, starting a rebuild that falls due with no alert (F007);
+// and (F008) the owner's captioning choice kept on this Mac, which each sync reads as it checks a message to caption.
 import type { AlertGate } from './alert-gate.js';
 import type { AppOptions } from './app-options.js';
 import { savedHistory, type CloudCopyView } from './history-state.js';
+import { CAPTIONING_OFF, CaptioningSetting } from './captioning-setting.js';
 import type { BridgeCallOptions } from './link.js';
 import { rebuildAlert, REBUILD_CHOSEN } from './menu.js';
 import { RebuildScheduleSetting } from './rebuild-schedule.js';
@@ -30,6 +32,8 @@ const UNFINISHED: CloudCopyView = { kind: 'unfinished' };
 export class LinkedSync {
   /** The rebuild schedule the owner chose (only with options.messageSync), read once from this Mac's file. */
   readonly schedule: RebuildScheduleSetting | undefined;
+  /** The owner's captioning choice (F008; only with options.messageSync), read once from this Mac's file. */
+  readonly captioning: CaptioningSetting | undefined;
   private readonly listeners = new Set<CloudCopyListener>();
   // The sync running (only with options.messageSync), and the stop of every earlier one.
   private sync: MessageSync | undefined;
@@ -40,7 +44,10 @@ export class LinkedSync {
 
   constructor(private readonly options: LinkedSyncOptions) {
     const { messageSync } = options;
-    if (messageSync !== undefined) this.schedule = new RebuildScheduleSetting({ userDataDir: messageSync.userDataDir, now: messageSync.now ?? Date.now });
+    if (messageSync !== undefined) {
+      this.schedule = new RebuildScheduleSetting({ userDataDir: messageSync.userDataDir, now: messageSync.now ?? Date.now });
+      this.captioning = new CaptioningSetting({ userDataDir: messageSync.userDataDir });
+    }
     this.rebuildUnfinished = this.readRebuildUnfinished();
   }
 
@@ -68,6 +75,7 @@ export class LinkedSync {
       bridgeUrl,
       logger,
       rebuildDue: (lastFinishedAt) => this.schedule?.isDue(lastFinishedAt) ?? false,
+      captioning: () => this.captioning?.choice ?? CAPTIONING_OFF,
       push: (input, signal) => syncCall((call) => pushMessages(call, input, signal)),
       wipe: (signal) => syncCall((call) => wipeCloudCopy(call, signal)),
       onCloudCopy: (view) => {

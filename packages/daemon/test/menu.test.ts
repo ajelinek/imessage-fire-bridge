@@ -291,6 +291,7 @@ function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)
     revoke: () => chosen.push('revoke'),
     rebuild: () => chosen.push('rebuild'),
     setRebuildSchedule: () => chosen.push('setRebuildSchedule'),
+    openCaptioning: () => chosen.push('openCaptioning'),
   };
   return { intents, chosen };
 }

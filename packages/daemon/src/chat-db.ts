@@ -1,8 +1,9 @@
 // The Mac's Messages database (chat.db), read-only with the built-in node:sqlite, as the spike's chatdb-probe reads it:
 // the highest ROWID (and, F007, the highest ever issued, and a row's Messages ID), the message rows after a ROWID in
 // ROWID order with their chat and sender handle, each chat's participants, and (F006) the message rows changed (edited,
-// unsent, delivered or read) since a time, in change-time order, and the newest change time. Times become epoch
-// milliseconds here. Nothing here logs: a node:sqlite error message can quote row data, so callers log only its class.
+// unsent, delivered or read) since a time, in change-time order, and the newest change time, and (F008) the attachments
+// of a set of message rows, in one statement. Times become epoch milliseconds here. Nothing here logs: a node:sqlite
+// error message can quote row data, so callers log only its class.
 import { DatabaseSync } from 'node:sqlite';
 
 /** One message row, joined to its chat (null fields when it has no chat link yet) and its handle. */
@@ -44,6 +45,11 @@ export type ChatDbRow = {
   chatService: string | null;
   chatName: string | null;
 };
+/**
+ * One attachment of a message row (F008): its Messages attachment ID, its file's path (attachment.filename, which may
+ * start with "~"; null while none is known), MIME type and name (transfer_name), each null when chat.db has none.
+ */
+export type ChatDbAttachment = { guid: string; path: string | null; mimeType: string | null; name: string | null };
 /** Where a change scan has read up to: the change time and ROWID of the last row read (rows after it come next). */
 export type ChangePosition = { changedAt: number; rowid: number };
 
@@ -93,6 +99,17 @@ function rowStatements(columns: ReadonlySet<string>): RowStatements {
   ORDER BY changedAt, m.ROWID LIMIT ?`;
   return { rowsAfter, changedRows, maxChangedAt: `SELECT MAX(${changedAt}) AS changedAt FROM message m` };
 }
+// The attachments of a set of message rows (F008), passed as one JSON array of ROWIDs, by message, in attachment order;
+// a row Messages hides (hide_attachment, a column an older chat.db lacks) or a link preview (its transfer name ends
+// ".pluginPayloadAttachment") is left out.
+function attachmentsStatement(columns: ReadonlySet<string>): string {
+  const shown = columns.has('hide_attachment') ? 'AND COALESCE(a.hide_attachment, 0) = 0' : '';
+  return `SELECT j.message_id AS rowid, a.guid AS guid, a.filename AS path, a.mime_type AS mimeType, a.transfer_name AS name
+  FROM message_attachment_join j JOIN attachment a ON a.ROWID = j.attachment_id
+  WHERE j.message_id IN (SELECT value FROM json_each(?)) ${shown} AND (a.transfer_name IS NULL OR a.transfer_name NOT LIKE '%.pluginPayloadAttachment')
+  ORDER BY j.message_id, a.ROWID`;
+}
+const ATTACHMENT_TABLES = "SELECT COUNT(*) AS tables FROM sqlite_master WHERE type = 'table' AND name IN ('attachment', 'message_attachment_join')";
 const PARTICIPANTS = 'SELECT h.id AS handle FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = ? ORDER BY h.ROWID';
 
 /** chat.db opened read-only; close it after each pass. */
@@ -148,6 +165,19 @@ export class ChatDb {
     if (maxChangedAt === undefined) return null;
     const row = this.db.prepare(maxChangedAt).get() as { changedAt: number | null };
     return row.changedAt || null;
+  }
+
+  /**
+   * The attachments of these message rows (F008), by ROWID, each row's in attachment order; none for a row with none,
+   * and none at all when this chat.db has no attachment tables.
+   */
+  attachments(rowids: readonly number[]): Map<number, ChatDbAttachment[]> {
+    const byRow = new Map<number, ChatDbAttachment[]>();
+    if (rowids.length === 0 || (this.db.prepare(ATTACHMENT_TABLES).get() as { tables: number }).tables < 2) return byRow;
+    const columns = this.db.prepare("SELECT name FROM pragma_table_info('attachment')").all() as { name: string }[];
+    const rows = this.db.prepare(attachmentsStatement(new Set(columns.map(({ name }) => name)))).all(JSON.stringify(rowids)) as (ChatDbAttachment & { rowid: number })[];
+    for (const { rowid, ...attachment } of rows) byRow.set(rowid, [...(byRow.get(rowid) ?? []), attachment]);
+    return byRow;
   }
 
   /** The handles (handle.id) linked to this chat, in handle order. */

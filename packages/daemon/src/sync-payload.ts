@@ -3,11 +3,23 @@
 // reactions, or (F006, sync-changes.ts) of updates to stored messages (edits, unsends and receipts), within the call
 // body's byte limit, within the bridge's insert limits (Q1: a handle it would refuse is left out, a name over its limit
 // is cut, a chat keeps its first participants, each counted for the log; F007: a message whose own Messages ID or chat
-// GUID it would refuse is left out). Nothing here logs.
-import { isDocumentId, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
-import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
+// GUID it would refuse is left out; F008: an attachment whose Messages attachment ID it would refuse, and those past its
+// per-message limit, are left out, a longer name cut and a longer MIME type sent as null). A message's text stays its
+// body; its attachments carry the captions the Mac made for them (sync.ts), and never a file's path. Nothing here logs.
+import {
+  cutToLength,
+  isDocumentId,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_EMOJI_LENGTH,
+  MAX_HANDLE_LENGTH,
+  MAX_MIME_TYPE_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_PARTICIPANTS,
+  MAX_TEXT_LENGTH,
+} from '../../function/src/api-contract.js';
+import type { PushMessagesInput, SyncedAttachment, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
-import type { ChatDb, ChatDbRow } from './chat-db.js';
+import type { ChatDb, ChatDbAttachment, ChatDbRow } from './chat-db.js';
 import type { ContactNames } from './contacts.js';
 import { isOneTimeCode } from './one-time-code.js';
 
@@ -15,9 +27,12 @@ import { isOneTimeCode } from './one-time-code.js';
 export type LinkedRow = ChatDbRow & { chatId: number; chatGuid: string };
 /**
  * A linked row with the service it is stored on, for the message and for its chat, the text it is stored with and
- * whether that text was withheld, and the same for the message it answers (resolved once, as it is read).
+ * whether that text was withheld, the same for the message it answers (resolved once, as it is read), and (F008) the
+ * attachments it is sent with and the captions made for them, by Messages attachment ID.
  */
-export type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] } & MessageText & ReplyLink;
+export type SentRow = LinkedRow & { messageService: SyncedMessage['service']; chatStoredService: SyncedChat['service'] } & MessageText & ReplyLink & SentAttachments;
+/** The attachments a message is sent with (F008), and the captions made for them by Messages attachment ID (none yet). */
+type SentAttachments = { attachments: ChatDbAttachment[]; captions: ReadonlyMap<string, string> };
 /** A tapback row with the reaction it puts on its message (F006). */
 export type ReactionRow = ChatDbRow & { reaction: SyncedReaction };
 /**
@@ -53,6 +68,8 @@ const MAX_CALL_BODY_BYTES = 1_048_576;
 const GROUP_STYLE = 43;
 // The services the cloud copy stores, as chat.db names them; MMS is derived (an SMS in a group or with an attachment).
 const SERVICES: ReadonlySet<string> = new Set<SyncedMessage['service']>(['iMessage', 'RCS', 'SMS']);
+// A message with no captions made for its attachments.
+const NO_CAPTIONS: ReadonlyMap<string, string> = new Map();
 // The object-replacement character Messages puts in a message's text where an attachment goes.
 const ATTACHMENT_PLACEHOLDER = '\uFFFC';
 // The tapback kinds the cloud copy stores, in Messages' order: associated_message_type 2000 (love) to 2006 (emoji);
@@ -210,7 +227,29 @@ function syncedMessage(row: SentRow, nameFor: NameFor): SyncedMessage {
     deliveredAt: row.deliveredAt,
     readAt: row.readAt,
     error: row.error,
+    ...(row.attachments.length > 0 ? { attachments: row.attachments.map((attachment) => syncedAttachment(attachment, row.captions)) } : {}),
   };
+}
+
+// An attachment as the bridge stores it (F008): its ID, its name cut to the bridge's limit, its MIME type (null when
+// over the limit) and its caption, when one was made.
+function syncedAttachment({ guid, name, mimeType }: ChatDbAttachment, captions: ReadonlyMap<string, string>): SyncedAttachment {
+  const caption = captions.get(guid);
+  const storedMimeType = mimeType !== null && mimeType.length <= MAX_MIME_TYPE_LENGTH ? mimeType : null;
+  return { guid, name: name === null ? null : cutToLength(name, MAX_NAME_LENGTH), mimeType: storedMimeType, ...(caption === undefined ? {} : { caption }) };
+}
+
+/**
+ * The attachments of this row a captioner captions (F008): those it is sent with that have a file, in order; none for
+ * an unsent message.
+ */
+export function captionedAttachments(row: ChatDbRow, attachments: ChatDbAttachment[]): ChatDbAttachment[] {
+  return unsentAtOf(row) === null ? sentAttachments(attachments).filter(({ path }) => path !== null) : [];
+}
+
+// The attachments a message is sent with: those whose Messages attachment ID the bridge takes, up to its limit.
+function sentAttachments(attachments: ChatDbAttachment[]): ChatDbAttachment[] {
+  return attachments.filter(({ guid }) => isDocumentId(guid)).slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
 }
 
 // The message's sender as stored: the owner's own messages carry none (Messages still sets the other person's handle on
@@ -239,13 +278,7 @@ function cutNames(names: ContactNames, trims: RowTrims): NameFor {
 function cutName(name: string | null, trims: RowTrims): string | null {
   if (name === null || name.length <= MAX_NAME_LENGTH) return name;
   trims.names += 1;
-  const splitsPair = isHighSurrogate(name.charCodeAt(MAX_NAME_LENGTH - 1));
-  return name.slice(0, splitsPair ? MAX_NAME_LENGTH - 1 : MAX_NAME_LENGTH);
-}
-
-// Whether this UTF-16 code unit starts a surrogate pair.
-function isHighSurrogate(unit: number): boolean {
-  return unit >= 0xd800 && unit <= 0xdbff;
+  return cutToLength(name, MAX_NAME_LENGTH);
 }
 
 // A handle as the cloud copy stores it: chat.db's handle.id, with an email (it holds an @) lowercased; phones as-is.
@@ -267,15 +300,21 @@ export function isLinked<Row extends ChatDbRow>(row: Row): row is Row & LinkedRo
 
 /**
  * The row with its stored services, or undefined for a row on no service the cloud copy stores (skipped) or one whose
- * own Messages ID or chat GUID the bridge would refuse as a document id (left out, F007: so it never stalls sync). A
- * message's service: an SMS in a group chat or with an attachment is an MMS.
+ * own Messages ID or chat GUID the bridge would refuse as a document id (left out, F007: so it never stalls sync). With
+ * its attachments as chat.db holds them and the captions made for them (F008; none when omitted, as for a change, which
+ * carries no attachments).
  */
-export function sentRow(row: LinkedRow): SentRow | undefined {
+export function sentRow(row: LinkedRow, attachments: ChatDbAttachment[] = [], captions: ReadonlyMap<string, string> = NO_CAPTIONS): SentRow | undefined {
   const service = storedService(row);
   const chatStoredService = storedService(row, true);
   if (service === undefined || chatStoredService === undefined || !isDocumentId(row.guid) || !isDocumentId(row.chatGuid)) return undefined;
-  const isMms = service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0);
-  return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService, ...messageText(row), ...replyLink(row) };
+  const sent = { attachments: sentAttachments(attachments), captions };
+  return { ...row, messageService: messageServiceOf(row, service), chatStoredService, ...messageText(row), ...replyLink(row), ...sent };
+}
+
+// A message's service: an SMS in a group chat or with an attachment is an MMS.
+function messageServiceOf({ chatStyle, hasAttachments }: ChatDbRow, service: SyncedMessage['service']): SyncedMessage['service'] {
+  return service === 'SMS' && (chatStyle === GROUP_STYLE || hasAttachments !== 0) ? 'MMS' : service;
 }
 
 // The message an inline reply answers, as stored (an empty one is none); one the bridge would refuse is withheld

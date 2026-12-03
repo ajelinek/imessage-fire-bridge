@@ -7,7 +7,10 @@
 // abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
 // the watermark in ROWID order, skips system rows, attached rows other than tapbacks, rows on no service it knows and
 // rows with a Messages ID or chat GUID the bridge refuses (F007) (the watermark passes them), stops before a message with no chat
-// link yet (retried later; skipped and counted after waiting 2 minutes), and sends the rest with their chats (each
+// link yet (retried later; skipped and counted after waiting 2 minutes) or (F008) before a new message whose
+// attachments are being captioned while captioning is on (caption-queue.ts: sent once its captions settle, within 2
+// minutes; never a history load's or rebuild's backlog row, which is sent with its attachments' metadata and no
+// caption, as every row is while captioning is off), and sends the rest with their chats (each
 // tapback as a reaction, F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
 // the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
 // bridge, or one from F005 or F006 (history never loaded), sync loads the whole history (F007, history-state.ts): the
@@ -24,14 +27,16 @@ import { watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
-import { ChatDb, type ChangePosition, type ChatDbRow } from './chat-db.js';
+import { CaptionQueue } from './caption-queue.js';
+import { CAPTIONING_OFF, type CaptioningChoice } from './captioning-setting.js';
+import { ChatDb, type ChangePosition, type ChatDbAttachment, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
 import { HistoryState, neverLoaded, storedFewer, type CloudCopyView, type RebuildDue } from './history-state.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
 import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, unsentLines, wipedLine, withheldLines, type RowRange } from './sync-log.js';
-import { isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
+import { captionedAttachments, isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
 /** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
 export type PowerEvents = {
@@ -40,7 +45,8 @@ export type PowerEvents = {
 };
 /**
  * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, the sync call
- * timeout and the wait for a chat link, which tests set; the system's power notices (no sleep hold when omitted); and
+ * timeout, the wait for a chat link and (F008) for a message's captions, and the captioner's search path, which tests
+ * set; the system's power notices (no sleep hold when omitted); and
  * the time the app reads as now for the rebuild schedule and a load's finish time (F007; Date.now when omitted).
  */
 export type MessageSyncPaths = {
@@ -50,6 +56,8 @@ export type MessageSyncPaths = {
   pollMs?: number;
   callTimeoutMs?: number;
   chatLinkWaitMs?: number;
+  captionWaitMs?: number;
+  captionerSearchPath?: readonly string[];
   power?: PowerEvents;
   now?: () => number;
 };
@@ -65,6 +73,8 @@ export type MessageSyncOptions = MessageSyncPaths & {
   onCloudCopy?: (view: CloudCopyView) => void;
   /** Whether the rebuild schedule says a rebuild is due (F007), checked at each pass's start; never when omitted. */
   rebuildDue?: RebuildDue;
+  /** The owner's captioning choice now (F008); captioning is off when omitted. */
+  captioning?: () => CaptioningChoice;
 };
 /**
  * What one chunk of rows read: the first and last ROWIDs it covers, the Messages ID of its last row, whether more rows
@@ -97,6 +107,8 @@ export class MessageSync {
   private readonly history: HistoryState;
   // When each message after the watermark with no chat link yet was first read, by ROWID (memory only).
   private readonly unlinkedSince = new Map<number, number>();
+  // The captions the messages after the watermark wait for (F008, memory only).
+  private readonly captions: CaptionQueue;
   // The Messages folder's watch (under the folder's own name) and each watched file's.
   private readonly watchers = new Map<string, FSWatcher>();
   private pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -127,6 +139,8 @@ export class MessageSync {
     this.contacts = new ContactsBook(options.contactsDir);
     const { userDataDir, bridgeUrl, onCloudCopy, now, logger } = options;
     this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, now, logger, changedAt: () => this.changes.cursor });
+    const { captioning = () => CAPTIONING_OFF, captionWaitMs: waitMs, captionerSearchPath: searchPath } = options;
+    this.captions = new CaptionQueue({ choice: captioning, waitMs, searchPath, logger, onSettled: () => this.trigger() });
   }
 
   /** What the menu's cloud-copy line shows (F007); undefined until the watermark is known. */
@@ -159,10 +173,14 @@ export class MessageSync {
     setImmediate(() => this.trigger());
   }
 
-  /** Stops the watch, the poll, the power notices and any queued pass or retry, and waits for the pass in progress. */
+  /**
+   * Stops the watch, the poll, the power notices, any captioning (F008) and any queued pass or retry, and waits for the
+   * pass in progress.
+   */
   async stop(): Promise<void> {
     this.stopped = true;
     this.stopping.abort();
+    this.captions.stop();
     this.options.power?.removeListener('suspend', this.suspend);
     this.options.power?.removeListener('resume', this.resume);
     for (const watcher of this.watchers.values()) watcher.close();
@@ -285,7 +303,7 @@ export class MessageSync {
   }
 
   // A rebuild (asked for or due) starts, unless one runs: from the watermark 0 up to chat.db's highest ROWID now, keeping no
-  // confirmed change state or chat-link wait. The history state is read first when sync could not read it at start.
+  // confirmed change state, chat-link wait or (F008) caption. The history state is read first when sync could not read it at start.
   private startRebuild(): void {
     this.currentWatermark();
     const target = this.withChatDb((chatDb) => chatDb.maxRowid());
@@ -293,6 +311,7 @@ export class MessageSync {
     if (!this.history.rebuild(target)) return;
     this.changes.forgetConfirmed();
     this.unlinkedSince.clear();
+    this.captions.clear();
   }
 
   // How this bridge call ended: a confirmed one resets the retry delay and is logged with its line; a failed call is
@@ -336,21 +355,31 @@ export class MessageSync {
   }
 
   // The bridge confirmed the chunk's rows (by its call, when it had one; finding messages already stored, or not): the
-  // watermark passes them, saved with its row's Messages ID, and their chat-link waits are forgotten.
+  // watermark passes them, saved with its row's Messages ID, and their chat-link waits and (F008) captions are forgotten.
   private advanceWatermark({ lastRowid, lastGuid, input }: Chunk, alreadyStored: boolean): void {
     this.history.advance(lastRowid, lastGuid, { called: input !== undefined, alreadyStored });
     for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= lastRowid) this.unlinkedSince.delete(unlinked);
+    this.captions.forgetThrough(lastRowid);
   }
 
-  // The rows after the watermark up to the first message with no chat link yet still within its wait (retried on a
-  // later pass); one past its wait, or in a history load's backlog, is read with them, and skipped.
+  // The rows after the watermark, with their messages' attachments (F008), up to the first row that holds back the rows
+  // after it (retried on a later pass): never one in a history load's backlog. A message with no chat link yet past its
+  // wait, or in the backlog, is read with them, and skipped.
   private readChunk(watermark: number): Chunk | undefined {
     return this.withChatDb((chatDb) => {
       const read = chatDb.rowsAfter(watermark, MAX_MESSAGES_PER_CALL);
-      const held = read.findIndex((row) => isUnlinked(row) && !this.history.inBacklog(row.rowid) && this.awaitingChatLink(row.rowid));
+      const attachments = chatDb.attachments(read.filter(isMessageRow).map(({ rowid }) => rowid));
+      const held = read.findIndex((row) => !this.history.inBacklog(row.rowid) && this.holdsBack(row, attachments.get(row.rowid) ?? []));
       const rows = held === -1 ? read : read.slice(0, held);
-      return this.chunk(rows, read.length === MAX_MESSAGES_PER_CALL && held === -1, chatDb);
+      return this.chunk(rows, read.length === MAX_MESSAGES_PER_CALL && held === -1, chatDb, attachments);
     });
+  }
+
+  // Whether this row holds back the rows after it: a message with no chat link yet still within its wait, or (F008) a
+  // linked one whose attachments are being captioned.
+  private holdsBack(row: ChatDbRow, attachments: ChatDbAttachment[]): boolean {
+    if (isUnlinked(row)) return this.awaitingChatLink(row.rowid);
+    return isMessageRow(row) && isLinked(row) && this.captions.holds(row.rowid, captionedAttachments(row, attachments));
   }
 
   // The scan's next call after this position.
@@ -365,15 +394,15 @@ export class MessageSync {
     return Date.now() - since < (this.options.chatLinkWaitMs ?? CHAT_LINK_WAIT_MS);
   }
 
-  // The chunk of these rows (more when rows may follow them) and the call for their messages and their tapbacks'
-  // reactions, in ROWID order. A call cut short at the body limit covers the rows up to its last item; the rest are
-  // read next.
-  private chunk(rows: ChatDbRow[], more: boolean, chatDb: ChatDb): Chunk | undefined {
+  // The chunk of these rows (more when rows may follow them) and the call for their messages, with their attachments
+  // and any captions made for them (F008), and their tapbacks' reactions, in ROWID order. A call cut short at the body
+  // limit covers the rows up to its last item; the rest are read next.
+  private chunk(rows: ChatDbRow[], more: boolean, chatDb: ChatDb, attachments: Map<number, ChatDbAttachment[]>): Chunk | undefined {
     const first = rows[0];
     const last = rows.at(-1);
     if (first === undefined || last === undefined) return undefined;
     const linked = rows.filter(isLinked).filter(isMessageRow);
-    const messages = linked.flatMap((row) => sentRow(row) ?? []);
+    const messages = linked.flatMap((row) => sentRow(row, attachments.get(row.rowid), this.captions.captions(row.rowid)) ?? []);
     const items = [...messages, ...rows.flatMap((row) => reactionRow(row) ?? [])].sort((a, b) => a.rowid - b.rowid);
     const call = items.length > 0 ? pushInput(items, chatDb, this.contacts.current()) : undefined;
     const input = call?.input;

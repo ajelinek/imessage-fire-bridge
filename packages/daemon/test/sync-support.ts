@@ -2,7 +2,8 @@
 // folders the app is pointed at in place of ~/Library/Messages and ~/Library/Application Support/AddressBook, and the
 // bridge's cloud copy (messages, chats) read as an administrator on the Firestore emulator; F006's writers (edits, unsends,
 // receipts, tapbacks, linked replies) are FixtureMessages methods, and storedMatching waits for a stored message's
-// changed fields. Only the tables and columns the app reads are created. No fixture opens the real chat.db or Contacts.
+// changed fields; F008's attachments are attachment rows joined to their message (message_attachment_join). Only the
+// tables and columns the app reads are created. No fixture opens the real chat.db or Contacts.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -41,7 +42,8 @@ export type MacFixture = {
  * it (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
  * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them), and chatLink false to write the
  * row with no chat link yet (no chat_message_join row; addChatLink writes it), and any other chat.db columns it holds
- * (writeLinked's reply links).
+ * (writeLinked's reply links), and (F008) its attachments, each an attachment row joined to it in the same write (setting
+ * cache_has_attachments too).
  */
 type MessageOptions = {
   text: string | null;
@@ -56,7 +58,14 @@ type MessageOptions = {
   timeUnit?: AppleTimeUnit;
   chatLink?: boolean;
   columns?: RowColumns;
+  attachments?: FixtureAttachment[];
 };
+/**
+ * An attachment row as Messages writes one (F008): its Messages attachment ID, its file's path (filename, which may
+ * start with "~"; null while none is known), MIME type and transfer name (null unless given), and hidden for a row
+ * Messages hides (hide_attachment).
+ */
+export type FixtureAttachment = { guid: string; filename: string | null; mimeType?: string | null; transferName?: string | null; hidden?: boolean };
 /**
  * A message's links to earlier ones in its chat: the chat's previous message, which Messages names on most rows
  * (reply_to_guid), and for an inline reply the message it answers (thread_originator_guid).
@@ -128,6 +137,10 @@ const CHAT_DB_SCHEMA = `
     associated_message_emoji TEXT, thread_originator_guid TEXT, reply_to_guid TEXT);
   CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
   CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER, UNIQUE (chat_id, handle_id));
+  CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, filename TEXT, mime_type TEXT, transfer_name TEXT,
+    hide_attachment INTEGER DEFAULT 0);
+  CREATE TABLE message_attachment_join (message_id INTEGER REFERENCES message (ROWID), attachment_id INTEGER REFERENCES attachment (ROWID),
+    UNIQUE (message_id, attachment_id));
 `;
 // Within this long of a row's write, its message is in the cloud copy (F005).
 export const SYNC_BUDGET_MS = 5_000;
@@ -171,34 +184,15 @@ export class FixtureMessages {
   /**
    * Writes a message into this chat as Messages would: from the chat's first handle or the member given, or from the
    * owner (is_from_me; as on the Mac, its handle_id is still the other person's), on the chat's service unless given.
-   * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given.
+   * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given;
+   * given attachments (F008), their rows are written with it, at once (in one savepoint).
    */
-  write(chat: FixtureChat, options: MessageOptions): WrittenMessage {
-    const {
-      text,
-      attributedBody,
-      attachment = false,
-      service = chat.service,
-      fromMe = false,
-      from,
-      sentAtMs,
-      deliveredAtMs,
-      readAtMs,
-      timeUnit = 'nanoseconds',
-      chatLink,
-      columns: other,
-    } = options;
-    const columns = {
-      ...other,
-      text,
-      attributedBody: attributedBody ?? null,
-      service,
-      cache_has_attachments: attachment ? 1 : 0,
-      is_from_me: fromMe ? 1 : 0,
-      date_delivered: appleTime(deliveredAtMs, timeUnit),
-      date_read: appleTime(readAtMs, timeUnit),
-    };
-    return this.row(chat, from, columns, { sentAtMs, unit: timeUnit, chatLink });
+  write(chat: FixtureChat, { attachments = [], ...options }: MessageOptions): WrittenMessage {
+    return this.atOnce(() => {
+      const written = this.message(chat, { ...options, attachment: options.attachment === true || attachments.length > 0 });
+      for (const attached of attachments) this.attach(written, attached);
+      return written;
+    });
   }
 
   /**
@@ -329,6 +323,56 @@ export class FixtureMessages {
 
   close(): void {
     this.db.close();
+  }
+
+  // The message row write() writes, with no attachment rows.
+  private message(chat: FixtureChat, options: Omit<MessageOptions, 'attachments'>): WrittenMessage {
+    const {
+      text,
+      attributedBody,
+      attachment = false,
+      service = chat.service,
+      fromMe = false,
+      from,
+      sentAtMs,
+      deliveredAtMs,
+      readAtMs,
+      timeUnit = 'nanoseconds',
+      chatLink,
+      columns: other,
+    } = options;
+    const columns = {
+      ...other,
+      text,
+      attributedBody: attributedBody ?? null,
+      service,
+      cache_has_attachments: attachment ? 1 : 0,
+      is_from_me: fromMe ? 1 : 0,
+      date_delivered: appleTime(deliveredAtMs, timeUnit),
+      date_read: appleTime(readAtMs, timeUnit),
+    };
+    return this.row(chat, from, columns, { sentAtMs, unit: timeUnit, chatLink });
+  }
+
+  /** Messages joins this attachment row to this message (F008), as it does for a photo sent with a text. */
+  attach({ rowid }: Pick<WrittenMessage, 'rowid'>, { guid, filename, mimeType = null, transferName = null, hidden = false }: FixtureAttachment): void {
+    const sql = 'INSERT INTO attachment (guid, filename, mime_type, transfer_name, hide_attachment) VALUES (?, ?, ?, ?, ?)';
+    const attachment = this.insert(sql, guid, filename, mimeType, transferName, hidden ? 1 : 0);
+    this.db.prepare('INSERT INTO message_attachment_join (message_id, attachment_id) VALUES (?, ?)').run(rowid, attachment);
+  }
+
+  // Runs these writes at once (a savepoint, so also inside a transaction()), so the app never reads a part of them.
+  private atOnce<T>(writes: () => T): T {
+    this.db.exec('SAVEPOINT fixture_write');
+    try {
+      const written = writes();
+      this.db.exec('RELEASE fixture_write');
+      return written;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO fixture_write');
+      this.db.exec('RELEASE fixture_write');
+      throw error;
+    }
   }
 
   // Messages' chat ID: the service, then + for a group or - for one-to-one, then the chat identifier (a group's own,

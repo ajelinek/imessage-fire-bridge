@@ -18,6 +18,7 @@ import { expect, test, vi } from 'vitest';
 import { afterQuietRestart, chooseRebuildInAlert, expectNewTextSyncedOnce, historyLoaded, withHistoryLoaded, type LoadedHistory } from './history-support.js';
 import { deleteNewestTexts, linkedWithSmallHistory, ROUND_2_CALL_TIMEOUT_MS } from './small-history.js';
 import {
+  CAPTIONING_ITEM,
   caughtUp,
   clearCloudCopy,
   cloudCopy,
@@ -77,6 +78,7 @@ const PROMPTED_SECTION = [
   { line: REBUILD_PROMPT, canBeChosen: false },
   { line: REBUILD_ITEM, canBeChosen: true },
   { line: SCHEDULE_ITEM, canBeChosen: true },
+  { line: CAPTIONING_ITEM, canBeChosen: true },
 ];
 
 /** What the menu showed each time the core published a change to the cloud copy. */

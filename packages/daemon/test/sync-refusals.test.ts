@@ -3,11 +3,19 @@
 // API version other than the bridge's, is refused before it is read: the cloud copy is unchanged, the bridge logs no
 // "sync pushed" line, and the linked app's own syncing carries on (TS015). A sync call with the app's test token that
 // is invalid, malformed or over 1,200 KiB is refused (400 or 413) and writes nothing, and neither the answer nor the
-// bridge's log quotes any of its content, while a following 100,000-character text is stored whole (TS016). The Mac
+// bridge's log quotes any of its content, while a following 100,000-character text is stored whole (TS016); F008 TS011
+// adds a call whose message carries attachments beyond the bridge's limits, refused the same way. The Mac
 // is a fixture (sync-call-record's TSM004 setup, with the safety poll lengthened beyond the scenario); the cloud copy
 // is read as an administrator.
 import { expect, test } from 'vitest';
-import { API_VERSION, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
+import {
+  API_VERSION,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_CAPTION_LENGTH,
+  MAX_MIME_TYPE_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_TEXT_LENGTH,
+} from '../../function/src/api-contract.js';
 import { jwtPayload, ownerIdToken } from '../../function/test/support.js';
 import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, SYNC_PUSHED_PREFIX, syncedWithinBudget } from './support.js';
 import { SENTINEL_LENGTH, Sentinels } from './sentinels.js';
@@ -108,8 +116,10 @@ const RUNTIME_PARSE_ERROR_LINE = 'SyntaxError: ';
  * (`http POST <path> <status> `).
  */
 type Problem = { problem: string; status: number; body: (sentinels: Sentinels) => string; refusedLogLine?: string };
+/** One attachment of a sentinel sync call's message (F008), with sentinel fields, varied as given. */
+type SentinelAttachment = { guid?: string; name?: string; mimeType?: string; caption?: string };
 
-const PROBLEMS: Problem[] = [
+const F005_PROBLEMS: Problem[] = [
   { problem: '201 messages', status: 400, body: (s) => JSON.stringify(sentinelSyncCall(s, { messages: 201 })) },
   { problem: 'no messages', status: 400, body: (s) => JSON.stringify({ ...sentinelSyncCall(s), messages: [] }) },
   { problem: 'a text of 100,001 characters', status: 400, body: (s) => JSON.stringify(sentinelSyncCall(s, { textLength: MAX_TEXT_LENGTH + 1 })) },
@@ -118,8 +128,17 @@ const PROBLEMS: Problem[] = [
   { problem: 'a body that is not valid JSON, cut off in the middle of a sentinel text', status: 400, body: cutOffBody, refusedLogLine: RUNTIME_PARSE_ERROR_LINE },
   { problem: 'a body over 1,200 KiB, made of 13 messages of 100,000 characters each and otherwise valid', status: 413, body: oversizedBody },
 ];
+// F008 TS011: a message whose attachments the bridge refuses.
+const ATTACHMENT_PROBLEMS: Problem[] = [
+  { problem: '101 attachments on one message', status: 400, body: attachmentsBody(MAX_ATTACHMENTS_PER_MESSAGE + 1, () => ({})) },
+  { problem: 'an attachment ID that contains "/"', status: 400, body: attachmentsBody(1, (s) => ({ guid: `${s.next()}/${s.next()}` })) },
+  { problem: 'an attachment name of 1,001 characters', status: 400, body: attachmentsBody(1, (s) => ({ name: s.text(MAX_NAME_LENGTH + 1) })) },
+  { problem: 'an attachment MIME type of 256 characters', status: 400, body: attachmentsBody(1, (s) => ({ mimeType: s.text(MAX_MIME_TYPE_LENGTH + 1) })) },
+  { problem: 'an attachment caption of 4,001 characters', status: 400, body: attachmentsBody(1, (s) => ({ caption: s.text(MAX_CAPTION_LENGTH + 1) })) },
+];
+const PROBLEMS = [...F005_PROBLEMS.map((problem) => ({ ...problem, tag: '@TS016' })), ...ATTACHMENT_PROBLEMS.map((problem) => ({ ...problem, tag: '@F008-TS011' }))];
 
-test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes nothing, and neither the answer nor the bridge's log quotes any of it @TS016 @errorPath", async ({ status, body, refusedLogLine = `http POST ${SYNC_CALL_PATH} ${status} ` }) => {
+test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes nothing, and neither the answer nor the bridge's log quotes any of it $tag @errorPath", async ({ status, body, refusedLogLine = `http POST ${SYNC_CALL_PATH} ${status} ` }) => {
   // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
   // And the owner's account exists and is enabled (the suite's emulator owner).
   // And the app is linked as the owner.
@@ -161,6 +180,15 @@ test.each(PROBLEMS)("a sync call with $problem is refused as $status, writes not
     expect(sentinels.runsIn(bridgeLog)).toEqual([]);
   });
 });
+
+/**
+ * A sentinel sync call's JSON whose message carries this many attachments (F008), each of sentinel fields, varied as
+ * given.
+ */
+function attachmentsBody(count: number, vary: (s: Sentinels) => SentinelAttachment): (s: Sentinels) => string {
+  const attachment = (s: Sentinels): object => ({ guid: s.next(), name: s.next(), mimeType: 'image/jpeg', caption: s.next(), ...vary(s) });
+  return (s) => JSON.stringify(sentinelSyncCall(s, { attachments: () => Array.from({ length: count }, () => attachment(s)) }));
+}
 
 /** A sentinel sync call's JSON, cut off halfway through its message's text. */
 function cutOffBody(s: Sentinels): string {

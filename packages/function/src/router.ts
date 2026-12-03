@@ -5,10 +5,24 @@
 // adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and retractedAt;
 // a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same
 // write (message-store.ts). F007 adds sync.wipe for a rebuild: each call deletes up to 400 documents of the cloud copy,
-// messages first, then chats (message-store.ts), and takes no input, so no caller can name another collection.
+// messages first, then chats (message-store.ts), and takes no input, so no caller can name another collection. F008 adds
+// a message's attachments: each one's Messages attachment ID, name, MIME type and the caption the Mac made for it (the
+// bridge composes the stored text from the body and the captions, message-store.ts, and never captions); no field
+// carries a file's path, its contents or a captioning command.
 import { initTRPC } from '@trpc/server';
 import { z } from 'zod';
-import { isDocumentId, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from './api-contract.js';
+import {
+  isDocumentId,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_CAPTION_LENGTH,
+  MAX_EMOJI_LENGTH,
+  MAX_HANDLE_LENGTH,
+  MAX_MESSAGES_PER_CALL,
+  MAX_MIME_TYPE_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_PARTICIPANTS,
+  MAX_TEXT_LENGTH,
+} from './api-contract.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
@@ -16,6 +30,7 @@ export type Context = { uid: string; clientId: string };
 export type PushMessagesInput = z.infer<typeof pushMessagesInput>;
 export type SyncedMessage = PushMessagesInput['messages'][number];
 export type SyncedChat = PushMessagesInput['chats'][number];
+export type SyncedAttachment = NonNullable<SyncedMessage['attachments']>[number];
 export type SyncedUpdate = NonNullable<PushMessagesInput['updates']>[number];
 export type SyncedReaction = NonNullable<PushMessagesInput['reactions']>[number];
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
@@ -36,6 +51,16 @@ const service = z.enum(['iMessage', 'SMS', 'MMS', 'RCS']);
 const time = z.number().int().nonnegative();
 const epochMs = time.nullable();
 const text = utf16Max(MAX_TEXT_LENGTH).nullable();
+// An attachment of a message (F008): its Messages attachment ID, name and MIME type (null when chat.db has none), and its
+// caption, only when the Mac made one.
+const attachment = z.object({
+  guid: documentId,
+  name,
+  mimeType: utf16Max(MAX_MIME_TYPE_LENGTH).nullable(),
+  caption: utf16Max(MAX_CAPTION_LENGTH)
+    .refine((caption) => caption.length > 0)
+    .optional(),
+});
 const message = z.object({
   messageGuid: documentId,
   chatGuid: documentId,
@@ -54,6 +79,8 @@ const message = z.object({
   // The Messages ID of the message an inline reply answers (F006); set once, at insert, and never updated.
   replyToGuid: documentId.nullable().optional(),
   error: z.number().int(),
+  // The message's attachments (F008), only when it has any; its text stays the body, within MAX_TEXT_LENGTH.
+  attachments: z.array(attachment).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
 });
 const chat = z.object({
   chatGuid: documentId,
