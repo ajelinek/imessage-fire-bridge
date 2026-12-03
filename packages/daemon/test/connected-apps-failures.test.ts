@@ -118,10 +118,10 @@ test.each(LIST_FAILURES)(
           await linkOwner(launched);
           const opensBefore = browser.opened.length;
 
-          // And the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>,
-          // a separator, the cloud-copy section (F007: "Cloud copy up to date", "Rebuild Cloud Copy…", "Rebuild Schedule"), a
-          // separator, Connected Apps, "Couldn’t load connected apps", a separator, Quit (only the rebuild items and Quit can
-          // be chosen).
+          // And the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting
+          // host>, a separator, the cloud-copy section (F007: "Cloud copy up to date", "Rebuild Cloud Copy…", "Rebuild
+          // Schedule"), a separator, Connected Apps, "Couldn’t load connected apps", a separator, Quit (only the rebuild
+          // items and Quit can be chosen).
           await openMenu(app);
           await waitForLinkedMenu(app, [['Couldn’t load connected apps', false]], LIST_WAIT_MS);
           // And the menu-bar tooltip still reads "iMessage Fire Bridge: Linked" and the icon is still the solid envelope.

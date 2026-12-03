@@ -63,10 +63,11 @@ const SMALL_HISTORY_TEXTS = 500;
 const DELETED_WHILE_RUNNING = 3;
 const DELETED_WHILE_STOPPED = 1;
 const STORED_AFTER_RESTART = SMALL_HISTORY_TEXTS + 2;
-// Linking, the small history's load, the restart's 10 quiet seconds and the texts around it, with room to spare.
-const DELETE_TEST_TIMEOUT_MS = 120_000;
+// TS017 (deletion) and TS018 (a held answer past the call timeout, then a restart): linking, the small history's load,
+// the restart's 10 quiet seconds and the texts around it, with room to spare.
+const SMALL_HISTORY_TEST_TIMEOUT_MS = 120_000;
 // TS018: the push call of the small history's first-run load whose answer is held, and how long past the shortened sync
-// call timeout (small-history.ts) the answer is held; the test's time limit is TS017's.
+// call timeout (small-history.ts) the answer is held.
 const HELD_PUSH_CALL = 2;
 const PAST_TIMEOUT_MS = 1_000;
 const PROMPTED_TOOLTIP = 'iMessage Fire Bridge: Linked, rebuild recommended';
@@ -178,7 +179,7 @@ test.each(MOVED_HISTORIES)(
 
 test(
   "deleting the newest messages on the Mac, including the one at the app's saved position, prompts no rebuild and starts no load, and sync carries on @TS017 @edgePath",
-  { timeout: DELETE_TEST_TIMEOUT_MS },
+  { timeout: SMALL_HISTORY_TEST_TIMEOUT_MS },
   () =>
     // Given the bridge is running on the emulator suite behind its public address.
     // And the Mac's Messages database holds a small history of 500 texts.
@@ -257,7 +258,7 @@ const RESENT_PUSHES: ResentPush[] = [
 
 test.each(RESENT_PUSHES)(
   'a first-run load whose push call is sent again after $cause stores every message once and prompts no rebuild @TS018 @edgePath',
-  { timeout: DELETE_TEST_TIMEOUT_MS },
+  { timeout: SMALL_HISTORY_TEST_TIMEOUT_MS },
   async ({ event }) => {
     // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
     await clearCloudCopy();

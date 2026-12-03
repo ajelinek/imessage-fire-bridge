@@ -10,15 +10,16 @@
 // history written first (linkedWithFixtureHistory), the owner's choosing Rebuild in the alert (chooseRebuildInAlert,
 // REBUILD_ALERT) and a new text's reaching the cloud copy once (expectNewTextSyncedOnce). For the rebuild (F007
 // TSM002): "the app's history load has finished" (withHistoryLoaded, historyLoaded), "the cloud copy's stray documents"
-// (writeStrayDocuments; its forged message, writeForgedMessage), the check that a rebuild replaced them (expectCloudCopyRebuilt), "the bridge's other records"
-// (writeOtherRecords, compared field for field by expectOtherRecordsUnchanged), "an outbox listener"
-// (withOutboxListener) and the bridge's "sync wiped" lines for the app's client (wipedCountsLogged). For the rebuild
-// schedule (F007 TS006): "the Mac's clock", which a step moves forward (testClock). For history that moved backwards
-// (F007 TS007), the writer also restores an older backup of chat.db and replaces its newest row at the same ROWID,
-// recomputing the cloud copy the remaining rows should give. For the privacy check (F007 TS008), the writer can be
-// given the Contacts names and group name its sentinels expect. For F007 round 2, the app linked with a scenario's own
-// history written first (linkedWithHistory; small-history.ts's), a text written with no chat link, which a load skips,
-// and the restart after which a finished load is not rerun (afterQuietRestart).
+// (writeStrayDocuments; its forged message, writeForgedMessage), the check that a rebuild replaced them
+// (expectCloudCopyRebuilt), "the bridge's other records" (writeOtherRecords, compared field for field by
+// expectOtherRecordsUnchanged), "an outbox listener" (withOutboxListener) and the bridge's "sync wiped" lines for the app's
+// client (wipedCountsLogged). For the rebuild schedule (F007 TS006): "the Mac's clock", which a step moves forward
+// (testClock). For history that moved backwards (F007 TS007), the writer also restores an older backup of chat.db and
+// replaces its newest row at the same ROWID, recomputing the cloud copy the remaining rows should give. For the
+// privacy check (F007 TS008), the writer can be given the Contacts names and group name its sentinels expect. For F007
+// round 2, the app linked with a scenario's own history written first (linkedWithHistory; small-history.ts's), a text
+// written with no chat link, which a load skips, and the restart after which a finished load is not rerun
+// (afterQuietRestart).
 import { randomUUID } from 'node:crypto';
 import type { QuerySnapshot, Timestamp } from 'firebase/firestore';
 import { expect, onTestFinished, vi } from 'vitest';
@@ -324,7 +325,7 @@ function textRow({ text, guid, attributedBodyOnly = false, fromMe = false, from,
  * text, 300 with delivered and read times, every other one from the owner), 40 system rows in the group, 50 tapbacks
  * from Jane on her chat's newest text (every 5th taken back right after), then 20 texts edited and 5 unsent.
  */
-export function writeFixtureHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat): FixtureHistory {
+function writeFixtureHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat): FixtureHistory {
   const sms = fixture.oneToOneChat(SMS_FRIEND, 'SMS');
   const crew = fixture.groupChat([JANE, GROUP_MEMBER], 'iMessage', HIKING_CREW);
   const chats = [jane, sms, crew];
@@ -657,7 +658,7 @@ export function testClock(): TestClock {
 }
 
 /** The rebuild alert (F007 overview "Rebuild alert"), deliberately not imported from the app's menu. */
-const REBUILD_ALERT = {
+export const REBUILD_ALERT = {
   type: 'warning',
   message: 'Rebuild the cloud copy?',
   detail:

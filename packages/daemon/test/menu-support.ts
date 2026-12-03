@@ -66,6 +66,11 @@ const CLOUD_COPY_LINE =
 export const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
 /** The menu's line outside Linked while a rebuild is unfinished (F007 overview "Outside Linked", TS014). */
 export const RESUMES_WHEN_LINKED = 'Rebuild unfinished: resumes when linked';
+/**
+ * The cloud-copy line in Linked while a rebuild is unfinished and waits: a saved phase found at start or resume with no
+ * call confirmed since, or a failed wipe or push call waiting to retry (F007, TS005, TS012, TS013, TS014).
+ */
+export const RESUMING = 'Rebuild unfinished: resuming…';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */

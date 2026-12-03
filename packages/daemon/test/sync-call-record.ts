@@ -308,7 +308,7 @@ async function keptUntilReleased(hold: HeldAnswer, signal: AbortSignal | null | 
 }
 
 /** A hold on one sync call's answer (HeldAnswer), with when the stand-in starts keeping it and its release. */
-export function holdAnswer(): AnswerHold {
+function holdAnswer(): AnswerHold {
   let held = (): void => {};
   let release = (): void => {};
   const reached = new Promise<void>((resolve) => (held = resolve));

@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { ownerIdToken, registerClient } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
-import { expectOtherRecordsUnchanged, historyLoaded, writeForgedMessage, writeOtherRecords } from './history-support.js';
+import { expectOtherRecordsUnchanged, historyLoaded, REBUILD_ALERT, writeForgedMessage, writeOtherRecords } from './history-support.js';
 import { linkedWithSmallHistory } from './small-history.js';
 import {
   chooseFromMenu,
@@ -37,7 +37,6 @@ const SMALL_HISTORY_TEXTS = 500;
 const QUIET_MS = 10_000;
 // Linking, the history load, the 10 quiet seconds and the checks after, with room to spare.
 const TEST_TIMEOUT_MS = 120_000;
-const REBUILD_MESSAGE = 'Rebuild the cloud copy?';
 const REVOKE_CLAUDE_CODE_MESSAGE = 'Revoke “Claude Code”?';
 // A cloud-copy line that says a rebuild runs or is unfinished.
 const REBUILD_LINE = /^(Rebuilding:|Rebuild unfinished)/;
@@ -55,8 +54,8 @@ const chooseRevokeClaudeCode: MenuChoice = (app) => chooseFromMenu(app, CLAUDE_C
 const cancel = (alerts: AlertStandIn): void => alerts.choose('Cancel');
 
 const DISMISSALS: Dismissal[] = [
-  { dismissal: 'the owner cancels the rebuild alert', opens: chooseRebuild, answer: cancel, message: REBUILD_MESSAGE },
-  { dismissal: 'the owner closes the rebuild alert', opens: chooseRebuild, answer: (alerts) => alerts.close(), message: REBUILD_MESSAGE },
+  { dismissal: 'the owner cancels the rebuild alert', opens: chooseRebuild, answer: cancel, message: REBUILD_ALERT.message },
+  { dismissal: 'the owner closes the rebuild alert', opens: chooseRebuild, answer: (alerts) => alerts.close(), message: REBUILD_ALERT.message },
   {
     dismissal: 'the owner chooses Rebuild while the revoke alert is open, then cancels it',
     opens: chooseRevokeClaudeCode,
@@ -69,7 +68,7 @@ const DISMISSALS: Dismissal[] = [
     opens: chooseRebuild,
     whileOpen: chooseRevokeClaudeCode,
     answer: cancel,
-    message: REBUILD_MESSAGE,
+    message: REBUILD_ALERT.message,
   },
 ];
 

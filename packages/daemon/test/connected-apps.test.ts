@@ -89,10 +89,10 @@ test('while the Mac is linked, its menu lists every connected app with its last 
         // And the app is linked as the owner.
         await linkOwner(launched);
 
-        // When the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>, a
-        // separator, the cloud-copy section (F007: "Cloud copy up to date", "Rebuild Cloud Copy…", "Rebuild Schedule"), a
-        // separator, Connected Apps, these rows, a separator, Quit iMessage Fire Bridge (only the rebuild items, the rows and
-        // Quit can be chosen).
+        // When the owner opens the menu-bar menu; then the menu reads, in order: Linked, Bridge: <the emulator's Hosting
+        // host>, a separator, the cloud-copy section (F007: "Cloud copy up to date", "Rebuild Cloud Copy…", "Rebuild
+        // Schedule"), a separator, Connected Apps, these rows, a separator, Quit iMessage Fire Bridge (only the rebuild
+        // items, the rows and Quit can be chosen).
         await waitForLinkedMenu(app, [
           ['Claude — used in the last hour', true],
           ['Claude Code — used yesterday', true],

@@ -39,7 +39,7 @@ export type SmallHistory = FixtureHistory & { written: WrittenMessage[]; renames
  * text n reads "Small history text <n>", every other one from the owner, sent a minute after the one before, with what
  * `each` changes about it.
  */
-export function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat, { texts, each = () => ({}), renamesFirst }: SmallHistoryOf): SmallHistory {
+function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat, { texts, each = () => ({}), renamesFirst }: SmallHistoryOf): SmallHistory {
   const chat = renamesFirst === undefined ? jane : fixture.groupChat([JANE, GROUP_MEMBER], 'iMessage', HIKING_CREW);
   const firstSentAtMs = Date.now() - (texts + 1) * MINUTE_MS;
   const { renames, written } = fixture.transaction(() => {

@@ -14,10 +14,10 @@ import type { BridgeApp } from '../src/app.js';
 import { chooseRebuildInAlert, heldAfterConfirmedCalls, historyLoaded, HistoryWriter, wipedCountsLogged } from './history-support.js';
 import { runsFoundIn, sentinel, SENTINEL_RUN } from './sentinels.js';
 import {
-  bridgeLogLinesWithin,
   bridgeLogSize,
   cloudCopy,
   cloudCopyLineShown,
+  expectNoSecretRunsInLogs,
   LOG_WAIT_MS,
   MINUTE_MS,
   rebuildPromptShown,
@@ -351,9 +351,9 @@ function expectCountsOnlyAnswer(call: SyncCall): void {
 
 /** Neither these app log lines, the bridge's log since this offset nor any of these calls' answers holds any part of any sentinel. */
 async function expectNoSentinel(secrets: string[], logOffset: number, logs: string[], calls: SyncCall[]): Promise<void> {
-  const bridgeLog = await bridgeLogLinesWithin(logOffset, (lines) => lines.join('\n'));
+  await expectNoSecretRunsInLogs(logs, logOffset, secrets);
   const answers = calls.map(({ answer }) => answer ?? '').join('\n');
-  for (const searched of [logs.join('\n'), bridgeLog, answers]) expect(runsFoundIn(searched, secrets, SENTINEL_RUN)).toEqual([]);
+  expect(runsFoundIn(answers, secrets, SENTINEL_RUN)).toEqual([]);
 }
 
 /**

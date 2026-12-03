@@ -33,6 +33,7 @@ import {
   RELOADING_LINE,
   remainingBudgetMs,
   REMOVED_LINE,
+  RESUMING,
   SERVER_ERROR_STATUS,
   waitForUpToDate,
   type FixtureChat,
@@ -63,7 +64,6 @@ const LEAST_TRIES = 3;
 const RECOVERY_BUDGET_MS = 90_000;
 // The history load, the failure's minute, the recovery and the text after it, with room to spare.
 const TEST_TIMEOUT_MS = 300_000;
-const UNFINISHED = 'Rebuild unfinished: resuming…';
 // TS013's group: its renames first, then its texts; the app is stopped after its 2nd confirmed wipe call of the rebuild
 // (the 1st removes the texts, the 2nd the chat and answers that the wipe is done).
 const GROUP_RENAMES = 250;
@@ -117,11 +117,11 @@ test.each(FAILURES)(
         });
         // Then within 30 seconds the menu shows "Rebuild unfinished: resuming…", and "Rebuild Cloud Copy…" cannot be
         // chosen.
-        const unfinishedShown = (): void => expect([cloudCopyLineShown(app), rebuildCanBeChosen(app)]).toEqual([UNFINISHED, false]);
+        const unfinishedShown = (): void => expect([cloudCopyLineShown(app), rebuildCanBeChosen(app)]).toEqual([RESUMING, false]);
         await vi.waitFor(unfinishedShown, { timeout: remainingBudgetMs(chosenAtMs, UNFINISHED_BUDGET_MS), interval: 50 });
         // And 30 seconds later the menu still shows "Rebuild unfinished: resuming…".
         await delay(STILL_UNFINISHED_AFTER_MS);
-        expect(cloudCopyLineShown(app)).toBe(UNFINISHED);
+        expect(cloudCopyLineShown(app)).toBe(RESUMING);
         // And since the call first failed, the app has tried it again at least twice and has made no other sync call.
         const rebuildCalls = syncCalls.calls.slice(callsFrom);
         expectRetriedAlone(rebuildCalls);
@@ -188,11 +188,11 @@ test(
               // Then the first cloud-copy line the menu shows is "Rebuild unfinished: resuming…", and "Rebuild Cloud
               // Copy…" cannot be chosen.
               await vi.waitFor(() => expect(lines.length).toBeGreaterThan(0), { timeout: STILL_UNFINISHED_FOR_MS, interval: 50 });
-              expect([lines[0], rebuildCanBeChosen(app)]).toEqual([UNFINISHED, false]);
+              expect([lines[0], rebuildCanBeChosen(app)]).toEqual([RESUMING, false]);
               // And 20 seconds later the cloud-copy lines the menu showed since the start are only "Rebuild unfinished:
               // resuming…".
               await delay(remainingBudgetMs(resumedAtMs, STILL_UNFINISHED_FOR_MS));
-              expect(lines).toEqual([UNFINISHED]);
+              expect(lines).toEqual([RESUMING]);
               // And the cloud copy holds no messages.
               expect((await cloudCopy('messages')).size).toBe(0);
               // When the bridge answers the app's sync calls again.

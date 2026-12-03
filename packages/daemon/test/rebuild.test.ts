@@ -36,6 +36,7 @@ import {
   remainingBudgetMs,
   REMOVED_LINE,
   REMOVING,
+  RESUMING,
   UP_TO_DATE,
   waitForUpToDate,
   type LaunchedApp,
@@ -51,8 +52,6 @@ const MAX_RELOADING_PERCENT = 99;
 const MAX_WIPED_PER_CALL = 400;
 // The app's 2nd wipe call of the rebuild is the one whose answer is held.
 const HELD_WIPE_CALL = 2;
-// The first cloud-copy line after a start that finds a rebuild unfinished (TS005).
-const UNFINISHED = 'Rebuild unfinished: resuming…';
 // The menu's numbers are formatted for en-US (F007 specs), as "1,104 removed".
 const COUNT_LOCALE = 'en-US';
 
@@ -161,7 +160,7 @@ test.each(REBUILD_STOPS)(
             // Then the first cloud-copy line the menu shows is "Rebuild unfinished: resuming…", and "Rebuild Cloud
             // Copy…" cannot be chosen.
             await vi.waitFor(() => expect(shown.length).toBeGreaterThan(1), { timeout: remainingBudgetMs(resumedAtMs, REBUILD_BUDGET_MS), interval: 50 });
-            expect(shown[0]).toEqual({ line: UNFINISHED, rebuildCanBeChosen: false });
+            expect(shown[0]).toEqual({ line: RESUMING, rebuildCanBeChosen: false });
             // And within 90 seconds the menu shows "Cloud copy up to date".
             await waitForUpToDate(restarted.app, remainingBudgetMs(resumedAtMs, REBUILD_BUDGET_MS));
             // And the next cloud-copy line the menu shows is <resumed line>.

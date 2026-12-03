@@ -29,6 +29,7 @@ import {
   REBUILD_PROMPT,
   recordCloudCopyLines,
   remainingBudgetMs,
+  scheduleSubmenuShown,
   SYNC_BUDGET_MS,
   syncedWithinBudget,
   THIS_MAC_ROW,
@@ -113,7 +114,7 @@ test(
       await waitForLinkedMenu(app, [[THIS_MAC_ROW, true]], LIST_WAIT_MS);
       // And "Rebuild Schedule" opens a submenu reading "Off", selected, then "Weekly" and "Monthly", each of which
       // can be chosen.
-      expect(menuLinesShown(app).find(({ line }) => line === 'Rebuild Schedule')?.submenu).toEqual(DEFAULT_SCHEDULE_SUBMENU);
+      expect(scheduleSubmenuShown(app)).toEqual(DEFAULT_SCHEDULE_SUBMENU);
       // And the menu-bar tooltip reads "iMessage Fire Bridge: Linked" and the icon is the solid envelope.
       expect(menuShown(app).tooltip).toBe('iMessage Fire Bridge: Linked');
       expect(menuIconShown(app)).toBe('solid');

@@ -17,6 +17,7 @@ import type { MenuIcon } from '../src/menu.js';
 import { chooseRebuildInAlert, expectOtherRecordsUnchanged, heldAfterConfirmedCalls, historyLoaded, wipedCountsLogged, writeForgedMessage, writeOtherRecords } from './history-support.js';
 import { expectWipesBeforePushes, linkedWithSmallHistory } from './small-history.js';
 import {
+  BRIDGE_ENDED_DETAIL,
   bridgeLogSize,
   cloudCopy,
   cloudCopyLineShown,
@@ -27,6 +28,7 @@ import {
   registeredClientId,
   remainingBudgetMs,
   RESUMES_WHEN_LINKED,
+  RESUMING,
   scheduleSubmenuShown,
   signInFromMenu,
   UNFINISHED_SIGN_IN_TIMEOUT_MS,
@@ -48,7 +50,6 @@ const STATUS_BUDGET_MS = 15_000;
 const RECOVERY_BUDGET_MS = 90_000;
 // The history load, the restarts and the recovery's budget, with room to spare.
 const TEST_TIMEOUT_MS = 300_000;
-const UNFINISHED = 'Rebuild unfinished: resuming…';
 // The path of the link's first bridge call, which a bridge on another API version refuses.
 const LINK_PATH = '/firebase-token';
 const BEHIND_VERSION = API_VERSION - 1;
@@ -77,7 +78,7 @@ const UNLINKED_STATES: UnlinkedState[] = [
     // The app's registration is revoked at the bridge.
     cause: async ({ keychain }) => deleteClientRecord(await registeredClientId(keychain)),
     statusLine: 'Signed out',
-    detailLine: 'The bridge ended this sign-in.',
+    detailLine: BRIDGE_ENDED_DETAIL,
     lineBefore: 'Sign In…',
     icon: 'outline',
     recover: signInAgain,
@@ -155,7 +156,7 @@ test.each(UNLINKED_STATES)(
                     // resuming…".
                     await waitForMenuLines(app, ['Linked'], STATUS_BUDGET_MS);
                     await vi.waitFor(() => expect(lines.length).toBeGreaterThan(0), { timeout: STATUS_BUDGET_MS, interval: 50 });
-                    expect(lines[0]).toBe(UNFINISHED);
+                    expect(lines[0]).toBe(RESUMING);
                     // And within 90 seconds the menu shows "Cloud copy up to date".
                     await waitForUpToDate(app, remainingBudgetMs(recoveredAtMs, RECOVERY_BUDGET_MS));
                     // And the cloud copy matches the Mac's Messages database, and the forged message is gone.
