@@ -4,11 +4,11 @@
 // F002 serves the identity tool. F009 adds the read tools, list_chats and read_thread: thin adapters (D04) that call the
 // tRPC read procedures (router.ts) as the signed-in client, and mark every result as untrusted content. A tool's bad
 // input or a procedure's refusal is a tool error (isError) that quotes none of the input. F010 adds the search tools,
-// search_messages and search_chats, the same way.
-import { createMcpHandler, McpServer, type CallToolResult, type ServerContext } from '@modelcontextprotocol/server';
+// search_messages and search_chats, the same way. F011 adds messages_since: the messages stored since an opaque cursor.
+import { createMcpHandler, McpServer, type CallToolResult, type ServerContext, type StandardSchemaWithJSON, type ToolCallback } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { TRPCError } from '@trpc/server';
-import { appRouter, contextOf, listChatsInput, readThreadInput, searchChatsInput, searchMessagesInput } from './router.js';
+import { appRouter, contextOf, listChatsInput, messagesSinceInput, readThreadInput, searchChatsInput, searchMessagesInput } from './router.js';
 
 /** Every read tool's result carries this notice: what other people wrote reaches the agent only as data. */
 export const UNTRUSTED_NOTICE =
@@ -20,6 +20,76 @@ const TOOL_ERRORS: Partial<Record<TRPCError['code'], string>> = {
   BAD_REQUEST: 'Invalid input.',
 };
 const READ_FAILED = 'The bridge could not read your messages. Try again.';
+
+// The read tools (F009-F011): each read-only, calling its read procedure.
+const READ_TOOLS: ((server: McpServer) => void)[] = [
+  readToolOf(
+    'list_chats',
+    {
+      title: 'List chats',
+      description:
+        "Lists the owner's chats, most recent first: each one's chatGuid, name, whether it is a group, service, participants " +
+        '(handle and Contacts name) and last message time. Give `person` (a phone number or email, in any common form) for ' +
+        'only the chats that person is in. Pages of `limit` (1-50, default 20); pass a page\'s `nextBefore` as `before` for the ' +
+        `next page (null on the last). ${UNTRUSTED_DESCRIPTION}`,
+      inputSchema: listChatsInput,
+    },
+    (caller, input) => caller.read.listChats(input),
+  ),
+  readToolOf(
+    'read_thread',
+    {
+      title: 'Read a thread',
+      description:
+        "Reads a chat's messages in order, oldest first: each one's sender (isMe for the owner), text, sent time, edit time, " +
+        'whether it was unsent (then with no text), the message an inline reply answers, reactions with who reacted, and ' +
+        'attachment names. One-time codes are left out. Gives the newest `limit` messages (1-100, default 50); pass a page\'s ' +
+        `\`nextBefore\` as \`before\` for the messages before it (null at the start of the thread). ${UNTRUSTED_DESCRIPTION}`,
+      inputSchema: readThreadInput,
+    },
+    (caller, input) => caller.read.thread(input),
+  ),
+  readToolOf(
+    'search_messages',
+    {
+      title: 'Search messages',
+      description:
+        "Searches the owner's messages for every word of `query` (1-500 characters), newest first: each one as read_thread " +
+        'gives it, with its chat (chatGuid, name, group flag) to open with read_thread. Filters: `chatGuid` (one chat), ' +
+        '`person` (a phone number or email in any common form: only the messages that person sent), `after` (inclusive) ' +
+        'and `before` (exclusive) ISO date-times. One-time codes never appear. Gives at most `limit` messages per call ' +
+        `(1-50, default 20). ${UNTRUSTED_DESCRIPTION}`,
+      inputSchema: searchMessagesInput,
+    },
+    (caller, input) => caller.read.searchMessages(input),
+  ),
+  readToolOf(
+    'search_chats',
+    {
+      title: 'Search chats',
+      description:
+        "Finds the owner's chats by name (a group's name, or a one-to-one chat's person, e.g. \"the soccer group\" or " +
+        '"Jane"), most recently active first, each as list_chats gives it; `query` is 1-200 characters. Gives at most ' +
+        `\`limit\` chats per call (1-20, default 10). ${UNTRUSTED_DESCRIPTION}`,
+      inputSchema: searchChatsInput,
+    },
+    (caller, input) => caller.read.searchChats(input),
+  ),
+  readToolOf(
+    'messages_since',
+    {
+      title: 'Messages since last check',
+      description:
+        "Gives the owner's messages stored since the last check, oldest first, each as search_messages gives it (with its " +
+        'chat). Call with no `cursor` first: it gives a starting cursor and no messages. Then pass the returned `cursor` each ' +
+        'time, and keep calling while `hasMore` is true (a page may hold fewer than `limit` messages, even none, while ' +
+        'hasMore). `stale: true` means the cloud copy was rebuilt: start again with no cursor. One-time codes are left out. ' +
+        `\`limit\` is 1-100 per call (default 50). ${UNTRUSTED_DESCRIPTION}`,
+      inputSchema: messagesSinceInput,
+    },
+    (caller, input) => caller.read.messagesSince(input),
+  ),
+];
 
 /** Express-mountable `(req, res, parsedBody)` handler; `req.auth` (from the bearer middleware) reaches tools. */
 export const handleMcp = toNodeHandler(createMcpHandler(createServer, { responseMode: 'json', onerror: logMcpError }), {
@@ -47,65 +117,7 @@ function createServer(): McpServer {
     },
   );
 
-  server.registerTool(
-    'list_chats',
-    {
-      title: 'List chats',
-      description:
-        "Lists the owner's chats, most recent first: each one's chatGuid, name, whether it is a group, service, participants " +
-        '(handle and Contacts name) and last message time. Give `person` (a phone number or email, in any common form) for ' +
-        'only the chats that person is in. Pages of `limit` (1-50, default 20); pass a page\'s `nextBefore` as `before` for the ' +
-        `next page (null on the last). ${UNTRUSTED_DESCRIPTION}`,
-      inputSchema: listChatsInput,
-      annotations: { readOnlyHint: true },
-    },
-    (input, ctx) => readTool('list_chats', ctx, (caller) => caller.read.listChats(input)),
-  );
-
-  server.registerTool(
-    'read_thread',
-    {
-      title: 'Read a thread',
-      description:
-        "Reads a chat's messages in order, oldest first: each one's sender (isMe for the owner), text, sent time, edit time, " +
-        'whether it was unsent (then with no text), the message an inline reply answers, reactions with who reacted, and ' +
-        'attachment names. One-time codes are left out. Gives the newest `limit` messages (1-100, default 50); pass a page\'s ' +
-        `\`nextBefore\` as \`before\` for the messages before it (null at the start of the thread). ${UNTRUSTED_DESCRIPTION}`,
-      inputSchema: readThreadInput,
-      annotations: { readOnlyHint: true },
-    },
-    (input, ctx) => readTool('read_thread', ctx, (caller) => caller.read.thread(input)),
-  );
-
-  server.registerTool(
-    'search_messages',
-    {
-      title: 'Search messages',
-      description:
-        "Searches the owner's messages for every word of `query` (1-500 characters), newest first: each one as read_thread " +
-        'gives it, with its chat (chatGuid, name, group flag) to open with read_thread. Filters: `chatGuid` (one chat), ' +
-        '`person` (a phone number or email in any common form: only the messages that person sent), `after` (inclusive) ' +
-        'and `before` (exclusive) ISO date-times. One-time codes never appear. Gives at most `limit` messages per call ' +
-        `(1-50, default 20). ${UNTRUSTED_DESCRIPTION}`,
-      inputSchema: searchMessagesInput,
-      annotations: { readOnlyHint: true },
-    },
-    (input, ctx) => readTool('search_messages', ctx, (caller) => caller.read.searchMessages(input)),
-  );
-
-  server.registerTool(
-    'search_chats',
-    {
-      title: 'Search chats',
-      description:
-        "Finds the owner's chats by name (a group's name, or a one-to-one chat's person, e.g. \"the soccer group\" or " +
-        '"Jane"), most recently active first, each as list_chats gives it; `query` is 1-200 characters. Gives at most ' +
-        `\`limit\` chats per call (1-20, default 10). ${UNTRUSTED_DESCRIPTION}`,
-      inputSchema: searchChatsInput,
-      annotations: { readOnlyHint: true },
-    },
-    (input, ctx) => readTool('search_chats', ctx, (caller) => caller.read.searchChats(input)),
-  );
+  for (const register of READ_TOOLS) register(server);
 
   return server;
 }
@@ -122,6 +134,19 @@ async function readTool(tool: string, ctx: ServerContext, read: (caller: Caller)
     if (known === undefined) console.error(`mcp tool failed: tool=${tool} (${error instanceof TRPCError ? error.code : 'error'})`);
     return { content: [{ type: 'text', text: known ?? READ_FAILED }], isError: true };
   }
+}
+
+// A read tool's registration: read-only, its input checked against its schema, calling its read procedure as the
+// signed-in client (readTool). The SDK types a tool's callback by its schema only once the schema is concrete.
+function readToolOf<Schema extends StandardSchemaWithJSON>(
+  name: string,
+  config: { title: string; description: string; inputSchema: Schema },
+  read: (caller: Caller, input: StandardSchemaWithJSON.InferOutput<Schema>) => Promise<object>,
+): (server: McpServer) => void {
+  const callback = (input: StandardSchemaWithJSON.InferOutput<Schema>, ctx: ServerContext) => readTool(name, ctx, (caller) => read(caller, input));
+  return (server) => {
+    server.registerTool(name, { ...config, annotations: { readOnlyHint: true } }, callback as ToolCallback<Schema>);
+  };
 }
 
 function jsonResult(result: Record<string, unknown>): CallToolResult {

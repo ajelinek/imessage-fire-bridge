@@ -165,7 +165,7 @@ An agent searches message text and chat names and gets matching messages with co
 
 ---
 
-### 🔵 F011 — New Messages Since Last Check
+### 🟢 F011 — New Messages Since Last Check
 
 An agent fetches every message since its last check, with no gaps and no duplicates.
 

@@ -1,12 +1,13 @@
 // How the read namespace (router.ts, F009) reads the cloud copy: the owner's chats, most recent first (all, or the ones
 // a person is in), and a chat's thread, a page at a time, as the shapes the MCP read tools answer with. Reads only the
-// chats and messages collections, with the Admin SDK, so they work whether or not the Mac is online. A one-time code
-// (isOtp) is never read: the thread query leaves it out, so it takes no place on a page. message-store.ts owns writes.
-// F010's search (message-search.ts) reuses the person forms and the document mappers. Nothing here logs.
+// chats and messages collections (and, for F011, system/settings' syncEpoch), with the Admin SDK, so they work whether
+// or not the Mac is online. A one-time code (isOtp) is never read: the thread query leaves it out, so it takes no place
+// on a page. message-store.ts owns writes. F010's search (message-search.ts) reuses the person forms, the document
+// mappers and the hits (a message with its chat). F011 adds the messages stored since a cursor. Nothing here logs.
 import { FieldPath, type DocumentSnapshot, type Query, type Timestamp } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
-import type { StoredReaction } from './message-store.js';
-import type { ListChatsInput, ReadThreadInput, SyncedChat } from './router.js';
+import { settingsDocument, type StoredReaction } from './message-store.js';
+import type { ListChatsInput, MessagesSinceInput, ReadThreadInput, SyncedChat } from './router.js';
 
 /** Someone in a chat: their handle and Contacts name (null when unknown), or the owner (isMe, no handle or name). */
 export type Person = { handle: string | null; name: string | null; isMe: boolean };
@@ -32,12 +33,20 @@ export type Message = {
   reactions: { from: Person; type: string; emoji?: string; at: string | null }[];
   attachments?: { name: string | null; mimeType: string | null }[];
 };
+/** A message with its chat (chatGuid, name, group flag), so the agent can open the thread: a search hit, or a new message. */
+export type MessageHit = Message & { chat: Pick<Chat, 'chatGuid' | 'name' | 'isGroup'> };
 /** A stored chats or messages document as the mappers read it: a snapshot, or a search result. */
 export type StoredDocument = Pick<DocumentSnapshot, 'id' | 'data'>;
 /** A page of chats, and the chatGuid to page on from (null on the last page). */
 export type ChatPage = { chats: Chat[]; nextBefore: string | null };
 /** A page of a chat's thread, oldest first, and the messageGuid to page back from (null on the first page of the thread). */
 export type ThreadPage = { chat: Chat; messages: Message[]; nextBefore: string | null };
+
+/**
+ * The messages stored after a cursor, in ROWID order, and the cursor to pass next; hasMore when the page was full. Stale
+ * (no cursor, no messages) when the cursor is from before a rebuild.
+ */
+export type MessagesSincePage = { cursor: string; messages: MessageHit[]; hasMore: boolean; stale?: never } | { stale: true; cursor: null; messages: []; hasMore: false };
 
 /** The fields of a chats document the reads use (D03). */
 type StoredChat = Pick<SyncedChat, 'service' | 'isGroup' | 'displayName' | 'participants'> & { lastMessageAt: Timestamp | null };
@@ -61,6 +70,11 @@ type StoredMessage = {
 // How the owner's own tapbacks are stored (D03: "me", else the sender's handle).
 const OWNER_REACTION = 'me';
 const OWNER: Person = { handle: null, name: null, isMe: true };
+/**
+ * F011's opaque cursor: "v1.<syncEpoch>.<rowid>", the last chat.db ROWID the agent has seen in that epoch (D03: a ROWID
+ * is valid for one syncEpoch). Each part fits in a safe integer.
+ */
+export const CURSOR_PATTERN = /^v1\.(\d{1,15})\.(\d{1,15})$/;
 
 /**
  * A page of chats, most recent first: those a person is in (any participant handle in the forms their input may be
@@ -102,6 +116,45 @@ export async function readThread({ chatGuid, limit, before }: ReadThreadInput): 
 }
 
 /**
+ * The messages stored after the cursor, a page of at most `limit` at a time, in chat.db ROWID order: the Mac stores rows
+ * in ROWID order, one atomic call at a time, so a later page never holds a ROWID before this one's. With no cursor, a
+ * starting cursor (the newest stored ROWID) and no messages. A one-time code, or a message whose chat isn't stored, is
+ * left out but still moves the cursor past it, so a page may hold fewer than `limit` messages, even none, while hasMore.
+ * Known limitation: a starting cursor taken while a rebuild's reload is still running sees the rest of the reload as new.
+ */
+export async function messagesSince({ cursor, limit }: MessagesSinceInput): Promise<MessagesSincePage> {
+  const epoch = await syncEpoch();
+  if (cursor === undefined) return { cursor: cursorOf(epoch, await newestRowid()), messages: [], hasMore: false };
+  const after = rowidAfter(cursor, epoch);
+  if (after === undefined) return { stale: true, cursor: null, messages: [], hasMore: false };
+  const { docs } = await db.collection('messages').where('rowid', '>', after).orderBy('rowid').limit(limit).get();
+  const last = docs.at(-1);
+  return { cursor: last === undefined ? cursor : cursorOf(epoch, last.get('rowid')), messages: await hitsOf(docs.filter(isNotOtp)), hasMore: docs.length === limit };
+}
+
+// The current syncEpoch: system/settings' data.syncEpoch, 0 when not stored (no rebuild yet).
+async function syncEpoch(): Promise<number> {
+  const epoch: unknown = (await settingsDocument().get()).get('data.syncEpoch');
+  return typeof epoch === 'number' ? epoch : 0;
+}
+
+// The newest stored message's ROWID, 0 when none is stored.
+async function newestRowid(): Promise<number> {
+  const { docs } = await db.collection('messages').orderBy('rowid', 'desc').limit(1).get();
+  return (docs[0]?.get('rowid') as number | undefined) ?? 0;
+}
+
+function cursorOf(epoch: number, rowid: number): string {
+  return `v1.${epoch}.${rowid}`;
+}
+
+// The ROWID a cursor (as CURSOR_PATTERN takes it) is at; undefined when it is from another syncEpoch (stale).
+function rowidAfter(cursor: string, epoch: number): number | undefined {
+  const [, cursorEpoch, rowid] = CURSOR_PATTERN.exec(cursor) ?? [];
+  return Number(cursorEpoch) === epoch ? Number(rowid) : undefined;
+}
+
+/**
  * The forms a person's phone number or email may be stored in as a participant handle (E.164, a lowercase email, or
  * chat.db's raw handle): the input trimmed; an email lowercased; a phone number's digits, with "+", and with "+1" for a
  * 10-digit (North American) number.
@@ -117,6 +170,37 @@ export function storedHandleForms(person: string): string[] {
 // Whether this message is one of the chat's thread as the reads show it: stored, in this chat, and not a one-time code.
 function isShownIn(message: DocumentSnapshot, chatGuid: string): boolean {
   return message.exists && message.get('chatGuid') === chatGuid && message.get('isOtp') === false;
+}
+
+/** These messages as hits, each with its chat, read in one call; a message whose chat isn't stored is left out. */
+export async function hitsOf(messages: StoredDocument[]): Promise<MessageHit[]> {
+  const chats = await storedChats(messages);
+  return messages.flatMap((message) => hitOf(message, chats));
+}
+
+/** Whether a stored message is not a one-time code. */
+export function isNotOtp(message: StoredDocument): boolean {
+  return message.data()?.['isOtp'] === false;
+}
+
+// The messages' chats, read in one call, by chatGuid.
+async function storedChats(messages: StoredDocument[]): Promise<Map<string, Chat>> {
+  const chatGuids = [...new Set(messages.map(chatGuidOf))];
+  if (chatGuids.length === 0) return new Map();
+  const snapshots = await db.getAll(...chatGuids.map((chatGuid) => db.collection('chats').doc(chatGuid)));
+  return new Map(snapshots.filter((snapshot) => snapshot.exists).map((snapshot) => [snapshot.id, chatOf(snapshot)]));
+}
+
+// A message as a hit, its reactors named from its chat; none when its chat isn't stored (there is no thread to open).
+function hitOf(message: StoredDocument, chats: Map<string, Chat>): MessageHit[] {
+  const chat = chats.get(chatGuidOf(message));
+  if (chat === undefined) return [];
+  const { chatGuid, name, isGroup } = chat;
+  return [{ ...messageOf(message, participantNames(chat)), chat: { chatGuid, name, isGroup } }];
+}
+
+function chatGuidOf(message: StoredDocument): string {
+  return String(message.data()?.['chatGuid']);
 }
 
 /** A stored chat as the read tools give it. */

@@ -2,11 +2,12 @@
 // and of its chats, then one batched write (all or nothing), at most one write per document. F005 creates messages and
 // merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks' reactions into messages already stored,
 // or into the create of a message the same call stores; a chat merge keeps the later lastMessageAt (F007), so a
-// replayed history never moves it back. Also a rebuild's wipe (F007): one call's batched delete of messages, then chats.
+// replayed history never moves it back. Also a rebuild's wipe (F007): one call's batched delete of messages, then chats,
+// which (F011) also increments system/settings' syncEpoch, so agents' messages_since cursors go stale.
 // F008: a message's stored text is its body with its attachments' captions (api-contract.ts's textWithCaptions), at
 // create and on an edit (from its stored attachments, so an edit keeps them), and its attachments are stored only when
 // it has any. Nothing here logs.
-import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { textWithCaptions } from './api-contract.js';
 import { db } from './firebase.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from './router.js';
@@ -64,26 +65,32 @@ export async function storeMessages({ messages, updates = [], reactions = [], ch
   return { stored: created.size, ...counts };
 }
 
-/**
- * Deletes up to WIPE_BATCH_SIZE documents of the cloud copy in one batched write: messages first, and only once none is
- * left, chats. The two collections are named here, never by the caller, and nothing else is read or deleted. Done once
- * neither holds a document after this call, so a call repeated or replayed only deletes what is left.
- */
-export async function wipeCloudCopy(): Promise<Wiped> {
-  const messages = await deleteSome('messages');
-  if (messages > 0) return { messages, chats: 0, done: false };
-  const chats = await deleteSome('chats');
-  return { messages, chats, done: chats < WIPE_BATCH_SIZE };
+/** system/settings (D03), whose data.syncEpoch every wipe call increments (read by message-reads.ts). */
+export function settingsDocument(): DocumentReference {
+  return db.collection('system').doc('settings');
 }
 
-// Deletes up to WIPE_BATCH_SIZE documents of this collection, found by a key-only query (no index), in one batch.
-async function deleteSome(collection: 'messages' | 'chats'): Promise<number> {
-  const { docs } = await db.collection(collection).select().limit(WIPE_BATCH_SIZE).get();
-  if (docs.length === 0) return 0;
+/**
+ * Deletes up to WIPE_BATCH_SIZE documents of the cloud copy in one batched write: messages first, and only once none is
+ * left, chats. The two collections are named here, never by the caller, and nothing else is read or deleted. The same
+ * write increments system/settings' data.syncEpoch (from 0 when not stored; its other fields kept), on every call, even
+ * one that deletes nothing: any change of the epoch makes the cursors taken before it stale. Done once neither holds a
+ * document after this call, so a call repeated or replayed only deletes what is left.
+ */
+export async function wipeCloudCopy(): Promise<Wiped> {
+  const messages = await someKeys('messages');
+  const chats = messages.length > 0 ? [] : await someKeys('chats');
   const batch = db.batch();
-  for (const { ref } of docs) batch.delete(ref);
+  for (const ref of [...messages, ...chats]) batch.delete(ref);
+  batch.set(settingsDocument(), { data: { syncEpoch: FieldValue.increment(1) }, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   await batch.commit();
-  return docs.length;
+  return { messages: messages.length, chats: chats.length, done: messages.length === 0 && chats.length < WIPE_BATCH_SIZE };
+}
+
+// Up to WIPE_BATCH_SIZE documents of this collection, found by a key-only query (no index).
+async function someKeys(collection: 'messages' | 'chats'): Promise<DocumentReference[]> {
+  const { docs } = await db.collection(collection).select().limit(WIPE_BATCH_SIZE).get();
+  return docs.map(({ ref }) => ref);
 }
 
 // The document of each message not stored yet, by Messages ID (the first, for one pushed twice).

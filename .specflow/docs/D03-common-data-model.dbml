@@ -187,7 +187,9 @@ Table system {
 
   Note: '''
   Two small singleton documents. Each is read in a single get.
-  - settings: written by the owner only. Schedule tools read local times in ownerTimezone unless the caller passes a
+  - settings: written by the owner only, except data.syncEpoch, which every sync.wipe call increments in the same
+    batch as its deletes (F011; a missing field is epoch 0). messages_since cursors are 'v1.<syncEpoch>.<rowid>', and
+    a cursor from another epoch is reported as stale. Schedule tools read local times in ownerTimezone unless the caller passes a
     zone; sendAt is always stored in UTC. syncEpoch increments on every rebuild, so agents know to reset their cursor.
   - trustedUsers: an AI guard, NOT a send allowlist. It lists the people (full name, email, phone) the AI may
     auto-respond to and do work for. A message sender is trusted when its handle matches an entry's email or phone. The function marks each message it returns with senderTrusted, computed when it reads the message,
@@ -234,7 +236,8 @@ Note business_rules {
   5. Normalization. Phone numbers are converted to E.164 using defaultPhoneRegion, by one function in packages/shared that every
      component uses.
   6. No live deletes. Messages deleted on the Mac stay in the cloud until the next rebuild, which wipes messages and
-     chats and reloads them from chat.db. The rebuild never touches outbox, system, or oauthClients.
+     chats and reloads them from chat.db. The rebuild never touches outbox, oauthClients or oauthMeta, and in system it only
+     increments settings.data.syncEpoch.
   7. Audit. outbox (with embedded attempts and reason) is the send history. There is no separate audit
      log in v1.
   8. One-time codes. Messages with isOtp = true are omitted from MCP results by default.

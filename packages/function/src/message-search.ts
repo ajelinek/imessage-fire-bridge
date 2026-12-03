@@ -1,6 +1,6 @@
 // F010's search: the one module that runs Firestore's Pipeline search() (D02/D04: a Preview API, kept here alone). It
 // finds the owner's messages by their words (only a chat's, a sender's, or those sent in a time range, when asked),
-// newest first, and the chats by name, most recently active first, in the read tools' shapes (message-reads.ts). A
+// newest first, and the chats by name, most recently active first, in the read tools' shapes (message-reads.ts's hits). A
 // one-time code (isOtp) is never found: the engines filter it out before the cap, and the hits are checked again after.
 // Production runs the pipeline engine; only the Functions emulator, which cannot run search(), runs the emulator engine.
 // Nothing here logs: neither the query nor what it finds. An engine's failure propagates (the tool's generic error).
@@ -8,12 +8,10 @@ import { documentMatches, equal, equalAny, field, greaterThanOrEqual, lessThan }
 import type { BooleanExpression, Pipeline, PipelineSnapshot } from '@google-cloud/firestore/pipelines';
 import { Timestamp, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
-import { chatOf, messageOf, participantNames, storedHandleForms, type Chat, type Message, type StoredDocument } from './message-reads.js';
+import { chatOf, hitsOf, isNotOtp, storedHandleForms, type Chat, type MessageHit, type StoredDocument } from './message-reads.js';
 import { isFunctionsEmulator } from './oauth/clients.js';
 import type { SearchChatsInput, SearchMessagesInput } from './router.js';
 
-/** A message search hit: the message as read_thread gives it, and its chat, so the agent can open the thread. */
-export type SearchHit = Message & { chat: Pick<Chat, 'chatGuid' | 'name' | 'isGroup'> };
 /** How a search finds stored documents, at most the input's limit: messages newest first, chats most recently active first. */
 export type SearchEngine = {
   messages(input: SearchMessagesInput): Promise<StoredDocument[]>;
@@ -24,10 +22,10 @@ export type SearchEngine = {
 type MessageFilter = { field: string } & ({ op: '==' | '>=' | '<'; value: unknown } | { op: 'in'; value: string[] });
 
 /** The owner's messages with every word of the query that pass the input's filters, newest first, each with its chat. */
-export async function searchMessages(input: SearchMessagesInput): Promise<{ messages: SearchHit[] }> {
+export async function searchMessages(input: SearchMessagesInput): Promise<{ messages: MessageHit[] }> {
+  // Defense in depth: whatever an engine returns, a one-time code is never a hit.
   const found = (await searchEngine().messages(input)).filter(isNotOtp).slice(0, input.limit);
-  const chats = await storedChats(found);
-  return { messages: found.flatMap((message) => hitOf(message, chats)) };
+  return { messages: await hitsOf(found) };
 }
 
 /** The chats whose name matches the query, most recently active first. */
@@ -120,29 +118,4 @@ function hasEveryWord(text: unknown, wanted: string[]): boolean {
 
 function wordsOf(text: unknown): string[] {
   return typeof text === 'string' ? (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) : [];
-}
-
-// Defense in depth: whatever an engine returns, a one-time code is never a hit.
-function isNotOtp(message: StoredDocument): boolean {
-  return message.data()?.['isOtp'] === false;
-}
-
-// The hits' chats, read in one call, by chatGuid.
-async function storedChats(messages: StoredDocument[]): Promise<Map<string, Chat>> {
-  const chatGuids = [...new Set(messages.map(chatGuidOf))];
-  if (chatGuids.length === 0) return new Map();
-  const snapshots = await db.getAll(...chatGuids.map((chatGuid) => db.collection('chats').doc(chatGuid)));
-  return new Map(snapshots.filter((snapshot) => snapshot.exists).map((snapshot) => [snapshot.id, chatOf(snapshot)]));
-}
-
-// A message as a hit, its reactors named from its chat; none when its chat isn't stored (there is no thread to open).
-function hitOf(message: StoredDocument, chats: Map<string, Chat>): SearchHit[] {
-  const chat = chats.get(chatGuidOf(message));
-  if (chat === undefined) return [];
-  const { chatGuid, name, isGroup } = chat;
-  return [{ ...messageOf(message, participantNames(chat)), chat: { chatGuid, name, isGroup } }];
-}
-
-function chatGuidOf(message: StoredDocument): string {
-  return String(message.data()?.['chatGuid']);
 }

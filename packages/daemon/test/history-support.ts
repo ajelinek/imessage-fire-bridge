@@ -114,6 +114,8 @@ type TapbackRow = { rowid: number; from: string; target: string; kind: TapbackKi
 // The fixture history's size (F007 specs): 1,200 rows, of them these texts, system rows, tapbacks and take-backs; and
 // how many texts are edited, unsent, and have delivered and read times.
 const TEXTS = 1_100;
+// The bridge's settings document (D03 system/settings), one of "the bridge's other records".
+const SETTINGS_PATH = 'system/settings';
 const SYSTEM_ROWS = 40;
 const TAPBACKS = 50;
 const TAKE_BACKS = 10;
@@ -588,12 +590,12 @@ export async function writeOtherRecords(): Promise<OtherRecords> {
   const request = await createSendRequest();
   const updatedAt = timestamp(Date.now());
   const settings = { sendsPaused: { booleanValue: false }, maxAttempts: { integerValue: '15' }, defaultPhoneRegion: { stringValue: 'US' }, updatedAt };
-  await writeFirestoreDocument('system/settings', settings);
+  await writeFirestoreDocument(SETTINGS_PATH, settings);
   await writeFirestoreDocument('system/trustedUsers', { entries: { arrayValue: { values: TRUSTED_HANDLES.map((handle, index) => trustedEntry(handle, index, updatedAt)) } }, updatedAt });
   onTestFinished(async () => deleteDocuments(await collectionDocuments('system')));
   const idle = await connectAsOwner();
   const code = `oauthCodes/${String(jwtPayload(idle.approval.code)['jti'])}`;
-  const records = await documentsAt([`outbox/${request.id}`, 'system/settings', 'system/trustedUsers', `oauthClients/${clientRecordId(idle.clientId)}`, code]);
+  const records = await documentsAt([`outbox/${request.id}`, SETTINGS_PATH, 'system/trustedUsers', `oauthClients/${clientRecordId(idle.clientId)}`, code]);
   expect([...records.values()]).not.toContain(undefined);
   return records;
 }
@@ -604,9 +606,25 @@ function trustedEntry(handle: string, index: number, addedAt: { timestampValue: 
   return { mapValue: { fields: { id: { stringValue: `trusted-${index}` }, fullName: { stringValue: `Trusted ${index}` }, ...contact, addedAt } } };
 }
 
-/** Each of the bridge's other records is unchanged, field for field (its create and update times included). */
+/**
+ * Each of the bridge's other records is unchanged, field for field (its create and update times included), except that
+ * a wipe call increments system/settings' data.syncEpoch (F011), with its updatedAt: its other fields are unchanged, and
+ * data holds nothing else.
+ */
 export async function expectOtherRecordsUnchanged(records: OtherRecords): Promise<void> {
-  expect(await documentsAt([...records.keys()])).toEqual(records);
+  const current = await documentsAt([...records.keys()]);
+  const data = current.get(SETTINGS_PATH)?.fields?.['data'] as { mapValue?: { fields?: object } } | undefined;
+  expect(Object.keys(data?.mapValue?.fields ?? {}).filter((field) => field !== 'syncEpoch')).toEqual([]);
+  expect(withoutSyncEpoch(current)).toEqual(withoutSyncEpoch(records));
+}
+
+// The records with system/settings' fields a wipe call writes (data.syncEpoch and updatedAt, so its update time) left out.
+function withoutSyncEpoch(records: OtherRecords): Map<string, object | undefined> {
+  const settings = records.get(SETTINGS_PATH);
+  if (settings === undefined) return records;
+  const { data: _epoch, updatedAt: _updated, ...fields } = settings.fields ?? {};
+  const { updateTime: _time, ...unchanged } = settings;
+  return new Map<string, object | undefined>([...records, [SETTINGS_PATH, { ...unchanged, fields }]]);
 }
 
 // The documents at these paths, as their collections list them (undefined for one that is gone).
