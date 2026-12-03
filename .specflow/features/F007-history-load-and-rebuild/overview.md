@@ -1,7 +1,7 @@
 ---
 feature: history-load-and-rebuild
 fid: F007
-status: implementing
+status: done
 ---
 
 # History Load and Rebuild (F007) — High-Level Design
