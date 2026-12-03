@@ -74,8 +74,8 @@ export type HistoryStateOptions = {
   onCloudCopy?: (view: CloudCopyView) => void;
   /** The time the app reads as now, saved as a load's finish time (F007); Date.now when omitted. */
   now?: () => number;
-  /** Where a load's and a rebuild's transitions are logged (F007 TS008); none when omitted. */
-  logger?: Pick<Logger, 'info'>;
+  /** Where a load's and a rebuild's transitions are logged (F007 TS008). */
+  logger: Pick<Logger, 'info'>;
 };
 /** Where a bridge's history state is saved: the app's data folder, and the bridge it belongs to. */
 export type StatePlace = Pick<HistoryStateOptions, 'userDataDir' | 'bridgeUrl'>;
@@ -157,11 +157,11 @@ export class HistoryState {
   resume(saved: SavedHistory): number {
     const { rowid, watermarkId, load, phase, finishedAt, recommended } = saved;
     this.state = { rowid, watermarkId, load, phase, finishedAt, recommended };
-    if (load !== undefined) this.options.logger?.info(phase === 'wiping' ? REBUILD_RESUMED_LINE : loadResumedLine(load.kind, rangeOf(load), rowid));
-    this.unfinished = saved.phase !== undefined;
+    if (load !== undefined) this.options.logger.info(phase === 'wiping' ? REBUILD_RESUMED_LINE : loadResumedLine(load.kind, rangeOf(load), rowid));
+    this.unfinished = phase !== undefined;
     this.phaseStartedAtMs = Date.now();
     this.publish();
-    return saved.rowid;
+    return rowid;
   }
 
   /**
@@ -192,7 +192,7 @@ export class HistoryState {
     const state = this.state;
     if (state === undefined || state.phase !== undefined || !movedBackwards(state, chatDb)) return;
     this.startLoad('catchup', chatDb.maxRowid(), { phase: state.phase, finishedAt: state.finishedAt, recommended: true });
-    this.options.logger?.info(MOVED_BACK_LINE);
+    this.options.logger.info(MOVED_BACK_LINE);
     this.loadStarted();
     this.save();
     this.publish();
@@ -224,7 +224,7 @@ export class HistoryState {
     // The saved rebuild prompt clears in this same write (TS007).
     this.startLoad('reload', target, { phase: 'wiping', finishedAt: state.finishedAt, recommended: false });
     this.removed = undefined;
-    this.options.logger?.info(REBUILD_STARTED_LINE);
+    this.options.logger.info(REBUILD_STARTED_LINE);
     this.phaseStartedAtMs = Date.now();
     this.save();
     this.publish();
@@ -241,7 +241,7 @@ export class HistoryState {
     this.publish();
     if (!done) return;
     (this.state as History).phase = 'reloading';
-    this.options.logger?.info(oldCopyRemovedLine(this.removed, Date.now() - this.phaseStartedAtMs));
+    this.options.logger.info(oldCopyRemovedLine(this.removed, Date.now() - this.phaseStartedAtMs));
     this.loadStarted();
     this.save();
     this.publish();
@@ -300,9 +300,11 @@ export class HistoryState {
     const state = this.state as History;
     const { load } = state;
     const recommended = state.recommended || load?.alreadyStored === true;
-    if (done) this.unfinished = false;
-    if (done) Object.assign(state, { load: undefined, phase: undefined, finishedAt: (this.options.now ?? Date.now)(), recommended });
-    if (done && load !== undefined) this.options.logger?.info(loadFinishedLine(load.kind, rangeOf(load), Date.now() - this.phaseStartedAtMs));
+    if (done) {
+      this.unfinished = false;
+      Object.assign(state, { load: undefined, phase: undefined, finishedAt: (this.options.now ?? Date.now)(), recommended });
+      if (load !== undefined) this.options.logger.info(loadFinishedLine(load.kind, rangeOf(load), Date.now() - this.phaseStartedAtMs));
+    }
     this.save();
     this.publish();
   }
@@ -315,7 +317,7 @@ export class HistoryState {
   // The load now in progress starts: logged with its kind and ROWIDs, and timed from now.
   private loadStarted(): void {
     const { load } = this.state as History;
-    if (load !== undefined) this.options.logger?.info(loadStartedLine(load.kind, rangeOf(load)));
+    if (load !== undefined) this.options.logger.info(loadStartedLine(load.kind, rangeOf(load)));
     this.phaseStartedAtMs = Date.now();
   }
 

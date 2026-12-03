@@ -1,6 +1,7 @@
 // Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu follows the
-// core's status and, while linked, its cloud-copy and connected-apps views and the rebuild schedule chosen. No window,
-// preload or renderer in F003; the Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
+// core's status, its cloud-copy view (outside Linked only an unfinished rebuild) and, while linked, its connected-apps
+// view and the rebuild schedule chosen. No window, preload or renderer in F003; the Dock icon is hidden by LSUIElement,
+// set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

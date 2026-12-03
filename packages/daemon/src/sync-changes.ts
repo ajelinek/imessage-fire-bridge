@@ -97,8 +97,8 @@ export class ChangeScan {
     if (changedAt > 0) this.confirmed.set(update.messageGuid, { state: stateOf(update), changedAt });
   }
 
-  // The update for this row, with the row as read and as sent; none for a row never stored (no chat link, or no stored
-  // service) or one whose state the bridge has confirmed.
+  // The update for this row, with the row as read and as sent; none for a row never stored (no chat link, no stored
+  // service, or a Messages ID the bridge refuses (F007)) or one whose state the bridge has confirmed.
   private changeOf(row: ChatDbRow): Change | undefined {
     const sent = isLinked(row) ? sentRow(row) : undefined;
     if (sent === undefined) return undefined;

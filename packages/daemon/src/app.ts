@@ -49,7 +49,7 @@ export class BridgeApp {
   private accessToken: string | undefined;
   private readonly connectedAppsSection: ConnectedAppsSection;
   private link: Link | undefined;
-  // While linked only (and only with options.messageSync): the live message sync.
+  // The message sync while linked, its cloud-copy view (also outside Linked) and the rebuild schedule (linked-sync.ts).
   private readonly messageSync: LinkedSync;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.

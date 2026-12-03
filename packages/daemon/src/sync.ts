@@ -4,10 +4,10 @@
 // pass queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a
 // confirmed call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is
 // abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
-// the watermark in ROWID order, skips system rows, attached rows other than tapbacks and rows on no service it knows
-// (the watermark still passes them), stops before a message with no chat link yet (retried on later passes; once it
-// has waited 2 minutes it is skipped and counted instead), and sends the rest with their chats, and each tapback as a
-// reaction on its message (F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
+// the watermark in ROWID order, skips system rows, attached rows other than tapbacks, rows on no service it knows and
+// rows with a Messages ID the bridge refuses (F007) (the watermark passes them), stops before a message with no chat
+// link yet (retried later; skipped and counted after waiting 2 minutes), and sends the rest with their chats (each
+// tapback as a reaction, F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
 // the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
 // bridge, or one from F005 or F006 (history never loaded), sync loads the whole history (F007, history-state.ts): the
 // same passes from ROWID 0, where a row at or below the load's target is not waited for; rows written meanwhile follow
@@ -66,9 +66,9 @@ export type MessageSyncOptions = MessageSyncPaths & {
   rebuildDue?: RebuildDue;
 };
 /**
- * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
- * messages and the rows of the messages it sends, and its skipped, withheld and trimmed count lines, logged once that
- * call is confirmed.
+ * What one chunk of rows read: the first and last ROWIDs it covers, the Messages ID of its last row, whether more rows
+ * may follow, the call for its messages and the rows of the messages it sends, and its skipped, withheld and trimmed
+ * count lines, logged once that call is confirmed.
  */
 type Chunk = RowRange & { lastGuid: string | undefined; more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; lines: string[] };
 /** How a pass (or one of its calls) ended: confirmed, failed, or abandoned at the sync call timeout. */
@@ -210,8 +210,8 @@ export class MessageSync {
   }
 
   // A rebuild asked for, or one the schedule says is due (with no alert), starts, and while its wipe is pending, only
-  // wipe calls are made; then the new rows, then the changes, unless the calls before did not all go through or sync
-  // stopped meanwhile.
+  // wipe calls are made; then the moved-backwards check, the new rows, then the changes, unless the calls before did
+  // not all go through or sync stopped meanwhile.
   private async pass(): Promise<Outcome> {
     if (this.rebuildAsked || this.history.rebuildDue(this.options.rebuildDue)) this.startRebuild();
     const wiped = await this.wipeCopy();
@@ -282,7 +282,7 @@ export class MessageSync {
     return 'confirmed';
   }
 
-  // The rebuild asked for starts, unless one runs: from the watermark 0 up to chat.db's highest ROWID now, keeping no
+  // A rebuild (asked for or due) starts, unless one runs: from the watermark 0 up to chat.db's highest ROWID now, keeping no
   // confirmed change state or chat-link wait. The history state is read first when sync could not read it at start.
   private startRebuild(): void {
     this.currentWatermark();
