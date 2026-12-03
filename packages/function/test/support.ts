@@ -312,6 +312,35 @@ export async function callToolResult(accessToken: string, name: string, args: Re
   }
 }
 
+/** Calls a tool as this connection, with a fresh access token (the emulator's expire within seconds): its whole result. */
+export async function toolResultAs(agent: Connection, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  return callToolResult(await freshAccessToken(agent), name, args);
+}
+
+/** Calls a read tool as this connection and expects a successful result: its structured content. */
+export async function readToolAs(agent: Connection, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const result = await toolResultAs(agent, name, args);
+  expect(result.isError).toBeFalsy();
+  return result.structuredContent as Record<string, unknown>;
+}
+
+/** A tool result's one text content. */
+export function toolText(result: ToolResult): string {
+  const [first] = result.content as { type: string; text?: string }[];
+  expect(first?.type).toBe('text');
+  return first?.text ?? '';
+}
+
+/** The chatGuids of a read tool result's chats, in order. */
+export function chatGuids(result: Record<string, unknown>): string[] {
+  return (result['chats'] as { chatGuid: string }[]).map(({ chatGuid }) => chatGuid);
+}
+
+/** The messageGuids of a read tool result's messages, in order. */
+export function messageGuids(result: Record<string, unknown>): string[] {
+  return (result['messages'] as { messageGuid: string }[]).map(({ messageGuid }) => messageGuid);
+}
+
 /**
  * Connects an SDK MCP client over Streamable HTTP with a bearer token. `modern` pins protocol 2026-07-28
  * (opens with server/discover); `legacy` runs the 2025-11-25 initialize handshake. `fetch` sees every HTTP request.

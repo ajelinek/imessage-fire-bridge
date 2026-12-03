@@ -5,19 +5,20 @@
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
 import {
-  callToolResult,
-  collectionDocuments,
+  chatGuids,
+  clearCloudCopy,
   connectAsOwner,
   connectMcp,
   type Connection,
-  deleteDocuments,
-  type FirestoreFields,
   freshAccessToken,
+  messageGuids,
+  type PlainFields,
+  readToolAs,
+  seedCloudCopy,
   type ToolResult,
-  writeFirestoreDocument,
+  toolResultAs,
+  toolText as textOf,
 } from './support.js';
-
-type Plain = string | number | boolean | null | Date | Plain[] | { [field: string]: Plain };
 
 const JANE = '+15551234567';
 const BOB = 'bob@example.com';
@@ -27,7 +28,7 @@ const DM_BOB = `iMessage;-;${BOB}`;
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 20, 9, minute));
 const iso = (minute: number) => at(minute).toISOString();
 
-const CHATS: Record<string, { [field: string]: Plain }> = {
+const CHATS: Record<string, PlainFields> = {
   [DM_JANE]: { service: 'iMessage', isGroup: false, displayName: 'Jane Doe', participants: [{ handle: JANE, name: 'Jane Doe' }], lastMessageAt: at(50) },
   [GROUP]: {
     service: 'iMessage',
@@ -45,7 +46,7 @@ const FROM_JANE = { isFromMe: false, senderHandle: JANE, senderName: 'Jane Doe' 
 const FROM_BOB = { isFromMe: false, senderHandle: BOB, senderName: 'Bob Smith' };
 const FROM_ME = { isFromMe: true, senderHandle: null, senderName: null };
 // The group's thread, oldest first, with a one-time code among them; and one message of another chat.
-const MESSAGES: Record<string, { [field: string]: Plain }> = {
+const MESSAGES: Record<string, PlainFields> = {
   'm1-question': {
     ...FROM_JANE,
     chatGuid: GROUP,
@@ -119,13 +120,7 @@ let agent: Connection;
 
 beforeAll(async () => {
   await clearCloudCopy();
-  for (const [chatGuid, chat] of Object.entries(CHATS)) {
-    await writeFirestoreDocument(`chats/${encodeURIComponent(chatGuid)}`, restFields({ ...chat, participantHandles: handlesOf(chat) }));
-  }
-  for (const [messageGuid, message] of Object.entries(MESSAGES)) {
-    const stored = { service: 'iMessage', isOtp: false, editedAt: null, retractedAt: null, replyToGuid: null, error: 0, ...message };
-    await writeFirestoreDocument(`messages/${encodeURIComponent(messageGuid)}`, restFields(stored));
-  }
+  await seedCloudCopy(CHATS, MESSAGES);
   // An MCP agent signed in as the owner, for the /mcp resource.
   agent = await connectAsOwner();
 });
@@ -237,50 +232,11 @@ test.each([
 });
 
 /** Calls a read tool as the agent and expects a successful result: its structured content. */
-async function readTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const result = await toolResult(name, args);
-  expect(result.isError).toBeFalsy();
-  return result.structuredContent as Record<string, unknown>;
+function readTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return readToolAs(agent, name, args);
 }
 
-/** Calls a tool as the agent, with a fresh access token (the emulator's expire within seconds). */
-async function toolResult(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-  return callToolResult(await freshAccessToken(agent), name, args);
-}
-
-function textOf(result: ToolResult): string {
-  const [first] = result.content as { type: string; text?: string }[];
-  expect(first?.type).toBe('text');
-  return first?.text ?? '';
-}
-
-function chatGuids(result: Record<string, unknown>): string[] {
-  return (result['chats'] as { chatGuid: string }[]).map(({ chatGuid }) => chatGuid);
-}
-
-function messageGuids(result: Record<string, unknown>): string[] {
-  return (result['messages'] as { messageGuid: string }[]).map(({ messageGuid }) => messageGuid);
-}
-
-function handlesOf(chat: { [field: string]: Plain }): string[] {
-  return (chat['participants'] as { handle: string }[]).map(({ handle }) => handle);
-}
-
-/** Deletes every message, then every chat, in the cloud copy. */
-async function clearCloudCopy(): Promise<void> {
-  await deleteDocuments([...(await collectionDocuments('messages')), ...(await collectionDocuments('chats'))]);
-}
-
-/** These plain fields as Firestore REST field values. */
-function restFields(fields: { [field: string]: Plain }): FirestoreFields {
-  return Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, restValue(value)]));
-}
-
-function restValue(value: Plain): unknown {
-  if (value === null) return { nullValue: null };
-  if (value instanceof Date) return { timestampValue: value.toISOString() };
-  if (Array.isArray(value)) return { arrayValue: { values: value.map(restValue) } };
-  if (typeof value === 'object') return { mapValue: { fields: restFields(value) } };
-  if (typeof value === 'number') return { integerValue: String(value) };
-  return typeof value === 'string' ? { stringValue: value } : { booleanValue: value };
+/** Calls a tool as the agent: its whole result. */
+function toolResult(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  return toolResultAs(agent, name, args);
 }

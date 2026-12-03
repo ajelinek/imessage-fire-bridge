@@ -24,13 +24,13 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
 
 ### MCP adapter (`mcp.ts`)
 
-- **Responsibility**: A stateless endpoint on the v2 SDK (`createMcpHandler`). Each request gets a fresh `McpServer` from a factory, with JSON responses. It serves `whoami`, and from F009 `list_chats` (most recent first, optionally only the chats a person is in) and `read_thread` (one chat's messages in order, paged).
+- **Responsibility**: A stateless endpoint on the v2 SDK (`createMcpHandler`). Each request gets a fresh `McpServer` from a factory, with JSON responses. It serves `whoami`, and from F009 `list_chats` (most recent first, optionally only the chats a person is in) and `read_thread` (one chat's messages in order, paged). From F010 it also serves `search_messages` (words, optionally by chat, sender and date range, newest first, at most 50 per call) and `search_chats` (chats by name).
 - **Boundary**: Tools are thin adapters. Each calls `appRouter.createCaller({ uid, clientId })` with the UID and client ID from the verified access token (`whoami` reads it straight from the token), so tools hold no rules of their own. Tool descriptions mark message content as untrusted input (D02), and every message-tool result carries the same untrusted notice. One-time codes are left out of every result. Procedure and input errors are `isError` tool results that never echo input. Reads live in `message-reads.ts` (writes stay in `message-store.ts`).
 
 ### API router (`router.ts`, built: F005, F006; F012 still to come)
 
 - **Responsibility**: The one tRPC router. Every read that isn't event-driven, and every write, happens here (D02). The context comes from the bearer token: the function's own access token, or a Firebase ID token (F000 scripts only).
-- **Boundary**: The only place that uses the Admin SDK against Firestore: `router.ts` calls its store module `message-store.ts`, which owns the message, chat and reaction writes. Search stays in one module because Pipeline `search()` is Preview (D02).
+- **Boundary**: The only place that uses the Admin SDK against Firestore: `router.ts` calls its store module `message-store.ts`, which owns the message, chat and reaction writes. Search stays in one module because Pipeline `search()` is Preview (D02): `message-search.ts` (F010) is the only caller of `db.pipeline()`. In the Functions emulator only (`FUNCTIONS_EMULATOR=true`), it swaps in a Core-query mock engine, because the emulator has no `search()`.
 
 ### Dependency direction
 
