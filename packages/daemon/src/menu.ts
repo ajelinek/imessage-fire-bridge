@@ -1,11 +1,14 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
-// Connected Apps section (F004 overview "Menu structure") sits before that separator. Also the confirmation alert a
-// revoke shows. Pure, so each state is tested without Electron.
+// cloud-copy section (F007, cloud-copy-menu.ts) and then the Connected Apps section (F004 overview "Menu structure")
+// sit before that separator; outside Linked, an unfinished rebuild's line does (F007 TS014). Also the confirmation
+// alerts a revoke and (F007) a rebuild show. Pure, so each state is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
+import { cloudCopyItems, unlinkedCloudCopyItems, type CloudCopySection } from './cloud-copy-menu.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
+import type { RebuildSchedule } from './rebuild-schedule.js';
 
 /**
  * The template icon variant: hollow envelope while signed out or signing in, solid once linked, and solid with a
@@ -14,7 +17,15 @@ import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 export type MenuIcon = 'outline' | 'solid' | 'attention';
 export type MenuView = { items: MenuItemConstructorOptions[]; tooltip: string; icon: MenuIcon };
 /** What the menu's actions do; main.ts wires them to Electron. */
-export type MenuIntents = { quit(): void; signIn(): void; reopenSignIn(): void; unlockKeychain(): void; revoke(app: ConnectedApp): void };
+export type MenuIntents = {
+  quit(): void;
+  signIn(): void;
+  reopenSignIn(): void;
+  unlockKeychain(): void;
+  revoke(app: ConnectedApp): void;
+  rebuild(): void;
+  setRebuildSchedule(schedule: RebuildSchedule): void;
+};
 /**
  * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the ids of
  * the apps being revoked, the time now, and the locale and time zone its dates are written in (the system's when
@@ -27,8 +38,11 @@ export type ConnectedAppsSection = {
   locale?: string;
   timeZone?: string;
 };
-/** A confirmation alert, as Electron's dialog.showMessageBox takes it; it answers with the index of the button chosen. */
-export type ConfirmAlert = { type: 'none'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
+/**
+ * A confirmation alert, as Electron's dialog.showMessageBox takes it (a warning for a rebuild, F007); it answers with the
+ * index of the button chosen.
+ */
+export type ConfirmAlert = { type: 'none' | 'warning'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
 
 /**
  * Each icon's @1x file in the package's assets folder; Electron loads the @2x file beside it, and the
@@ -41,7 +55,7 @@ export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
 };
 
 type FixedCopyState = Exclude<AppStatus['state'], 'linked' | 'apiMismatch'>;
-type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke'>;
+type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke' | 'rebuild' | 'setRebuildSchedule'>;
 /** A state's menu copy and icon; a state without an action offers only Quit. */
 type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
@@ -91,23 +105,34 @@ const FIXED_COPY_MENUS: Readonly<Record<FixedCopyState, MenuCopy>> = {
 const REVOKE_BUTTONS = ['Revoke', 'Cancel'];
 // The failed-revoke alert's only button, both its default (Return) and its cancel button (Escape).
 const OK_BUTTONS = ['OK'];
+// The rebuild alert's buttons (F007): Cancel is both its default (Return) and its cancel button (Escape); only Rebuild,
+// the button at REBUILD_CHOSEN, starts a rebuild.
+const REBUILD_BUTTONS = ['Cancel', 'Rebuild'];
+/** The index of the rebuild alert's Rebuild button. */
+export const REBUILD_CHOSEN = REBUILD_BUTTONS.indexOf('Rebuild');
 // A sign-in the bridge ended (revoked, or expired) keeps Signed out's status line, icon and action, with this detail.
 const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 
-export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection): MenuView {
+/**
+ * The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined),
+ * and while a rebuild is recommended (F007 TS007), the attention icon and a tooltip that says so; outside Linked, with
+ * an unfinished rebuild's line after the state's action (or detail line), keeping the state's icon and tooltip (TS014).
+ */
+export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection, cloudCopy?: CloudCopySection): MenuView {
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
+  const prompted = status.state === 'linked' && cloudCopy?.rebuildRecommended === true;
   return {
     items: [
       disabledLine(statusLine),
       disabledLine(detailLine),
       ...actions,
-      ...(status.state === 'linked' ? sectionItems(connectedApps, intents) : []),
+      ...(status.state === 'linked' ? [...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)] : unlinkedCloudCopyItems(cloudCopy)),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },
     ],
-    tooltip: `${APP_TITLE}: ${statusLine}`,
-    icon,
+    tooltip: `${APP_TITLE}: ${statusLine}${prompted ? ', rebuild recommended' : ''}`,
+    icon: prompted ? 'attention' : icon,
   };
 }
 
@@ -124,6 +149,19 @@ export function revokeAlert(app: ConnectedApp): ConfirmAlert {
         detail: `${name} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
       };
   return { type: 'none', message, detail, buttons: REVOKE_BUTTONS, defaultId: 0, cancelId: 1 };
+}
+
+/** The alert that confirms rebuilding the cloud copy (F007 overview "Rebuild alert"); Cancel is its default button. */
+export function rebuildAlert(): ConfirmAlert {
+  return {
+    type: 'warning',
+    message: 'Rebuild the cloud copy?',
+    detail:
+      'Every message and chat in the cloud copy is deleted, then loaded again from this Mac. This takes a few minutes, and the copy is empty or incomplete until it finishes. Send requests, settings, the trusted list and connected apps are not changed.',
+    buttons: REBUILD_BUTTONS,
+    defaultId: 0,
+    cancelId: 0,
+  };
 }
 
 /**

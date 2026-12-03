@@ -1,14 +1,18 @@
 // The menu's Connected Apps section while linked, split from app.ts: the list's view (loading, loaded or failed), the
 // fetches that fill it (F004), and the revoke of one app with its confirmation and failure alerts. BridgeApp makes one
-// and tells it when the app becomes Linked or leaves it; what it reads of the app comes in through its options.
+// and tells it when the app becomes Linked or leaves it; what it reads of the app comes in through its options. Its
+// alerts go through the app's one-alert gate (alert-gate.ts), which the rebuild alert shares.
+import type { AlertGate } from './alert-gate.js';
 import type { AppOptions } from './app-options.js';
 import { isExpiredSession } from './app-status.js';
 import { failedView, fetchConnectedApps, revokeConnectedApp, type ConnectedApp, type ConnectedAppsView } from './connected-apps.js';
 import { BridgeRefusalError, type BridgeCallOptions } from './link.js';
 import { failureLine } from './logger.js';
-import { revokeAlert, revokeFailedAlert, type ConfirmAlert } from './menu.js';
+import { revokeAlert, revokeFailedAlert } from './menu.js';
 
-export type ConnectedAppsSectionOptions = Pick<AppOptions, 'logger' | 'confirm' | 'isOnline' | 'connectedAppsGapMs'> & {
+export type ConnectedAppsSectionOptions = Pick<AppOptions, 'logger' | 'isOnline' | 'connectedAppsGapMs'> & {
+  /** The app's alerts, one at a time. */
+  alerts: AlertGate;
   /** Makes a bridge call with this access token, renewing an expired session as the app's other bridge calls do. */
   call: <T>(accessToken: string, request: (call: BridgeCallOptions) => Promise<T>) => Promise<T>;
   /** The access token the app keeps while linked, or undefined. */
@@ -37,9 +41,8 @@ export class ConnectedAppsSection {
   private inFlight = 0;
   private startedAtMs = Number.NEGATIVE_INFINITY;
   // The ids of the connected apps being revoked, kept apart from the fetched view so a fetch landing meanwhile keeps
-  // them, and the revoke's alert that is open, if any (only one at a time).
+  // them.
   private readonly revokingIds = new Set<string>();
-  private openAlert: Promise<number> | undefined;
 
   constructor(private readonly options: ConnectedAppsSectionOptions) {}
 
@@ -90,14 +93,14 @@ export class ConnectedAppsSection {
    */
   async revoke(app: ConnectedApp): Promise<void> {
     const alert = revokeAlert(app);
-    const chosen = await this.showAlert(alert);
+    const chosen = await this.options.alerts.show(alert);
     const accessToken = this.options.accessToken();
     if (chosen !== alert.defaultId || accessToken === undefined) return;
     const failure = await this.revokeOnBridge(app, accessToken);
     // A revoke refused for an expired session whose renewal then left Linked ends as that renewal did (F003): no alert.
     if (failure === undefined || (isExpiredSession(failure.error) && this.options.accessToken() === undefined)) return;
     // Offline is read now, when the revoke has failed; a Mac with no isOnline counts as online.
-    await this.showAlertWhenClosed(revokeFailedAlert(app, this.options.isOnline?.() === false));
+    await this.options.alerts.showWhenClosed(revokeFailedAlert(app, this.options.isOnline?.() === false));
   }
 
   /**
@@ -140,28 +143,6 @@ export class ConnectedAppsSection {
     const view = this.current;
     if (view === undefined) return;
     for (const listener of this.listeners) listener(view);
-  }
-
-  // Shows this alert and resolves with the index of the button the owner chose; while another alert is open, shows
-  // nothing and resolves undefined (one alert at a time).
-  private async showAlert(alert: ConfirmAlert): Promise<number | undefined> {
-    return this.openAlert === undefined ? this.showOpenAlert(alert) : undefined;
-  }
-
-  // Shows this alert once no other alert is open (one alert at a time), and resolves with the button the owner chose.
-  private async showAlertWhenClosed(alert: ConfirmAlert): Promise<number> {
-    while (this.openAlert !== undefined) await this.openAlert.catch(() => undefined);
-    return this.showOpenAlert(alert);
-  }
-
-  private async showOpenAlert(alert: ConfirmAlert): Promise<number> {
-    const shown = this.options.confirm(alert);
-    this.openAlert = shown;
-    try {
-      return await shown;
-    } finally {
-      this.openAlert = undefined;
-    }
   }
 
   // Revokes the app on the bridge while its row shows as revoking, and resolves to its failure, if any. Success

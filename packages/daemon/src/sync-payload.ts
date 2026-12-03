@@ -2,8 +2,9 @@
 // reaction on its message (F006), and one sync call's input (sync.pushMessages) of messages, their chats and those
 // reactions, or (F006, sync-changes.ts) of updates to stored messages (edits, unsends and receipts), within the call
 // body's byte limit, within the bridge's insert limits (Q1: a handle it would refuse is left out, a name over its limit
-// is cut, a chat keeps its first participants, each counted for the log). Nothing here logs.
-import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
+// is cut, a chat keeps its first participants, each counted for the log; F007: a message whose own Messages ID or chat
+// GUID it would refuse is left out). Nothing here logs.
+import { isDocumentId, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
 import type { ChatDb, ChatDbRow } from './chat-db.js';
@@ -136,11 +137,6 @@ function withinLimits({ messageGuid, from, emoji }: SyncedReaction): boolean {
   return isDocumentId(messageGuid) && isHandle(from) && emojiTaken;
 }
 
-// Whether the bridge takes this Messages ID as a document id: non-empty, within its limit, and no "/".
-function isDocumentId(id: string): boolean {
-  return id.length > 0 && id.length <= MAX_DOCUMENT_ID_LENGTH && !id.includes('/');
-}
-
 /**
  * One call of updates (F006): the first of these, in order, whose call body stays within the limit (always at least
  * one).
@@ -270,13 +266,14 @@ export function isLinked<Row extends ChatDbRow>(row: Row): row is Row & LinkedRo
 }
 
 /**
- * The row with its stored services, or undefined for a row on no service the cloud copy stores (skipped). A message's
- * service: an SMS in a group chat or with an attachment is an MMS.
+ * The row with its stored services, or undefined for a row on no service the cloud copy stores (skipped) or one whose
+ * own Messages ID or chat GUID the bridge would refuse as a document id (left out, F007: so it never stalls sync). A
+ * message's service: an SMS in a group chat or with an attachment is an MMS.
  */
 export function sentRow(row: LinkedRow): SentRow | undefined {
   const service = storedService(row);
   const chatStoredService = storedService(row, true);
-  if (service === undefined || chatStoredService === undefined) return undefined;
+  if (service === undefined || chatStoredService === undefined || !isDocumentId(row.guid) || !isDocumentId(row.chatGuid)) return undefined;
   const isMms = service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0);
   return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService, ...messageText(row), ...replyLink(row) };
 }

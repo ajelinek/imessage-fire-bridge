@@ -4,7 +4,7 @@
 // router is imported for its type only, so none of the bridge's code reaches the app.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
-import type { AppRouter, PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import type { AppRouter, PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
@@ -15,10 +15,23 @@ const TRPC_PATH = '/trpc';
  * signal cancels the call (its fetch included), and once aborted no call is made, so a call abandoned during a session
  * renewal is not made again.
  */
-export async function pushMessages(options: BridgeCallOptions, input: PushMessagesInput, signal?: AbortSignal): Promise<PushMessagesResult> {
+export function pushMessages(options: BridgeCallOptions, input: PushMessagesInput, signal?: AbortSignal): Promise<PushMessagesResult> {
+  return mutation(signal, () => bridgeClient(options).sync.pushMessages.mutate(input, { signal }));
+}
+
+/**
+ * sync.wipe (F007): deletes up to 400 documents of the bridge's cloud copy, messages first, then chats; resolves with
+ * how many it deleted and whether the copy is empty now. Cancelled by the signal as pushMessages is.
+ */
+export function wipeCloudCopy(options: BridgeCallOptions, signal?: AbortSignal): Promise<WipeResult> {
+  return mutation(signal, () => bridgeClient(options).sync.wipe.mutate(undefined, { signal }));
+}
+
+// Makes the call unless the signal is aborted already; a refusal rejects as itself.
+async function mutation<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
   try {
     signal?.throwIfAborted();
-    return await bridgeClient(options).sync.pushMessages.mutate(input, { signal });
+    return await call();
   } catch (error) {
     // The client wraps the refusal its fetch threw; the app's callers expect the refusal itself.
     const cause = error instanceof TRPCClientError ? (error.cause as unknown) : undefined;

@@ -143,11 +143,11 @@ Feature: Live Message Sync
       | lastMessageAt      | the message's sentAt                        |
       | syncedAt           | the time of the bridge's latest sync call   |
       | schemaVersion      | 1                                           |
-    And none of the 3 earlier messages is in the cloud copy
+    And the 3 earlier messages are in the cloud copy too, stored by the first-run history load (F007)
     When the owner replies "Sounds good" from the owner's iPhone, 30 seconds later
     Then within 5 seconds the cloud copy holds the reply under its Messages ID, in the same chat, with isFromMe true, senderHandle null, senderName null, text "Sounds good" and isOtp false
     And the chat's lastMessageAt is now the reply's sentAt, and its participants are still only Jane
-    And the cloud copy holds exactly 2 messages and 1 chat
+    And the cloud copy holds exactly 5 messages (the 3 earlier ones, "Dinner at 7?" and the reply) and 1 chat
     And the menu still shows "Linked"
 
   @TS002 @happyPath @status_done

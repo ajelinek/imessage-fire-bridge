@@ -17,6 +17,8 @@ export const EMULATOR_OWNER_TOKEN = 'owner';
 export const EMULATOR_OWNER_HEADERS = { authorization: `Bearer ${EMULATOR_OWNER_TOKEN}` };
 // Documents asked for per page of a listing (the emulator may return fewer, with a token for the next page).
 const RECORD_PAGE_SIZE = 1_000;
+// The most writes one commit carries (Firestore's limit).
+const MAX_COMMIT_WRITES = 500;
 
 /** The bridge's `oauthClients` record for a client id (Firestore REST field values), or undefined if none. */
 export function clientRecord(clientId: string): Promise<FirestoreFields | undefined> {
@@ -114,9 +116,16 @@ export async function collectionDocuments(collection: string): Promise<Firestore
   return documents;
 }
 
-/** Deletes these documents as the Admin SDK would. */
+/**
+ * Deletes these documents as the Admin SDK would: by name in commits of at most MAX_COMMIT_WRITES, since the emulator
+ * finds no document at a URL whose id is near Firestore's 1,500-byte limit once percent-encoded (F007 TS010).
+ */
 export async function deleteDocuments(documents: FirestoreDocument[]): Promise<void> {
-  for (const { name } of documents) await deleteFirestoreDocument(`${FIRESTORE_EMULATOR_API}/${name}`);
+  for (let start = 0; start < documents.length; start += MAX_COMMIT_WRITES) {
+    const writes = documents.slice(start, start + MAX_COMMIT_WRITES).map(({ name }) => ({ delete: name }));
+    const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}:commit`, { method: 'POST', headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' }, body: JSON.stringify({ writes }) });
+    if (!response.ok) throw new Error(`firestore emulator delete failed: ${response.status}`);
+  }
 }
 
 async function deleteFirestoreDocument(url: string): Promise<void> {

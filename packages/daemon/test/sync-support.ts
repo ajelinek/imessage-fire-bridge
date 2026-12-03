@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { deleteApp } from 'firebase/app';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { expect, vi } from 'vitest';
 import { collectionDocuments, deleteDocuments, EMULATOR_OWNER_TOKEN, emulatorApp, type FirestoreDocument } from '../../function/test/support.js';
 import type { AppOptions } from '../src/app.js';
@@ -27,7 +27,7 @@ export type SyncedDocument = Record<string, unknown>;
  * A test reader watching the cloud copy: an administrator listener on the messages collection, recording the message
  * IDs present in each snapshot it got, in order, and how many times each message ID was added.
  */
-export type CloudCopyReader = { snapshots: Set<string>[]; added: Map<string, number>; close(): Promise<void> };
+export type CloudCopyReader = { snapshots: Set<string>[]; added: Map<string, number> };
 /** The Mac the app syncs from: its Messages database, Contacts, and the app's own data folder, all in temp folders. */
 export type MacFixture = {
   messages: FixtureMessages;
@@ -161,11 +161,11 @@ export class FixtureMessages {
   }
 
   /**
-   * A group chat with these handles on this service, unnamed unless given a name, as Messages files it; its messages
-   * come from the first.
+   * A group chat with these handles on this service, unnamed unless given a name, as Messages files it, with its own
+   * generated chat identifier unless given one (F007 TS008's sentinel chat GUID); its messages come from the first.
    */
-  groupChat(handleIds: string[], service = 'iMessage', name = ''): FixtureChat {
-    return this.chat(GROUP_STYLE, service, handleIds, name);
+  groupChat(handleIds: string[], service = 'iMessage', name = '', identifier = `chat${randomUUID().replaceAll('-', '')}`): FixtureChat {
+    return this.chat(GROUP_STYLE, service, handleIds, { name, identifier });
   }
 
   /**
@@ -292,9 +292,26 @@ export class FixtureMessages {
   }
 
   /** Messages deletes this message: its row and its chat link go. */
-  delete(message: WrittenMessage): void {
+  delete(message: Pick<WrittenMessage, 'rowid'>): void {
     this.db.prepare('DELETE FROM chat_message_join WHERE message_id = ?').run(message.rowid);
     this.db.prepare('DELETE FROM message WHERE ROWID = ?').run(message.rowid);
+  }
+
+  /** The highest message ROWID, or 0 when there are no messages. */
+  newestRowid(): number {
+    return Number((this.db.prepare('SELECT COALESCE(MAX(ROWID), 0) AS rowid FROM message').get() as { rowid: number }).rowid);
+  }
+
+  /**
+   * chat.db is replaced by an older backup of it holding only its first `rows` rows (F007 TS007): every later row and
+   * its chat link go, and the message sequence value (sqlite_sequence) is `rows`, so the next row written is `rows` + 1.
+   */
+  restoreOlderBackup(rows: number): void {
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM chat_message_join WHERE message_id > ?').run(rows);
+      this.db.prepare('DELETE FROM message WHERE ROWID > ?').run(rows);
+      this.db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'message'").run(rows);
+    });
   }
 
   /** Runs these writes in one transaction, so the app's watch sees all their rows at once (or none, if one throws). */
@@ -314,11 +331,10 @@ export class FixtureMessages {
     this.db.close();
   }
 
-  // Messages' chat ID: the service, then + for a group or - for one-to-one, then the chat identifier (a group's own
-  // generated one, or the other person's handle).
-  private chat(style: number, service: string, handleIds: string[], name = ''): FixtureChat {
+  // Messages' chat ID: the service, then + for a group or - for one-to-one, then the chat identifier (a group's own,
+  // or by default the other person's handle); unnamed unless given a name.
+  private chat(style: number, service: string, handleIds: string[], { name = '', identifier = handleIds[0] ?? '' }: { name?: string; identifier?: string } = {}): FixtureChat {
     const isGroup = style === GROUP_STYLE;
-    const identifier = isGroup ? `chat${randomUUID().replaceAll('-', '')}` : (handleIds[0] ?? '');
     const guid = `${service};${isGroup ? '+' : '-'};${identifier}`;
     const chat = this.insert('INSERT INTO chat (guid, style, service_name, display_name, chat_identifier) VALUES (?, ?, ?, ?, ?)', guid, style, service, name, identifier);
     return { rowid: chat, guid, service, handles: this.link(chat, service, handleIds) };
@@ -338,13 +354,13 @@ export class FixtureMessages {
     return member;
   }
 
-  // A row in this chat as Messages writes one: the next ROWID, a new Messages ID, the sender's handle, the chat's
-  // service, the sent time (now unless given) in Apple-epoch nanoseconds unless given another unit, the given columns,
-  // and its chat link unless chatLink is false.
+  // A row in this chat as Messages writes one: the next ROWID, a new Messages ID (unless the columns give one), the
+  // sender's handle, the chat's service, the sent time (now unless given) in Apple-epoch nanoseconds unless given
+  // another unit, the given columns, and its chat link unless chatLink is false.
   private row(chat: FixtureChat, from: string | FixtureHandle | undefined, columns: RowColumns, { sentAtMs, unit = 'nanoseconds', chatLink = true }: RowTimes = {}): WrittenMessage {
     const writtenAtMs = Date.now();
     const sent = sentAtMs ?? writtenAtMs;
-    const guid = randomUUID().toUpperCase();
+    const guid = typeof columns['guid'] === 'string' ? columns['guid'] : randomUUID().toUpperCase();
     const sender = typeof from === 'object' ? from : this.member(chat, from);
     const values: RowColumns = { guid, handle_id: sender.rowid, service: chat.service, date: appleTime(sent, unit), ...columns };
     const names = Object.keys(values);
@@ -391,41 +407,45 @@ export async function clearCloudCopy(): Promise<void> {
   for (const collection of ['messages', 'chats']) await deleteDocuments(await collectionDocuments(collection));
 }
 
-/** Starts a test reader on the cloud copy's messages; resolves once it has its first snapshot. */
-async function watchCloudCopy(): Promise<CloudCopyReader> {
+/** Deletes these documents from the cloud copy, as an administrator. */
+export async function deleteFromCloudCopy(collection: 'messages' | 'chats', ...ids: string[]): Promise<void> {
+  await deleteDocuments((await collectionDocuments(collection)).filter((document) => ids.includes(documentId(document))));
+}
+
+/**
+ * Runs the body with a test reader (signed in as the owner) on this cloud-copy collection, or (F007) on the outbox,
+ * that hands each snapshot to onChange, from its first on (the body starts after it); closes the reader however the
+ * body ends.
+ */
+export async function withTestReader<T>(name: 'messages' | 'chats' | 'outbox', onChange: (snapshot: QuerySnapshot) => void, body: () => Promise<T>): Promise<T> {
   const { app, db } = emulatorApp(EMULATOR_OWNER_TOKEN);
-  const snapshots: Set<string>[] = [];
-  const added = new Map<string, number>();
   let unsubscribe = (): void => {};
-  await new Promise<void>((resolve, reject) => {
-    unsubscribe = onSnapshot(
-      collection(db, 'messages'),
-      (snapshot) => {
-        for (const { type, doc } of snapshot.docChanges()) if (type === 'added') added.set(doc.id, (added.get(doc.id) ?? 0) + 1);
-        snapshots.push(new Set(snapshot.docs.map(({ id }) => id)));
-        resolve();
-      },
-      reject,
-    );
-  });
-  return {
-    snapshots,
-    added,
-    close: async () => {
-      unsubscribe();
-      await deleteApp(app);
-    },
-  };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      unsubscribe = onSnapshot(
+        collection(db, name),
+        (snapshot) => {
+          onChange(snapshot);
+          resolve();
+        },
+        reject,
+      );
+    });
+    return await body();
+  } finally {
+    unsubscribe();
+    await deleteApp(app);
+  }
 }
 
 /** Runs the body with a test reader on the cloud copy's messages, and closes the reader however the body ends. */
-export async function withCloudCopyReader<T>(body: (reader: CloudCopyReader) => Promise<T>): Promise<T> {
-  const reader = await watchCloudCopy();
-  try {
-    return await body(reader);
-  } finally {
-    await reader.close();
-  }
+export function withCloudCopyReader<T>(body: (reader: CloudCopyReader) => Promise<T>): Promise<T> {
+  const reader: CloudCopyReader = { snapshots: [], added: new Map() };
+  const record = (snapshot: QuerySnapshot): void => {
+    for (const { type, doc } of snapshot.docChanges()) if (type === 'added') reader.added.set(doc.id, (reader.added.get(doc.id) ?? 0) + 1);
+    reader.snapshots.push(new Set(snapshot.docs.map(({ id }) => id)));
+  };
+  return withTestReader('messages', record, () => body(reader));
 }
 
 /** Every document in this cloud-copy collection, by document id, as plain values. */

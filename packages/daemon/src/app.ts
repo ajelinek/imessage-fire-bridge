@@ -1,25 +1,24 @@
-// The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the
-// browser only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link,
-// refresh the bridge session before each access token expires (retrying, as a restart does, while the network or
-// the bridge is down, and holding it while the keychain is locked), sign out when the bridge ends the sign-in,
-// quit, and publish the status the menu shows, and while linked, sync the Mac's new messages and their changes and
-// reactions to the bridge (F005, F006). The status and its failure classifiers are in app-status.ts, the options in
-// app-options.ts, and the menu's connected apps (F004: fetch, revoke, alerts) in connected-apps-section.ts, which
-// BridgeApp drives while linked. The status is a latest-value snapshot with listeners (the spike echo app's
-// updateStatus/send); the link's open send requests and their changes are passed through as they arrive.
+// The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the browser
+// only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link, refresh the bridge
+// session before each access token expires (retrying, as a restart does, while the network or the bridge is down, and
+// holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, publish the status the menu
+// shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
+// (app-status.ts), the options (app-options.ts), the connected apps (F004, connected-apps-section.ts), the sync with its
+// cloud-copy view, rebuild and schedule (F007, linked-sync.ts), and the one-alert gate they share (alert-gate.ts). The
+// status is a latest-value snapshot with listeners; the link's open send requests and their changes pass through.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
-import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import { AlertGate } from './alert-gate.js';
 import { OUTAGE_RETRY_DELAY_MS, SIGN_IN_TIMEOUT_MS, type AppOptions, type SendRequestFields } from './app-options.js';
 import { apiMismatchStatus, heldStartStatus, isBridgeRefusal, isExpiredSession, unusableCredentialState, type AppStatus, type SignedOutStatus } from './app-status.js';
 import { refreshStoredSession, startSession, type SignInOptions } from './bridge-auth.js';
 import { ConnectedAppsSection } from './connected-apps-section.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
+import type { CloudCopyView } from './history-state.js';
 import { Keychain } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
+import { LinkedSync } from './linked-sync.js';
 import { failureLine } from './logger.js';
-import { MessageSync } from './sync.js';
-import { pushMessages } from './trpc.js';
 
 // The status and the options live in their own modules; importers keep taking them from here.
 export type { AppStatus } from './app-status.js';
@@ -50,10 +49,8 @@ export class BridgeApp {
   private accessToken: string | undefined;
   private readonly connectedAppsSection: ConnectedAppsSection;
   private link: Link | undefined;
-  // While linked only (and only with options.messageSync): the live message sync; and the stop of every earlier one,
-  // which the next waits for, so one pass runs at a time and the watermark it reads is the last one saved.
-  private messageSync: MessageSync | undefined;
-  private messageSyncStopped: Promise<unknown> = Promise.resolve();
+  // The message sync while linked, its cloud-copy view (also outside Linked) and the rebuild schedule (linked-sync.ts).
+  private readonly messageSync: LinkedSync;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -68,13 +65,16 @@ export class BridgeApp {
   constructor(private readonly options: AppOptions) {
     // One item per bridge: the account is the bridge's host.
     this.keychain = new Keychain({ ...options.keychain, account: options.bridge.baseUrl.host });
+    const alerts = new AlertGate(options.confirm);
     this.connectedAppsSection = new ConnectedAppsSection({
       ...options,
+      alerts,
       call: (accessToken, request) => this.withRenewedSession(accessToken, (token) => request(this.bridgeCall(token))),
       accessToken: () => this.accessToken,
       isLinked: () => this.running && this.latest?.state === 'linked',
       endRevokedSignIn: () => this.endRevokedSignIn(),
     });
+    this.messageSync = new LinkedSync({ ...options, alerts, bridgeUrl: options.bridge.baseUrl, syncCall: (request) => this.syncCall(request) });
   }
 
   /** The last status published, or undefined until the first one is published. */
@@ -97,6 +97,16 @@ export class BridgeApp {
     return this.connectedAppsSection.revoking;
   }
 
+  /** What the menu's cloud-copy line shows (F007): see LinkedSync.cloudCopy, also outside Linked (TS014). */
+  get cloudCopy(): CloudCopyView | undefined {
+    return this.messageSync.cloudCopy;
+  }
+
+  /** The rebuild schedule kept on this Mac (F007): the owner's choice, saved at once; none without message sync. */
+  get rebuildSchedule(): LinkedSync['schedule'] {
+    return this.messageSync.schedule;
+  }
+
   /** The open send requests the link holds, by requestId; empty while unlinked. */
   get openSendRequests(): ReadonlyMap<string, SendRequestFields> {
     return this.link?.outbox ?? NO_SEND_REQUESTS;
@@ -113,6 +123,11 @@ export class BridgeApp {
    */
   onConnectedApps(listener: (view: ConnectedAppsView) => void): () => void {
     return this.connectedAppsSection.onChange(listener);
+  }
+
+  /** Each change to the cloud-copy view while linked (F007). */
+  onCloudCopy(listener: (view: CloudCopyView) => void): () => void {
+    return this.messageSync.onChange(listener);
   }
 
   /** Each change to the open send requests, in the order it happened, while linked. */
@@ -203,6 +218,11 @@ export class BridgeApp {
     return this.connectedAppsSection.revoke(app);
   }
 
+  /** The owner chose "Rebuild Cloud Copy…" (F007): asks to confirm, and on Rebuild rebuilds (see LinkedSync.rebuild). */
+  rebuild(): Promise<void> {
+    return this.messageSync.rebuild();
+  }
+
   /** While signing in, opens the same sign-in page once more; finishing on either page completes the sign-in. */
   async reopenSignIn(): Promise<void> {
     if (this.pendingSignInPage === undefined) return;
@@ -218,14 +238,11 @@ export class BridgeApp {
     // opens is closed here; one a start opens, that start closes.
     this.running = false;
     clearTimeout(this.refreshTimer);
-    this.refreshTimer = undefined;
     await this.refreshing;
-    await this.stopMessageSync();
+    await this.messageSync.stop();
     // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
     this.accessToken = undefined;
-    const link = this.link;
-    this.link = undefined;
-    await link?.close();
+    await this.closeLink();
   }
 
   /**
@@ -289,9 +306,7 @@ export class BridgeApp {
   // One timer for the next refresh and for a retry, so stop() cancels either the same way; once stopped, none is set.
   private refreshAfter(delayMs: number): void {
     if (!this.running) return;
-    this.refreshTimer = setTimeout(() => {
-      void this.refreshNow();
-    }, delayMs);
+    this.refreshTimer = setTimeout(() => void this.refreshNow(), delayMs);
   }
 
   // Runs a bridge-session refresh (or outage retry) now, as the one in progress that stop() waits for. Any refresh or
@@ -412,32 +427,14 @@ export class BridgeApp {
     this.updateStatus({ state: 'linked', host: this.options.bridge.baseUrl.host });
     this.options.logger.info('linked');
     this.connectedAppsSection.load();
-    this.startMessageSync();
+    this.messageSync.start();
   }
 
-  // Sync runs while linked; each call renews an expired bridge session as the app's other bridge calls do.
-  private startMessageSync(): void {
-    const { messageSync, bridge, logger } = this.options;
-    if (messageSync === undefined || this.messageSync !== undefined) return;
-    const sync = new MessageSync({ ...messageSync, bridgeUrl: bridge.baseUrl, logger, push: (input, signal) => this.pushMessages(input, signal) });
-    this.messageSync = sync;
-    void this.messageSyncStopped.then(() => {
-      // Unless it was stopped meanwhile.
-      if (this.messageSync === sync) sync.start();
-    });
-  }
-
-  private async stopMessageSync(): Promise<void> {
-    const sync = this.messageSync;
-    this.messageSync = undefined;
-    if (sync !== undefined) this.messageSyncStopped = Promise.all([this.messageSyncStopped, sync.stop()]);
-    await this.messageSyncStopped;
-  }
-
-  private async pushMessages(input: PushMessagesInput, signal: AbortSignal): Promise<PushMessagesResult> {
+  // Each sync call (push or wipe) renews an expired bridge session as the app's other bridge calls do.
+  private async syncCall<T>(request: (call: BridgeCallOptions) => Promise<T>): Promise<T> {
     const accessToken = this.accessToken;
     if (accessToken === undefined) throw new Error('not linked');
-    return this.withRenewedSession(accessToken, (token) => pushMessages(this.bridgeCall(token), input, signal)).catch((error: unknown) => {
+    return this.withRenewedSession(accessToken, (token) => request(this.bridgeCall(token))).catch((error: unknown) => {
       if (error instanceof ApiVersionMismatchError) {
         void this.holdAtApiMismatch(error).catch((closeError: unknown) => this.options.logger.error(failureLine('closing the link', closeError)));
       }
@@ -485,7 +482,7 @@ export class BridgeApp {
     if (status.state !== 'linked') {
       this.connectedAppsSection.clear();
       this.accessToken = undefined;
-      void this.stopMessageSync();
+      void this.messageSync.stop();
     }
     this.latest = status;
     for (const listener of this.listeners) listener(status);

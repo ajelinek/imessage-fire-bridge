@@ -37,8 +37,9 @@
 # F008.
 #
 # Round 2 steps and stand-ins (TS010-TS025):
-#   - "<Someone> texted the owner <text> before the app was first linked, so it is not in the cloud copy" writes that
-#     row before the app first links, so F005's first watermark is above it and it is never stored.
+#   - "<Someone> texted the owner <text>, which synced and which the test then deleted from the cloud copy as an
+#     administrator, so it is not in the cloud copy" lets that text sync, then deletes its message document from the
+#     cloud copy as an administrator, so the app's watermark is past it and it is not stored (F007 Q-S1 A).
 #   - "The app's watermark file" is the file F005 keeps its watermark in, which from F006 also holds the change cursor.
 #     "A watermark file from F005" holds this bridge's address and a rowid only, with no change cursor; "no watermark
 #     file" removes it, as on the app's first start. Either is set while the app's main process is stopped.
@@ -607,28 +608,28 @@ Feature: Edits, Unsends, Reactions and Receipts
   #---------------------------------------------------------------------------
 
   @TS024 @errorPath @status_done
-  Scenario Outline: A<n> <kind> on a text that was never stored is counted as dropped and creates nothing, while the same change on a stored text in that pass lands, and sync carries on
+  Scenario Outline: A<n> <kind> on a text that is not in the cloud copy is counted as dropped and creates nothing, while the same change on a stored text in that pass lands, and sync carries on
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567"
-    And "+15551234567" texted the owner "Before the link" before the app was first linked, so it is not in the cloud copy
     And the app is linked as the owner
+    And "+15551234567" texted the owner "Not in the copy", which synced and which the test then deleted from the cloud copy as an administrator, so it is not in the cloud copy
     And "+15551234567" texted the owner "Stored", which is in the cloud copy
     When, in one transaction, <change>, so the app's watch sees both changes in one sync pass
     Then within 5 seconds "Stored" in the cloud copy has <result> and a new updatedAt
-    And the cloud copy holds no message for "Before the link", and holds exactly 1 message
+    And the cloud copy holds no message for "Not in the copy", and holds exactly 1 message
     And the app's log holds, for the calls that carried them, lines counting, in total, <counted> and 1 dropped, each logged once
     And the answers to those calls, as the test stand-in records them, count 1 dropped in total
     When the app is restarted
-    Then 10 seconds after the menu shows "Linked" again, the cloud copy still holds no message for "Before the link", and "Stored" has the same updatedAt as after its change
+    Then 10 seconds after the menu shows "Linked" again, the cloud copy still holds no message for "Not in the copy", and "Stored" has the same updatedAt as after its change
     When "+15551234567" texts the owner "After the link"
     Then within 5 seconds the cloud copy holds "After the link", and the cloud copy holds exactly 2 messages
 
     Examples:
       | n | kind      | change                                                                              | result                                                  | counted    |
-      | n | edit      | "+15551234567" edits "Before the link" and "Stored", adding " (edited)" to each     | text "Stored (edited)" and editedAt the row's edit time | 2 updates  |
-      | n | unsend    | "+15551234567" unsends "Before the link" and "Stored", each as this macOS writes it | text null and retractedAt the row's edit time           | 2 updates  |
-      |   | read time | Messages records "Before the link" and "Stored" read by the owner                   | readAt the row's read time                              | 2 updates  |
-      |   | tapback   | the owner loves "Before the link" and "Stored", each with a tapback from the Mac    | reactions exactly the love from "me"                    | 2 reactions |
+      | n | edit      | "+15551234567" edits "Not in the copy" and "Stored", adding " (edited)" to each     | text "Stored (edited)" and editedAt the row's edit time | 2 updates  |
+      | n | unsend    | "+15551234567" unsends "Not in the copy" and "Stored", each as this macOS writes it | text null and retractedAt the row's edit time           | 2 updates  |
+      |   | read time | Messages records "Not in the copy" and "Stored" read by the owner                   | readAt the row's read time                              | 2 updates  |
+      |   | tapback   | the owner loves "Not in the copy" and "Stored", each with a tapback from the Mac    | reactions exactly the love from "me"                    | 2 reactions |
 
   #---------------------------------------------------------------------------
   # TSM008: A Row the Bridge Would Refuse No Longer Stalls Sync

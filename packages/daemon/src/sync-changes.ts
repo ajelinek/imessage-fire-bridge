@@ -86,14 +86,19 @@ export class ChangeScan {
     for (const row of rows) this.remember(syncedUpdate(row), row.changedAt);
   }
 
+  /** A rebuild (F007) empties the cloud copy: no state the bridge confirmed is kept. */
+  forgetConfirmed(): void {
+    this.confirmed.clear();
+  }
+
   // A message's confirmed state with its row's change time in chat.db, unless the row has none (a scan never reaches
   // such a row until its state changes).
   private remember(update: SyncedUpdate, changedAt: number): void {
     if (changedAt > 0) this.confirmed.set(update.messageGuid, { state: stateOf(update), changedAt });
   }
 
-  // The update for this row, with the row as read and as sent; none for a row never stored (no chat link, or no stored
-  // service) or one whose state the bridge has confirmed.
+  // The update for this row, with the row as read and as sent; none for a row never stored (no chat link, no stored
+  // service, or a Messages ID the bridge refuses (F007)) or one whose state the bridge has confirmed.
   private changeOf(row: ChatDbRow): Change | undefined {
     const sent = isLinked(row) ? sentRow(row) : undefined;
     if (sent === undefined) return undefined;

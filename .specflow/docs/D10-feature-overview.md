@@ -104,7 +104,7 @@ Changes to an existing message update its cloud copy instead of creating new one
 
 ---
 
-### 🔵 F007 — History Load and Rebuild
+### 🟢 F007 — History Load and Rebuild
 
 The owner loads full history on first run and can wipe and reload the cloud copy on demand or on a schedule.
 

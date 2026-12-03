@@ -1,15 +1,76 @@
 // Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
-// the owner sees it (lines, whether each can be chosen, submenus, icon, tooltip), and choosing from it. support.ts
-// re-exports this module, so tests import these from there.
+// the owner sees it (lines, whether each can be chosen, whether a radio item is selected, submenus, icon, tooltip), and
+// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it (or
+// anything else read from the menu then), whether "Rebuild Cloud Copy…" can be chosen, the "Rebuild Schedule" submenu
+// with its selected choice, the cloud-copy section's lines, whether the rebuild prompt line shows, and the line outside
+// Linked while a rebuild is unfinished.
+// support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
 import type { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
 
-/** One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen, its shortcut and its submenu. */
-export type MenuLine = { line: string; canBeChosen?: boolean; shortcut?: string; submenu?: MenuLine[] };
-const NO_INTENTS: MenuIntents = { quit: () => {}, signIn: () => {}, reopenSignIn: () => {}, unlockKeychain: () => {}, revoke: () => {} };
+/**
+ * One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen,
+ * whether it is selected (radio items only), its shortcut and its submenu.
+ */
+export type MenuLine = { line: string; canBeChosen?: boolean; selected?: boolean; shortcut?: string; submenu?: MenuLine[] };
+const NO_INTENTS: MenuIntents = {
+  quit: () => {},
+  signIn: () => {},
+  reopenSignIn: () => {},
+  unlockKeychain: () => {},
+  revoke: () => {},
+  rebuild: () => {},
+  setRebuildSchedule: () => {},
+};
+/** The "Rebuild Schedule" submenu's choices (F007), in order. */
+export type ScheduleChoice = (typeof SCHEDULE_CHOICES)[number];
+const SCHEDULE_CHOICES = ['Off', 'Weekly', 'Monthly'] as const;
+/** The Linked menu's rebuild schedule submenu (F007). */
+export const SCHEDULE_ITEM = 'Rebuild Schedule';
+/** The "Rebuild Schedule" submenu with this choice selected (F007): "Off", "Weekly" and "Monthly", each of which can be chosen. */
+export function scheduleSubmenu(selected: ScheduleChoice): MenuLine[] {
+  return SCHEDULE_CHOICES.map((line) => ({ line, canBeChosen: true, selected: line === selected }));
+}
+/** The "Rebuild Schedule" submenu with no schedule chosen (F007): "Off", selected, then "Weekly" and "Monthly". */
+export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = scheduleSubmenu('Off');
+/** The Linked menu's rebuild item (F007). */
+export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
+/** The cloud-copy line once the cloud copy is up to date (F007). */
+export const UP_TO_DATE = 'Cloud copy up to date';
+/** The cloud-copy line while a rebuild removes the old copy (F007); a count of documents removed may follow. */
+export const REMOVING = 'Rebuilding: removing old copy…';
+/** The cloud-copy line while a history load runs (F007); capture group 1 is the percent. */
+export const LOADING_LINE = /^Loading history… (\d+)%$/;
+/** The cloud-copy line while a rebuild reloads the history (F007); capture group 1 is the percent. */
+export const RELOADING_LINE = /^Rebuilding: reloading… (\d+)%$/;
+/** The cloud-copy line while a rebuild removes the old copy, with a count (F007); capture group 1 is the en-US formatted count. */
+export const REMOVED_LINE = /^Rebuilding: removing old copy… ([\d,]+) removed$/;
+/** The number a cloud-copy line of this pattern shows in capture group 1 (a removed count, or a percent); NaN for a line of another kind. */
+export function numberShown(line: string | undefined, pattern: RegExp): number {
+  return Number((pattern.exec(line ?? '')?.[1] ?? 'NaN').replaceAll(',', ''));
+}
+/** The Linked menu's cloud-copy section when the cloud copy is up to date (F007), after the Bridge line's separator. */
+export const UP_TO_DATE_LINES: MenuLine[] = [
+  { line: UP_TO_DATE, canBeChosen: false },
+  { line: REBUILD_ITEM, canBeChosen: true },
+  { line: SCHEDULE_ITEM, canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
+];
+// The cloud-copy line's texts (F007): a history load's percent, a rebuild's phase and progress, an unfinished rebuild
+// resuming, or up to date.
+const CLOUD_COPY_LINE =
+  /^(?:Loading history… \d+%|Rebuilding: removing old copy…(?: [\d,]+ removed)?|Rebuilding: reloading… \d+%|Rebuild unfinished: resuming…|Cloud copy up to date)$/;
+/** The Linked menu's prompt line while a rebuild is recommended (F007 overview "Menu"). */
+export const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
+/** The menu's line outside Linked while a rebuild is unfinished (F007 overview "Outside Linked", TS014). */
+export const RESUMES_WHEN_LINKED = 'Rebuild unfinished: resumes when linked';
+/**
+ * The cloud-copy line in Linked while a rebuild is unfinished and waits: a saved phase found at start or resume with no
+ * call confirmed since, or a failed wipe or push call waiting to retry (F007, TS005, TS012, TS013, TS014).
+ */
+export const RESUMING = 'Rebuild unfinished: resuming…';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */
@@ -47,6 +108,7 @@ export function menuLines(items: MenuItemConstructorOptions[]): MenuLine[] {
   return items.map((item): MenuLine => {
     if (item.type === 'separator') return { line: '(separator)' };
     const line: MenuLine = { line: item.label ?? '', canBeChosen: item.enabled !== false };
+    if (item.type === 'radio') line.selected = item.checked === true;
     if (item.accelerator !== undefined) line.shortcut = String(item.accelerator);
     if (Array.isArray(item.submenu)) line.submenu = menuLines(item.submenu);
     return line;
@@ -67,11 +129,14 @@ export function clickMenuItem(item: MenuItemConstructorOptions | undefined): voi
 export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string): Promise<void> {
   const actions: Promise<void>[] = [];
   const { items } = currentMenu(app, {
+    ...NO_INTENTS,
     quit: () => actions.push(app.quit()),
     signIn: () => actions.push(app.signIn()),
     reopenSignIn: () => actions.push(app.reopenSignIn()),
     unlockKeychain: () => actions.push(app.unlockKeychain()),
     revoke: (connected) => actions.push(app.revoke(connected)),
+    rebuild: () => actions.push(app.rebuild()),
+    setRebuildSchedule: (schedule) => app.rebuildSchedule?.choose(schedule),
   });
   const item = enabledItem(items, label);
   clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
@@ -103,13 +168,71 @@ export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number
 }
 
 /**
- * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", a separator, "Connected Apps", these
- * section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
+ * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", a separator, the cloud-copy section
+ * while the cloud copy is up to date (F007), a separator, "Connected Apps", these section rows, a separator and "Quit
+ * iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
  */
 export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
-  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], ['(separator)', undefined], ['Connected Apps', false]];
-  const lines = [...header, ...sectionRows, ['(separator)', undefined], ['Quit iMessage Fire Bridge', true]];
+  const separator = ['(separator)', undefined];
+  const cloudCopy = UP_TO_DATE_LINES.map(({ line, canBeChosen }) => [line, canBeChosen]);
+  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], separator, ...cloudCopy, separator, ['Connected Apps', false]];
+  const lines = [...header, ...sectionRows, separator, ['Quit iMessage Fire Bridge', true]];
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
+}
+
+/** The cloud-copy line the menu shows for the app's current status (F007), or undefined when it shows none. */
+export function cloudCopyLineShown(app: BridgeApp): string | undefined {
+  return menuLinesShown(app).find(({ line }) => CLOUD_COPY_LINE.test(line))?.line;
+}
+
+/** Resolves once the menu's cloud-copy line reads "Cloud copy up to date" (F007), failing after `timeoutMs`. */
+export function waitForUpToDate(app: BridgeApp, timeoutMs: number): Promise<void> {
+  return vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: timeoutMs, interval: 50 });
+}
+
+/** Whether the menu's "Rebuild Cloud Copy…" can be chosen (F007); undefined when the menu shows none. */
+export function rebuildCanBeChosen(app: BridgeApp): boolean | undefined {
+  return menuLinesShown(app).find(({ line }) => line === REBUILD_ITEM)?.canBeChosen;
+}
+
+/** The "Rebuild Schedule" submenu the menu shows (F007), read as the owner sees it; undefined when the menu shows none. */
+export function scheduleSubmenuShown(app: BridgeApp): MenuLine[] | undefined {
+  return menuLinesShown(app).find(({ line }) => line === SCHEDULE_ITEM)?.submenu;
+}
+
+/** Whether the menu shows the rebuild prompt line (F007 TS007). */
+export function rebuildPromptShown(app: BridgeApp): boolean {
+  return menuLinesShown(app).some(({ line }) => line === REBUILD_PROMPT);
+}
+
+/** The menu's lines after its first separator, up to the next one (while linked: the cloud-copy section, F007). */
+export function cloudCopySectionShown(app: BridgeApp): MenuLine[] {
+  const lines = menuLinesShown(app);
+  const section = lines.slice(lines.findIndex(({ line }) => line === '(separator)') + 1);
+  return section.slice(0, section.findIndex(({ line }) => line === '(separator)'));
+}
+
+/** What this reader reads from the app's menu each time the core publishes a change to the cloud copy's view, in order (F007). */
+export function recordShown<T>(app: BridgeApp, read: (app: BridgeApp) => T): T[] {
+  const shown: T[] = [];
+  app.onCloudCopy(() => shown.push(read(app)));
+  return shown;
+}
+
+/** The cloud-copy line the menu shows each time the core publishes a change to the cloud copy's view, in order (F007). */
+export function recordCloudCopyLines(app: BridgeApp): (string | undefined)[] {
+  return recordShown(app, cloudCopyLineShown);
+}
+
+/** When the app first publishes Signed out from now on, which the menu shows from that moment (F005, F007). */
+export function whenSignedOut(app: BridgeApp): Promise<number> {
+  return new Promise((resolve) => {
+    const stopListening = app.onStatus(({ state }) => {
+      if (state !== 'signedOut') return;
+      stopListening();
+      resolve(Date.now());
+    });
+  });
 }
 
 function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuItemConstructorOptions {
@@ -120,5 +243,6 @@ function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuIt
 
 function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
   if (app.status === undefined) throw new Error('the app has published no status yet');
-  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES });
+  const cloudCopy = app.cloudCopy && { ...app.cloudCopy, schedule: app.rebuildSchedule?.choice };
+  return menuFor(app.status, intents, { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES }, cloudCopy);
 }

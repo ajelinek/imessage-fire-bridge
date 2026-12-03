@@ -4,11 +4,14 @@
 // how it was answered (its status and body); a test may script how each of the app's next sync calls is answered
 // (answerWith: with an HTTP error, or held: accepted and never answered or passed on), or have the stand-in itself
 // answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through
-// unrecorded. Also TSM004's setup for a scenario that reads that record (withRecordedLinkedApp), TSM004's pauses of the
-// app (sleepAndWake, stopAndStart, tenSecondsAfterLinked), a replay's setback of the app's saved watermark
-// (rewindWatermark), a first start's replacement of it (replaceWatermark), and the sync calls a test sends straight to
-// the bridge as the app (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall), with the bodies they carry
-// (wellFormedSyncCall, sentinelSyncCall) and the check that a refused one is never logged as pushed (expectNotPushed),
+// unrecorded. F007 adds each call's procedure (sync.pushMessages or sync.wipe) and when it was answered, and an answer
+// the stand-in keeps from the app until the test releases it (holdAnswer, holdNthAnswer), and the failing or held
+// answers from the nth call of a procedure on (answerFromNth). Also TSM004's setup for a scenario that
+// reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart,
+// tenSecondsAfterLinked), a replay's setback of the app's saved watermark (rewindWatermark), a first start's
+// replacement of it (replaceWatermark), and the sync calls a test sends straight to the bridge as the app
+// (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall), with the bodies they carry (wellFormedSyncCall,
+// sentinelSyncCall) and the check that a refused one is never logged as pushed (expectNotPushed),
 // and the app's log lines for confirmed calls with their counts (pushedLines, carriesChanges, carriedCounts, total),
 // and the calls that carried changes with the counts they were answered with (answeredChangeCalls, answeredCounts).
 import { randomInt, randomUUID } from 'node:crypto';
@@ -21,9 +24,11 @@ import { expect } from 'vitest';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { PushMessagesInput } from '../../function/src/router.js';
 import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
+import { ChatDb } from '../src/chat-db.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import { randomPhone, SENTINEL_LENGTH, type Sentinels } from './sentinels.js';
 import {
+  alertStandIn,
   bridgeLogLinesWithin,
   clearCloudCopy,
   JANE,
@@ -36,6 +41,7 @@ import {
   withLaunchedApp,
   withMacFixture,
   withRestartedApp,
+  type AlertStandIn,
   type FixtureChat,
   type FixtureMessagesOptions,
   type LaunchedApp,
@@ -45,8 +51,15 @@ import {
 } from './support.js';
 
 const TRPC_PATH_PREFIX = '/trpc/';
+/** The app's sync calls' procedures on the bridge's tRPC router: its push calls and (F007) its wipe calls. */
+export const PUSH_PROCEDURE = 'sync.pushMessages';
+export const WIPE_PROCEDURE = 'sync.wipe';
+/** Whether this sync call is a wipe call (F007), one that removes documents from the cloud copy. */
+export function isWipeCall({ procedure }: SyncCall): boolean {
+  return procedure === WIPE_PROCEDURE;
+}
 /** The path of the app's sync call (sync.pushMessages on the bridge's tRPC router). */
-export const SYNC_CALL_PATH = `${TRPC_PATH_PREFIX}sync.pushMessages`;
+export const SYNC_CALL_PATH = `${TRPC_PATH_PREFIX}${PUSH_PROCEDURE}`;
 /** The HTTP status of a sync call the bridge answered. */
 export const ANSWERED_STATUS = 200;
 /** The safety poll, lengthened beyond the scenario (TSM004), so only the scenario's own steps start a sync pass. */
@@ -59,8 +72,8 @@ export const TEST_TOKEN_LIFETIME_S = 10 * 60;
 const AFTER_LINKED_MS = 10_000;
 /** The restarted app has signed in again and replayed its pass within this long. */
 export const REPLAY_BUDGET_MS = 15_000;
-// The app's watermark file in its data folder (sync.ts): the bridge it belongs to, the last ROWID the bridge confirmed
-// and (from F006) the change cursor.
+// The app's watermark file in its data folder (history-state.ts): the bridge it belongs to, the last ROWID the bridge
+// confirmed, (from F006) the change cursor and (from F007) the history load's fields.
 const WATERMARK_FILE = 'message-sync.json';
 
 /**
@@ -69,28 +82,38 @@ const WATERMARK_FILE = 'message-sync.json';
 export type SyncCredential = { accessToken?: string; apiVersion: string };
 
 /**
- * One sync call the app made or tried: when (epoch ms), its body (the bytes as sent, as text) and its size in bytes,
- * the ROWIDs of the messages it carried, in order, its Authorization header (undefined when it carried none), the
- * HTTP status it was answered with (undefined until it is answered, and for a call refused at the connection), and the
- * answer's body as text (F006; undefined until it is answered).
+ * One sync call the app made or tried: when (epoch ms), its procedure (F007), its body (the bytes as sent, as text) and
+ * its size in bytes, the ROWIDs of the messages it carried, in order, its Authorization header (undefined when it
+ * carried none), the HTTP status it was answered with (undefined until it is answered, and for a call refused at the
+ * connection), the answer's body as text (F006; undefined until it is answered), and when the app got the answer (F007).
  */
 export type SyncCall = {
   atMs: number;
+  procedure: string;
   body: string;
   bytes: number;
   rowids: number[];
   authorization: string | undefined;
   status: number | undefined;
   answer: string | undefined;
+  answeredAtMs: number | undefined;
 };
 /** A sync call the stand-in holds: accepted, and never answered or passed on; it ends only when the app abandons it. */
 export const HELD = 'held';
 /**
- * How the stand-in answers the app's sync calls from when it is scripted: given each call's place among them (0 for the
- * first), an HTTP status (with no body) answers it without reaching the bridge, as a failing bridge
- * answers; HELD holds it, as a hung bridge does; undefined passes it on.
+ * A sync call whose answer the stand-in keeps (F007): the call reaches the bridge, and its answer reaches the app only
+ * once `released` settles (or the app abandons the call); `held` is told when the stand-in starts keeping it.
  */
-export type SyncCallScript = (index: number) => number | typeof HELD | undefined;
+export type HeldAnswer = { held(): void; released: Promise<void> };
+/**
+ * How the stand-in answers the app's sync calls from when it is scripted: given each call's place among them (0 for the
+ * first) and the call itself, an HTTP status (with no body) answers it without reaching the bridge, as a failing bridge
+ * answers; HELD holds it, as a hung bridge does; a HeldAnswer passes it on and keeps the bridge's answer until it is
+ * released; undefined passes it on.
+ */
+export type SyncCallScript = (index: number, call: SyncCall) => number | typeof HELD | HeldAnswer | undefined;
+/** A HeldAnswer for a script, with a promise of when the stand-in starts keeping the answer, and its release. */
+export type AnswerHold = { hold: HeldAnswer; reached: Promise<void>; release(): void };
 /**
  * The fetch for the app's launch options, recording each sync call it passes on to the stand-in, the record so far,
  * and the script for how the app's sync calls are answered from now on (every one passes on until scripted).
@@ -99,49 +122,54 @@ export type SyncCallRecord = { fetch: FetchLike; calls: SyncCall[]; answerWith(s
 
 /**
  * TSM004's recorded setup: the Mac fixture with its one-to-one iMessage chat with "+15551234567" (`jane`), the
- * stand-in's record of the app's sync calls, the stand-in itself (`bridge`), and the app launched with them
- * (`options`) and linked as the owner.
+ * stand-in's record of the app's sync calls, the stand-in itself (`bridge`), the confirmation alert stand-in (`alerts`,
+ * F007's rebuild alert), and the app launched with them (`options`) and linked as the owner.
  */
 export type RecordedLinkedApp = {
   mac: MacFixture;
   jane: FixtureChat;
   syncCalls: SyncCallRecord;
   bridge: SwitchableBridge;
+  alerts: AlertStandIn;
   launched: LaunchedApp;
   keychain: TestKeychain;
-  options: { messageSync: MessageSyncPaths; fetch: FetchLike; isOnline: () => boolean; retryDelayMs: number };
+  options: { messageSync: MessageSyncPaths; fetch: FetchLike; isOnline: () => boolean; retryDelayMs: number; confirm: AlertStandIn['confirm'] };
 };
 
 /**
  * Runs the body with an empty cloud copy, the bridge behind its public address through the test's stand-in (which
- * records the app's sync calls), the Mac's Messages database holding a one-to-one iMessage chat with "+15551234567",
+ * records the app's sync calls), the confirmation alert stand-in (which records each alert and answers it with the
+ * button a step chooses), the Mac's Messages database holding a one-to-one iMessage chat with "+15551234567",
  * and the app linked as the owner, with the safety poll lengthened beyond the scenario, the Mac's network read from the
  * stand-in and the outage retry shortened (as in F005's TS012, so the app recovers from the stand-in's outages within
  * the scenario), and the scenario's own sync settings (`messageSync`, e.g. a shortened sync call timeout) and Messages
- * database (`chatDb`, e.g. an older macOS's missing columns), and the rows it writes before the app first links
- * (`beforeLink`, so F005's first watermark is above them and they are never stored).
+ * database (`chatDb`, e.g. an older macOS's missing columns), and what it does before the app first links
+ * (`beforeLink`: the rows it writes then, which F007's first-run load stores, what it starts watching on the app, how
+ * the app's first sync calls are answered, and the apps it connects first, awaited before the link).
  */
 export async function withRecordedLinkedApp(
   body: (setup: RecordedLinkedApp) => Promise<void>,
   messageSync: Partial<MessageSyncPaths> = {},
   chatDb: FixtureMessagesOptions = {},
-  beforeLink: (mac: MacFixture, jane: FixtureChat) => void = () => undefined,
+  beforeLink: (mac: MacFixture, jane: FixtureChat, launched: LaunchedApp, syncCalls: SyncCallRecord) => void | Promise<void> = () => undefined,
 ): Promise<void> {
   await clearCloudCopy();
   const bridge = await switchableBridge();
   const syncCalls = recordSyncCalls(bridge);
+  const alerts = alertStandIn();
   await withMacFixture(async (mac) => {
     const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
-    beforeLink(mac, jane);
     const options = {
       messageSync: { ...mac.appOptions.messageSync, pollMs: POLL_BEYOND_SCENARIO_MS, ...messageSync },
       fetch: syncCalls.fetch,
       isOnline: bridge.isOnline,
       retryDelayMs: OUTAGE_RETRY_MS,
+      confirm: alerts.confirm,
     };
     await withLaunchedApp(async (launched, keychain) => {
+      await beforeLink(mac, jane, launched, syncCalls);
       await linkOwner(launched);
-      await body({ mac, jane, syncCalls, bridge, launched, keychain, options });
+      await body({ mac, jane, syncCalls, bridge, alerts, launched, keychain, options });
     }, options);
   }, chatDb);
 }
@@ -150,8 +178,15 @@ export async function withRecordedLinkedApp(
 type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messageSync: MessageSyncPaths }; power: EventEmitter };
 /** A pause's steps: what runs while the app is paused, and what runs once it resumes (given when it resumed). */
 type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
-/** A stop and start's steps: a pause's, with the restarted app given to what runs once it resumes. */
-type RestartSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number, restarted: LaunchedApp): Promise<void> };
+/**
+ * A stop and start's steps: a pause's, with the restarted app given to what runs once it resumes, and to what runs
+ * before it starts (e.g. what starts watching on it, F007).
+ */
+type RestartSteps = {
+  whilePaused(): Promise<void>;
+  beforeStart?(restarted: LaunchedApp): void;
+  resumed(resumedAtMs: number, restarted: LaunchedApp): Promise<void>;
+};
 
 /** The Mac sleeps: the app gets the system suspend notice, and wakes with the resume notice. */
 export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaused, resumed }: PauseSteps): Promise<void> {
@@ -165,13 +200,14 @@ export async function sleepAndWake({ power }: Pick<Paused, 'power'>, { whilePaus
 /** The app's main process is stopped, and started again on the same keychain and Mac. */
 export async function stopAndStart(
   { launched, keychain, options }: Omit<Paused, 'power'>,
-  { whilePaused, resumed }: RestartSteps,
+  { whilePaused, beforeStart, resumed }: RestartSteps,
 ): Promise<void> {
   await launched.app.stop();
   await whilePaused();
   await withRestartedApp(
     keychain,
     async (restarted) => {
+      beforeStart?.(restarted);
       const resumedAtMs = Date.now();
       await restarted.app.start();
       await resumed(resumedAtMs, restarted);
@@ -188,34 +224,49 @@ export async function tenSecondsAfterLinked({ app }: LaunchedApp): Promise<void>
 
 /**
  * Sets the app's saved watermark back to `to` (as if the app stopped after the bridge stored a pass but before it saved
- * the watermark), once it is checked to hold `expected`, keeping its other fields (the bridge it belongs to). The app
- * must be stopped.
+ * the watermark), once it is checked to hold `expected`, keeping its other fields (the bridge it belongs to) and saving
+ * with it the Messages ID of the fixture chat.db's row at `to` (F007), the pair the app saves together. The app must be
+ * stopped.
  */
 export function rewindWatermark({ messageSync }: { messageSync: MessageSyncPaths }, { expected, to }: { expected: number; to: number }): void {
   const { path, saved } = savedWatermark(messageSync);
   expect(saved.rowid).toBe(expected);
-  writeFileSync(path, JSON.stringify({ ...saved, rowid: to }));
+  const chatDb = new ChatDb(join(messageSync.messagesDir, 'chat.db'));
+  try {
+    writeFileSync(path, JSON.stringify({ ...saved, rowid: to, watermarkMessagesId: chatDb.guidAt(to) }));
+  } finally {
+    chatDb.close();
+  }
 }
 
-/** What a first start finds in place of the app's watermark file (F006 TS016): a file from F005, or none. */
-export type WatermarkReplacement = 'from F005' | 'none';
+/**
+ * What a first start finds in place of the app's watermark file: a file from F005 or none (F006 TS016), or a file from
+ * F006 (F007 TS003).
+ */
+export type WatermarkReplacement = 'from F005' | 'from F006' | 'none';
 
 /**
  * Replaces the app's saved watermark file, once it is checked to hold a change cursor: with the file F005 wrote (the
- * same bridge and ROWID, with no change cursor), or with no file. The app must be stopped.
+ * same bridge and ROWID only: no change cursor, and none of F007's load fields), the file F006 wrote (the same bridge,
+ * ROWID and change cursor, and none of F007's load fields), or with no file. Returns the replacement file's ROWID
+ * (undefined for no file). The app must be stopped.
  */
-export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): void {
+export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): number | undefined {
   const { path, saved } = savedWatermark(messageSync);
-  const { changedAt, ...fromF005 } = saved;
+  const { baseUrl, rowid, changedAt } = saved;
   expect(changedAt).toEqual(expect.any(Number));
-  if (by === 'none') rmSync(path);
-  else writeFileSync(path, JSON.stringify(fromF005));
+  if (by === 'none') {
+    rmSync(path);
+    return undefined;
+  }
+  writeFileSync(path, JSON.stringify(by === 'from F006' ? { baseUrl, rowid, changedAt } : { baseUrl, rowid }));
+  return rowid;
 }
 
 // The app's watermark file and what it holds.
-function savedWatermark(messageSync: MessageSyncPaths): { path: string; saved: { rowid: number; changedAt?: number } } {
+function savedWatermark(messageSync: MessageSyncPaths): { path: string; saved: { baseUrl: string; rowid: number; changedAt?: number } } {
   const path = join(messageSync.userDataDir, WATERMARK_FILE);
-  return { path, saved: JSON.parse(readFileSync(path, 'utf8')) as { rowid: number; changedAt?: number } };
+  return { path, saved: JSON.parse(readFileSync(path, 'utf8')) as { baseUrl: string; rowid: number; changedAt?: number } };
 }
 
 /** Records each sync call the app makes through this stand-in, in order. */
@@ -227,13 +278,15 @@ function recordSyncCalls(bridge: SwitchableBridge): SyncCallRecord {
     if (!new URL(url).pathname.startsWith(TRPC_PATH_PREFIX)) return bridge.fetch(url, init);
     const body = String(init?.body ?? '');
     const authorization = new Headers(init?.headers).get('authorization') ?? undefined;
-    const rowids = carriedRowids(body);
-    const call: SyncCall = { atMs: Date.now(), body, bytes: Buffer.byteLength(body), rowids, authorization, status: undefined, answer: undefined };
-    const scripted = script(calls.push(call) - 1 - scriptedFrom);
+    const procedure = new URL(url).pathname.slice(TRPC_PATH_PREFIX.length);
+    const call: SyncCall = { atMs: Date.now(), procedure, body, bytes: Buffer.byteLength(body), rowids: carriedRowids(body), authorization, status: undefined, answer: undefined, answeredAtMs: undefined };
+    const scripted = script(calls.push(call) - 1 - scriptedFrom, call);
     if (scripted === HELD) return abandoned(init?.signal);
-    const answer = scripted === undefined ? await bridge.fetch(url, init) : new Response(null, { status: scripted });
+    const answer = typeof scripted === 'number' ? new Response(null, { status: scripted }) : await bridge.fetch(url, init);
+    if (scripted !== undefined && typeof scripted !== 'number') await keptUntilReleased(scripted, init?.signal);
     call.answer = await answer.clone().text();
     call.status = answer.status;
+    call.answeredAtMs = Date.now();
     return answer;
   }
   function answerWith(next: SyncCallScript): void {
@@ -248,8 +301,45 @@ function abandoned(signal: AbortSignal | null | undefined): Promise<Response> {
   return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true }));
 }
 
-// The ROWIDs of the messages a sync call's body carries (sync.pushMessages' input, as the app's tRPC client sends it).
+// Keeps a call's answer until the hold is released, or rejects once the app abandons the call.
+async function keptUntilReleased(hold: HeldAnswer, signal: AbortSignal | null | undefined): Promise<void> {
+  hold.held();
+  await Promise.race([hold.released, abandoned(signal)]);
+}
+
+/** A hold on one sync call's answer (HeldAnswer), with when the stand-in starts keeping it and its release. */
+function holdAnswer(): AnswerHold {
+  let held = (): void => {};
+  let release = (): void => {};
+  const reached = new Promise<void>((resolve) => (held = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  return { hold: { held, released }, reached, release };
+}
+
+/** Has the stand-in keep the bridge's answer to the app's nth call of this procedure from now on, until it is released. */
+export function holdNthAnswer(syncCalls: SyncCallRecord, procedure: string, nth: number): AnswerHold {
+  const answer = holdAnswer();
+  let made = 0;
+  syncCalls.answerWith((_index, call) => (call.procedure === procedure && ++made === nth ? answer.hold : undefined));
+  return answer;
+}
+
+/**
+ * Has the stand-in answer every sync call of the app's with this answer (an HTTP status, or HELD) from its nth call of
+ * this procedure from now on (F007's "from the rebuild's <n>th <kind> call on"); the calls before it pass on.
+ */
+export function answerFromNth(syncCalls: SyncCallRecord, procedure: string, nth: number, answer: number | typeof HELD): void {
+  let made = 0;
+  syncCalls.answerWith((_index, call) => {
+    if (call.procedure === procedure) made += 1;
+    return made >= nth ? answer : undefined;
+  });
+}
+
+// The ROWIDs of the messages a sync call's body carries (sync.pushMessages' input, as the app's tRPC client sends it;
+// a wipe call carries no body).
 function carriedRowids(body: string): number[] {
+  if (body === '') return [];
   const input = JSON.parse(body) as { messages?: { rowid?: unknown }[] };
   return (input.messages ?? []).map(({ rowid }) => Number(rowid));
 }
@@ -268,11 +358,11 @@ export async function appTestCredential(keychain: TestKeychain): Promise<SyncCre
 }
 
 /**
- * Sends this sync.pushMessages body straight to the bridge's public address, as the app's tRPC client does, with this
- * credential.
+ * Sends this sync.pushMessages body (or this procedure's, e.g. a sync.wipe call's empty one) straight to the bridge's
+ * public address, as the app's tRPC client does, with this credential.
  */
-export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: string): Promise<Response> {
-  return fetch(new URL(SYNC_CALL_PATH, PUBLIC_BASE_URL), {
+export function sendSyncCall({ accessToken, apiVersion }: SyncCredential, body: string, procedure = PUSH_PROCEDURE): Promise<Response> {
+  return fetch(new URL(`${TRPC_PATH_PREFIX}${procedure}`, PUBLIC_BASE_URL), {
     method: 'POST',
     headers: { 'content-type': 'application/json', [API_VERSION_HEADER]: apiVersion, ...(accessToken && { authorization: `Bearer ${accessToken}` }) },
     body,

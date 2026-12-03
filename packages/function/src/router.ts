@@ -4,11 +4,12 @@
 // chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write; F006
 // adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and retractedAt;
 // a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same
-// write (message-store.ts).
+// write (message-store.ts). F007 adds sync.wipe for a rebuild: each call deletes up to 400 documents of the cloud copy,
+// messages first, then chats (message-store.ts), and takes no input, so no caller can name another collection.
 import { initTRPC } from '@trpc/server';
 import { z } from 'zod';
-import { MAX_DOCUMENT_ID_LENGTH, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from './api-contract.js';
-import { storeMessages, type Stored } from './message-store.js';
+import { isDocumentId, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_MESSAGES_PER_CALL, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from './api-contract.js';
+import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
 export type Context = { uid: string; clientId: string };
@@ -19,14 +20,15 @@ export type SyncedUpdate = NonNullable<PushMessagesInput['updates']>[number];
 export type SyncedReaction = NonNullable<PushMessagesInput['reactions']>[number];
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
+/** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
+export type WipeResult = { deleted: number; done: boolean };
 
 // A string within a limit in UTF-16 code units (String.length), as api-contract.ts and the app measure it: zod's max
 // counts code points, which lets a string of astral characters through at up to twice the limit.
 const utf16Max = (max: number) => z.string().refine((value) => value.length <= max);
-// Firestore document ids: never a path separator.
-const documentId = utf16Max(MAX_DOCUMENT_ID_LENGTH)
-  .refine((id) => id.length > 0)
-  .refine((id) => !id.includes('/'));
+// Firestore document ids, as api-contract.ts's isDocumentId takes them (within the limit in UTF-8 bytes, never a path
+// separator).
+const documentId = z.string().refine(isDocumentId);
 const handle = utf16Max(MAX_HANDLE_LENGTH).refine((value) => value.length > 0);
 const name = utf16Max(MAX_NAME_LENGTH).nullable();
 const service = z.enum(['iMessage', 'SMS', 'MMS', 'RCS']);
@@ -118,6 +120,11 @@ export const appRouter = t.router({
       const { updated, reacted, dropped } = stored;
       console.log(`sync pushed: messages=${input.messages.length} chats=${input.chats.length} client=${ctx.clientId} updates=${updates} reactions=${reactions} updated=${updated} reacted=${reacted} dropped=${dropped}`);
       return stored;
+    }),
+    wipe: t.procedure.mutation(async ({ ctx }): Promise<WipeResult> => {
+      const { messages, chats, done } = await wipeCloudCopy();
+      console.log(`sync wiped: messages=${messages} chats=${chats} client=${ctx.clientId}`);
+      return { deleted: messages + chats, done };
     }),
   }),
 });

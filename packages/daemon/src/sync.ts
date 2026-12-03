@@ -1,28 +1,36 @@
 // Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's cloud
 // copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming Linked)
-// and waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a
+// and waking from sleep (a folder watch that failed at start is set again by a later pass, F007); while the Mac sleeps
+// the watch and poll are held. One pass runs at a time; a trigger during a
 // pass queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a
 // confirmed call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is
 // abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
-// the watermark in ROWID order, skips system rows, attached rows other than tapbacks and rows on no service it knows
-// (the watermark still passes them), stops before a message with no chat link yet (retried on later passes; once it
-// has waited 2 minutes it is skipped and counted instead), and sends the rest with their chats, and each tapback as a
-// reaction on its message (F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
+// the watermark in ROWID order, skips system rows, attached rows other than tapbacks, rows on no service it knows and
+// rows with a Messages ID or chat GUID the bridge refuses (F007) (the watermark passes them), stops before a message with no chat
+// link yet (retried later; skipped and counted after waiting 2 minutes), and sends the rest with their chats (each
+// tapback as a reaction, F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
 // the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
-// bridge, sync starts at chat.db's highest ROWID, so nothing older is sent. After the new rows, each pass sends the
-// changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the change cursor is saved
-// with the watermark. Log lines carry counts, ROWIDs, durations and error classes only (sync-log.ts): never text,
-// handles, names, GUIDs or emoji; a call's count lines are logged once the bridge confirms it, never on each retry.
-import { readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+// bridge, or one from F005 or F006 (history never loaded), sync loads the whole history (F007, history-state.ts): the
+// same passes from ROWID 0, where a row at or below the load's target is not waited for; rows written meanwhile follow
+// the backlog. A rebuild (F007) asked for, or one the rebuild schedule says is due, starts at the next pass: once
+// history-state.ts has saved its wiping phase with the watermark 0, the pass makes the bridge's wipe calls (sync.wipe),
+// one at a time, until the cloud copy is empty, before any push call; then the reload runs as a load does. Before the
+// new rows, each pass checks whether chat.db moved backwards from the watermark (history-state.ts). After the new rows,
+// each pass sends the changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the
+// change cursor is saved with the watermark. Log lines carry counts, ROWIDs, durations and error classes only
+// (sync-log.ts): never text, handles, names, GUIDs or emoji; a call's count lines are logged once the bridge confirms
+// it, never on each retry.
+import { watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
-import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import { ChatDb, type ChangePosition, type ChatDbRow } from './chat-db.js';
 import { ContactsBook } from './contacts.js';
+import { HistoryState, neverLoaded, storedFewer, type CloudCopyView, type RebuildDue } from './history-state.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
-import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, withheldLines, type RowRange } from './sync-log.js';
+import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, unsentLines, wipedLine, withheldLines, type RowRange } from './sync-log.js';
 import { isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
 /** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
@@ -32,7 +40,8 @@ export type PowerEvents = {
 };
 /**
  * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, the sync call
- * timeout and the wait for a chat link, which tests set; and the system's power notices (no sleep hold when omitted).
+ * timeout and the wait for a chat link, which tests set; the system's power notices (no sleep hold when omitted); and
+ * the time the app reads as now for the rebuild schedule and a load's finish time (F007; Date.now when omitted).
  */
 export type MessageSyncPaths = {
   messagesDir: string;
@@ -42,6 +51,7 @@ export type MessageSyncPaths = {
   callTimeoutMs?: number;
   chatLinkWaitMs?: number;
   power?: PowerEvents;
+  now?: () => number;
 };
 export type MessageSyncOptions = MessageSyncPaths & {
   /** The bridge the watermark belongs to. */
@@ -49,15 +59,23 @@ export type MessageSyncOptions = MessageSyncPaths & {
   logger: Logger;
   /** sync.pushMessages on the bridge; resolves once the bridge has stored the call, and is cancelled by the signal. */
   push: (input: PushMessagesInput, signal: AbortSignal) => Promise<PushMessagesResult>;
+  /** sync.wipe on the bridge (F007); resolves once the bridge has deleted the call's documents, or is cancelled. */
+  wipe: (signal: AbortSignal) => Promise<WipeResult>;
+  /** Each change to the cloud-copy line the menu shows (F007). */
+  onCloudCopy?: (view: CloudCopyView) => void;
+  /** Whether the rebuild schedule says a rebuild is due (F007), checked at each pass's start; never when omitted. */
+  rebuildDue?: RebuildDue;
 };
 /**
- * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
- * messages and the rows of the messages it sends, and its skipped, withheld and trimmed count lines, logged once that
- * call is confirmed.
+ * What one chunk of rows read: the first and last ROWIDs it covers, the Messages ID of its last row, whether more rows
+ * may follow, the call for its messages and the rows of the messages it sends, and its skipped, withheld and trimmed
+ * count lines, logged once that call is confirmed.
  */
-type Chunk = RowRange & { more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; lines: string[] };
+type Chunk = RowRange & { lastGuid: string | undefined; more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; lines: string[] };
 /** How a pass (or one of its calls) ended: confirmed, failed, or abandoned at the sync call timeout. */
 type Outcome = 'confirmed' | 'failed' | 'timedOut';
+/** How a bridge call ended: confirmed, with its answer, or not. */
+type Called<T> = { outcome: 'confirmed'; answer: T } | { outcome: Exclude<Outcome, 'confirmed'> };
 
 const CHAT_DB = 'chat.db';
 const WATCHED_FILES: ReadonlySet<string> = new Set([CHAT_DB, `${CHAT_DB}-wal`]);
@@ -69,14 +87,14 @@ const FIRST_RETRY_MS = 5 * 1_000;
 const MAX_RETRY_MS = 5 * 60 * 1_000;
 // How long a message with no chat link yet holds back the rows after it before it is skipped.
 const CHAT_LINK_WAIT_MS = 2 * 60 * 1_000;
-const WATERMARK_FILE = 'message-sync.json';
 
 export class MessageSync {
   private readonly contacts: ContactsBook;
-  // The last ROWID the bridge confirmed; undefined until chat.db could first be read.
-  private watermark: number | undefined;
   // The change cursor, and the change states the bridge confirmed (F006).
   private readonly changes = new ChangeScan();
+  // The watermark (the last ROWID the bridge confirmed; unknown until chat.db could first be read), with any history
+  // load (F007), saved with the change cursor.
+  private readonly history: HistoryState;
   // When each message after the watermark with no chat link yet was first read, by ROWID (memory only).
   private readonly unlinkedSince = new Map<number, number>();
   // The Messages folder's watch (under the folder's own name) and each watched file's.
@@ -88,6 +106,8 @@ export class MessageSync {
   private passing: Promise<void> | undefined;
   private queued = false;
   private stopped = false;
+  // A rebuild was asked for (F007): it starts at the next pass's start.
+  private rebuildAsked = false;
   // Aborted by stop(), cancelling the call in progress.
   private readonly stopping = new AbortController();
   // While the Mac sleeps: triggers are ignored, a pending retry is dropped, and a pass in progress stops after its
@@ -105,14 +125,32 @@ export class MessageSync {
 
   constructor(private readonly options: MessageSyncOptions) {
     this.contacts = new ContactsBook(options.contactsDir);
+    const { userDataDir, bridgeUrl, onCloudCopy, now, logger } = options;
+    this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, now, logger, changedAt: () => this.changes.cursor });
+  }
+
+  /** What the menu's cloud-copy line shows (F007); undefined until the watermark is known. */
+  get cloudCopy(): CloudCopyView | undefined {
+    return this.history.view;
+  }
+
+  /** Whether a rebuild runs (F007): its wipe or its reload. */
+  get rebuilding(): boolean {
+    return this.history.rebuilding;
+  }
+
+  /** Asks for a rebuild (F007): it starts at the next pass's start (at once, when none runs), unless one runs by then. */
+  rebuild(): void {
+    this.rebuildAsked = true;
+    this.trigger();
   }
 
   /** Fixes where sync starts (at once, so a row written after this is sent), starts the watch and poll, and runs a
    * pass. */
   start(): void {
-    this.watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
-    this.options.logger.info(`message sync started after ROWID ${this.watermark ?? '-'}`);
-    this.attempt('watching the Messages folder', () => this.watchMessages());
+    const watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
+    this.options.logger.info(`message sync started after ROWID ${watermark ?? '-'}`);
+    this.ensureMessagesWatch();
     this.pollTimer = setInterval(() => this.trigger(), this.options.pollMs ?? SAFETY_POLL_MS);
     this.options.power?.on('suspend', this.suspend);
     this.options.power?.on('resume', this.resume);
@@ -172,21 +210,35 @@ export class MessageSync {
     }
   }
 
-  // The new rows, then the changes, unless the new rows' calls did not all go through or sync stopped meanwhile.
+  // A Messages folder watch that failed at start is set again (F007 Q7). A rebuild asked for, or one the schedule says
+  // is due (with no alert), starts, and while its wipe is pending, only wipe calls are made; then the moved-backwards
+  // check, the new rows, then the changes, unless the calls before did not all go through or sync stopped meanwhile.
   private async pass(): Promise<Outcome> {
+    this.ensureMessagesWatch();
+    if (this.rebuildAsked || this.history.rebuildDue(this.options.rebuildDue)) this.startRebuild();
+    const wiped = await this.wipeCopy();
+    if (wiped !== 'confirmed' || this.history.wiping) return wiped;
+    this.withChatDb((chatDb) => this.history.checkMoved(chatDb));
     const outcome = await this.sendNewRows();
     return outcome !== 'confirmed' || this.stopped || this.suspended ? outcome : this.sendChanges();
   }
 
-  // The rows after the watermark, a chunk at a time; the watermark passes each chunk once its call is confirmed.
+  // The rows after the watermark, a chunk at a time; the watermark passes each chunk once its call is confirmed. With
+  // nothing left to send, a history load is done. A replayed backlog row's state is not taken as confirmed: the bridge
+  // does not rewrite a message it already holds, so the change scan still sends its changes. A fresh load's call on its
+  // first attempt that the bridge stored fewer messages of than it carried found messages already stored.
   private async sendNewRows(): Promise<Outcome> {
     for (;;) {
       const chunk = this.readChunk(this.currentWatermark());
-      if (chunk === undefined) return 'confirmed';
-      const outcome = await this.sendChunk(chunk);
-      if (outcome !== 'confirmed') return outcome;
-      this.changes.inserted(chunk.sentMessages);
-      this.advanceWatermark(chunk.lastRowid);
+      if (chunk === undefined) {
+        this.history.caughtUp();
+        return 'confirmed';
+      }
+      const firstAttempt = chunk.input !== undefined && this.history.attempt(chunk);
+      const called = await this.sendChunk(chunk);
+      if (called.outcome !== 'confirmed') return called.outcome;
+      this.changes.inserted(chunk.sentMessages.filter((row) => !this.history.inBacklog(row.rowid)));
+      this.advanceWatermark(chunk, firstAttempt && storedFewer(chunk.input, called.answer));
       if (!chunk.more || this.stopped || this.suspended) return 'confirmed';
     }
   }
@@ -198,40 +250,71 @@ export class MessageSync {
     for (let after = this.changes.start(); ; ) {
       const call = this.readChanges(watermark, after);
       if (call === undefined) return 'confirmed';
-      const outcome = call.push ? await this.sendChunk(call.push) : 'confirmed';
+      const outcome = call.push ? (await this.sendChunk(call.push)).outcome : 'confirmed';
       if (outcome !== 'confirmed') return outcome;
-      if (this.changes.confirm(call)) this.saveWatermark(watermark);
+      if (this.changes.confirm(call)) this.history.save();
       if (!call.more || this.stopped || this.suspended) return 'confirmed';
       after = call.position;
     }
   }
 
-  // How the chunk's call (when it has one), or a change call, ended; once it is confirmed, its count lines are logged.
-  private async sendChunk(chunk: RowRange & Pick<Chunk, 'input' | 'lines'>): Promise<Outcome> {
-    const outcome = chunk.input ? await this.sendCall(chunk.input, chunk) : 'confirmed';
-    if (outcome === 'confirmed') for (const line of chunk.lines) this.options.logger.info(line);
-    return outcome;
+  // How the chunk's call (when it has one: then with the bridge's answer), or a change call, ended; once it is
+  // confirmed, its count lines are logged.
+  private async sendChunk(chunk: RowRange & Pick<Chunk, 'input' | 'lines'>): Promise<Called<PushMessagesResult | undefined>> {
+    const called = chunk.input ? await this.sendCall(chunk.input, chunk) : { outcome: 'confirmed' as const, answer: undefined };
+    if (called.outcome === 'confirmed') for (const line of chunk.lines) this.options.logger.info(line);
+    return called;
   }
 
-  // How the call over this ROWID range ended; a confirmed one resets the retry delay, and is logged with its ROWID
-  // range and counts (the bridge's dropped count among them); a failed call is logged by its ROWID range, and an
-  // abandoned one (timed out or stopped) by why it was abandoned.
-  private async sendCall(input: PushMessagesInput, range: RowRange): Promise<Outcome> {
+  // How the push call over this ROWID range ended; a confirmed one is logged with its ROWID range and counts (the
+  // bridge's dropped count among them), a failed one by its ROWID range.
+  private sendCall(input: PushMessagesInput, range: RowRange): Promise<Called<PushMessagesResult>> {
+    const line = (answer: PushMessagesResult, durationMs: number): string => pushedLine(range, input, answer, durationMs);
+    return this.callBridge((signal) => this.options.push(input, signal), `message sync call for ${rowsOf(range)}`, line);
+  }
+
+  // While a rebuild's wipe is pending (F007): wipe calls, one at a time, each once the one before it is confirmed, until
+  // the bridge has emptied the cloud copy; none once sync stops or the Mac sleeps.
+  private async wipeCopy(): Promise<Outcome> {
+    while (this.history.wiping && !this.stopped && !this.suspended) {
+      const call = await this.callBridge((signal) => this.options.wipe(signal), 'message sync wipe call', wipedLine);
+      if (call.outcome !== 'confirmed') return call.outcome;
+      this.history.wiped(call.answer);
+    }
+    return 'confirmed';
+  }
+
+  // A rebuild (asked for or due) starts, unless one runs: from the watermark 0 up to chat.db's highest ROWID now, keeping no
+  // confirmed change state or chat-link wait. The history state is read first when sync could not read it at start.
+  private startRebuild(): void {
+    this.currentWatermark();
+    const target = this.withChatDb((chatDb) => chatDb.maxRowid());
+    this.rebuildAsked = false;
+    if (!this.history.rebuild(target)) return;
+    this.changes.forgetConfirmed();
+    this.unlinkedSince.clear();
+  }
+
+  // How this bridge call ended: a confirmed one resets the retry delay and is logged with its line; a failed call is
+  // logged as this action, and an abandoned one (timed out or stopped) by why it was abandoned, and either leaves a
+  // rebuild unfinished until a call is confirmed.
+  private async callBridge<T>(call: (signal: AbortSignal) => Promise<T>, action: string, line: (answer: T, durationMs: number) => string): Promise<Called<T>> {
     const startedAt = Date.now();
     const timeout = AbortSignal.timeout(this.options.callTimeoutMs ?? CALL_TIMEOUT_MS);
     const signal = AbortSignal.any([timeout, this.stopping.signal]);
-    let answer: PushMessagesResult;
+    let answer: T;
     try {
-      answer = await settledOrAbandoned(this.options.push(input, signal), timeout);
+      answer = await settledOrAbandoned(call(signal), timeout);
     } catch (error) {
-      this.options.logger.error(syncFailureLine(callFailure(error, signal), `message sync call for ${rowsOf(range)}`));
+      this.options.logger.error(syncFailureLine(callFailure(error, signal), action));
+      this.history.callFailed();
       // A call refused for another API version is not retried: sync holds until it is started anew.
       if (error instanceof ApiVersionMismatchError) this.stopped = true;
-      return timeout.aborted && !isRefusal(error) ? 'timedOut' : 'failed';
+      return { outcome: timeout.aborted && !isRefusal(error) ? 'timedOut' : 'failed' };
     }
     this.retryMs = FIRST_RETRY_MS;
-    this.options.logger.info(pushedLine(range, input, answer, Date.now() - startedAt));
-    return 'confirmed';
+    this.options.logger.info(line(answer, Date.now() - startedAt));
+    return { outcome: 'confirmed', answer };
   }
 
   // One retry after the delay, which doubles for the next failure in a row; none once stopped or asleep (waking
@@ -249,22 +332,22 @@ export class MessageSync {
 
   // The watermark, read (with the change cursor) when sync could not read it at start.
   private currentWatermark(): number {
-    return (this.watermark ??= this.startingWatermark());
+    return this.history.watermark ?? this.startingWatermark();
   }
 
-  // The bridge confirmed the rows up to this ROWID: the watermark passes them, and their chat-link waits are forgotten.
-  private advanceWatermark(rowid: number): void {
-    this.watermark = rowid;
-    this.saveWatermark(rowid);
-    for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= rowid) this.unlinkedSince.delete(unlinked);
+  // The bridge confirmed the chunk's rows (by its call, when it had one; finding messages already stored, or not): the
+  // watermark passes them, saved with its row's Messages ID, and their chat-link waits are forgotten.
+  private advanceWatermark({ lastRowid, lastGuid, input }: Chunk, alreadyStored: boolean): void {
+    this.history.advance(lastRowid, lastGuid, { called: input !== undefined, alreadyStored });
+    for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= lastRowid) this.unlinkedSince.delete(unlinked);
   }
 
   // The rows after the watermark up to the first message with no chat link yet still within its wait (retried on a
-  // later pass); one past its wait is read with them, and skipped.
+  // later pass); one past its wait, or in a history load's backlog, is read with them, and skipped.
   private readChunk(watermark: number): Chunk | undefined {
     return this.withChatDb((chatDb) => {
       const read = chatDb.rowsAfter(watermark, MAX_MESSAGES_PER_CALL);
-      const held = read.findIndex((row) => isUnlinked(row) && this.awaitingChatLink(row.rowid));
+      const held = read.findIndex((row) => isUnlinked(row) && !this.history.inBacklog(row.rowid) && this.awaitingChatLink(row.rowid));
       const rows = held === -1 ? read : read.slice(0, held);
       return this.chunk(rows, read.length === MAX_MESSAGES_PER_CALL && held === -1, chatDb);
     });
@@ -303,36 +386,34 @@ export class MessageSync {
     const sentMessages = messages.slice(0, sentMessageCount);
     const range = { firstRowid: first.rowid, lastRowid };
     const lines = [
-      ...skippedLines(linked.filter(covered).length - sentMessages.length, 'with an unknown service', range),
+      ...unsentLines(linked.filter(covered), sentMessages, range),
       ...skippedLines(rows.filter((row) => isTapback(row) && covered(row)).length - sentReactionCount, "beyond the bridge's limits", range, 'tapback'),
       ...unlinkedLines(rows.filter((row) => isUnlinked(row) && covered(row))),
       ...withheldLines(sentMessages),
       ...trimmedLines(call?.trims ?? []),
     ];
-    return { ...range, more: cut || more, input, sentMessages, lines };
+    return { ...range, lastGuid: rows.find((row) => row.rowid === lastRowid)?.guid, more: cut || more, input, sentMessages, lines };
   }
 
-  // The saved watermark and change cursor for this bridge, or else chat.db's highest ROWID and newest change time (now
-  // when none has changed) for whichever is missing, saved at once.
+  // The saved watermark and change cursor for this bridge; or else chat.db's newest change time (now when none has
+  // changed) for a missing cursor, and with no watermark, or one history was never loaded for (F005, F006), a history
+  // load up to chat.db's highest ROWID, saved at once.
   private startingWatermark(): number {
-    const saved = savedWatermark(this.watermarkPath(), this.options.bridgeUrl);
-    if (saved?.changedAt !== undefined) {
+    const saved = this.history.saved();
+    if (saved?.changedAt !== undefined && !neverLoaded(saved)) {
       this.changes.startAt(saved.changedAt);
-      return saved.rowid;
+      return this.history.resume(saved);
     }
     return this.withChatDb((chatDb) => {
-      const rowid = saved?.rowid ?? chatDb.maxRowid();
-      this.changes.startAt(chatDb.maxChangedAt() ?? Date.now());
-      this.saveWatermark(rowid);
-      return rowid;
+      this.changes.startAt(saved?.changedAt ?? chatDb.maxChangedAt() ?? Date.now());
+      return this.history.begin(saved, chatDb.maxRowid());
     });
   }
 
-  // The watermark, with the change cursor.
-  private saveWatermark(rowid: number): void {
-    const path = this.watermarkPath();
-    writeFileSync(`${path}.tmp`, JSON.stringify({ baseUrl: this.options.bridgeUrl.href, rowid, changedAt: this.changes.cursor }));
-    renameSync(`${path}.tmp`, path);
+  // Watches the Messages folder unless it is watched already (or sync stopped): at start, and again on a later pass
+  // when that failed (F007 Q7); a failure is logged.
+  private ensureMessagesWatch(): void {
+    if (!this.stopped && !this.watchers.has(this.options.messagesDir)) this.attempt('watching the Messages folder', () => this.watchMessages());
   }
 
   // The folder's watch (FSEvents) sees chat.db and its WAL created or replaced, but not written in place while held
@@ -369,7 +450,8 @@ export class MessageSync {
     this.debounceTimer = setTimeout(() => this.trigger(), DEBOUNCE_MS);
   }
 
-  // A start step that fails is logged; the safety poll and later passes carry on without it.
+  // A start step that fails is logged; the safety poll and later passes carry on without it (a later pass sets a failed
+  // folder watch again).
   private attempt<T>(action: string, step: () => T): T | undefined {
     try {
       return step();
@@ -388,10 +470,6 @@ export class MessageSync {
       chatDb.close();
     }
   }
-
-  private watermarkPath(): string {
-    return join(this.options.userDataDir, WATERMARK_FILE);
-  }
 }
 
 // Only real messages are sent as messages: system rows (item_type) and tapbacks or other associated rows are not.
@@ -404,25 +482,11 @@ function isUnlinked(row: ChatDbRow): boolean {
   return isMessageRow(row) && row.chatGuid === null;
 }
 
-// The saved watermark when it is this bridge's, with the change cursor saved with it (none in a file from F005); a
-// missing or unreadable file, or another bridge's, gives none.
-function savedWatermark(path: string, bridgeUrl: URL): { rowid: number; changedAt: number | undefined } | undefined {
-  try {
-    const saved = JSON.parse(readFileSync(path, 'utf8')) as { baseUrl?: unknown; rowid?: unknown; changedAt?: unknown };
-    if (saved.baseUrl !== bridgeUrl.href || !Number.isSafeInteger(saved.rowid)) return undefined;
-    return { rowid: saved.rowid as number, changedAt: Number.isSafeInteger(saved.changedAt) ? (saved.changedAt as number) : undefined };
-  } catch {
-    return undefined;
-  }
-}
-
 // The call's outcome, or the timeout's reason once it passes, wherever the call is waiting (a session renewal takes no
 // signal), so a hung call holds up the pass, and stop(), no longer than the timeout. Stopping only cancels the call:
 // the pass waits for it to settle, so two passes never overlap.
 function settledOrAbandoned<T>(call: Promise<T>, timeout: AbortSignal): Promise<T> {
-  const abandoned = new Promise<never>((_resolve, reject) => {
-    timeout.addEventListener('abort', () => reject(timeout.reason as Error), { once: true });
-  });
+  const abandoned = new Promise<never>((_resolve, reject) => timeout.addEventListener('abort', () => reject(timeout.reason as Error), { once: true }));
   return Promise.race([call, abandoned]);
 }
 

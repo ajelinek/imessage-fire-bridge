@@ -1,7 +1,9 @@
 // How the bridge stores one sync.pushMessages call (router.ts) in the cloud copy: one read of the messages it touches
-// (and, when the names are unknown, of its chats), then one batched write (all or nothing), at most one write per
-// document. F005 creates messages and merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks'
-// reactions into messages already stored, or into the create of a message the same call stores. Nothing here logs.
+// and of its chats, then one batched write (all or nothing), at most one write per document. F005 creates messages and
+// merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks' reactions into messages already stored,
+// or into the create of a message the same call stores; a chat merge keeps the later lastMessageAt (F007), so a
+// replayed history never moves it back. Also a rebuild's wipe (F007): one call's batched delete of messages, then chats.
+// Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from './router.js';
@@ -11,6 +13,8 @@ import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, Sync
  * changed, and updates and reactions whose message isn't stored.
  */
 export type Stored = { stored: number; updated: number; reacted: number; dropped: number };
+/** What one wipe call deleted from each collection, and whether both are empty now. */
+export type Wiped = { messages: number; chats: number; done: boolean };
 /** A document's fields, by name. */
 type Fields = Record<string, unknown>;
 /** A reactions entry as the messages document stores it. */
@@ -20,6 +24,8 @@ type Messages = { existing: Map<string, DocumentSnapshot>; created: Map<string, 
 
 // The schema version of the messages and chats documents (D03).
 const SCHEMA_VERSION = 1;
+// A wipe call deletes at most this many documents, in one batched write.
+const WIPE_BATCH_SIZE = 400;
 
 /**
  * Stores the call: each message not yet stored is created, so a replay writes nothing and keeps its updatedAt; each
@@ -28,12 +34,13 @@ const SCHEMA_VERSION = 1;
  * reactions on it (folded into its create when the call stores it; a taken-back tapback removes only its sender's entry
  * of its type and emoji); a stored message any of these change gets a new updatedAt in its one write, and one nothing
  * changes isn't written; an update or reaction of a message not stored is dropped (never created); each chat is merged
- * with only the fields F005 owns, and is not rewritten for an update or a reaction.
+ * with only the fields F005 owns, keeping its stored lastMessageAt when that is later, and is not rewritten for an
+ * update or a reaction.
  */
 export async function storeMessages({ messages, updates = [], reactions = [], chats, namesUnknown = false }: PushMessagesInput): Promise<Stored> {
   const latest = new Map(updates.map((pushed) => [pushed.messageGuid, pushed]));
   const ids = [...new Set([...messages, ...latest.values(), ...reactions].map(({ messageGuid }) => messageGuid))];
-  const chatRefs = namesUnknown ? chats.map(({ chatGuid }) => db.collection('chats').doc(chatGuid)) : [];
+  const chatRefs = chats.map(({ chatGuid }) => db.collection('chats').doc(chatGuid));
   const read = await db.getAll(...ids.map((id) => db.collection('messages').doc(id)), ...chatRefs);
   const existing = new Map(read.slice(0, ids.length).map((snapshot) => [snapshot.id, snapshot]));
   const storedChats = read.slice(ids.length);
@@ -46,10 +53,34 @@ export async function storeMessages({ messages, updates = [], reactions = [], ch
   for (const [id, document] of created) batch.create(db.collection('messages').doc(id), document);
   for (const [id, fields] of messagesRead.changes) batch.update(db.collection('messages').doc(id), { ...fields, updatedAt: FieldValue.serverTimestamp() });
   chats.forEach((pushed, index) => {
-    batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withStoredNames(pushed, storedChats[index])), { merge: true });
+    const stored = storedChats[index];
+    const named = namesUnknown ? withStoredNames(pushed, stored) : pushed;
+    batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withLaterLastMessage(named, stored)), { merge: true });
   });
   await batch.commit();
   return { stored: created.size, ...counts };
+}
+
+/**
+ * Deletes up to WIPE_BATCH_SIZE documents of the cloud copy in one batched write: messages first, and only once none is
+ * left, chats. The two collections are named here, never by the caller, and nothing else is read or deleted. Done once
+ * neither holds a document after this call, so a call repeated or replayed only deletes what is left.
+ */
+export async function wipeCloudCopy(): Promise<Wiped> {
+  const messages = await deleteSome('messages');
+  if (messages > 0) return { messages, chats: 0, done: false };
+  const chats = await deleteSome('chats');
+  return { messages, chats, done: chats < WIPE_BATCH_SIZE };
+}
+
+// Deletes up to WIPE_BATCH_SIZE documents of this collection, found by a key-only query (no index), in one batch.
+async function deleteSome(collection: 'messages' | 'chats'): Promise<number> {
+  const { docs } = await db.collection(collection).select().limit(WIPE_BATCH_SIZE).get();
+  if (docs.length === 0) return 0;
+  const batch = db.batch();
+  for (const { ref } of docs) batch.delete(ref);
+  await batch.commit();
+  return docs.length;
 }
 
 // The document of each message not stored yet, by Messages ID (the first, for one pushed twice).
@@ -191,6 +222,12 @@ function withStoredNames(pushed: SyncedChat, stored: DocumentSnapshot | undefine
     displayName: pushed.isGroup ? pushed.displayName : displayName,
     participants: pushed.participants.map(({ handle }) => ({ handle, name: names.get(handle) ?? null })),
   };
+}
+
+// A chat already stored with a later lastMessageAt keeps it (F007: a history replay never moves it back).
+function withLaterLastMessage(pushed: SyncedChat, stored: DocumentSnapshot | undefined): SyncedChat {
+  const storedAt = (stored?.get('lastMessageAt') as Timestamp | null | undefined)?.toMillis() ?? null;
+  return storedAt !== null && (pushed.lastMessageAt === null || storedAt > pushed.lastMessageAt) ? { ...pushed, lastMessageAt: storedAt } : pushed;
 }
 
 function chatDocument({ chatGuid: _id, lastMessageAt, ...fields }: SyncedChat) {

@@ -5,26 +5,23 @@
 // with the safety poll lengthened beyond the scenario, as in TSM004 (sync-call-record's withRecordedLinkedApp). The
 // cloud copy is read as an administrator.
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, test, vi } from 'vitest';
-import { deleteClientRecord, ownerIdToken } from '../../function/test/support.js';
-import type { BridgeApp } from '../src/app.js';
+import { expect, test } from 'vitest';
+import { deleteClientRecord } from '../../function/test/support.js';
 import {
-  approveOnConsentPage,
   BRIDGE_ENDED_DETAIL,
   caughtUp,
-  chooseFromMenu,
   cloudCopy,
   EMULATOR_TOKEN_LIFETIME_S,
   expectEachStoredOnceInOrder,
   expectStillStoredOnce,
   menuActionsShown,
   menuShown,
-  onlyPageOpenedAfter,
   readAppItem,
   registeredClientId,
+  signInFromMenu,
   syncedWithinBudget,
-  UNFINISHED_SIGN_IN_TIMEOUT_MS,
   waitForMenuLines,
+  whenSignedOut,
   withCloudCopyReader,
 } from './support.js';
 import { withRecordedLinkedApp } from './sync-call-record.js';
@@ -84,10 +81,7 @@ test(
         expect(syncCalls.calls.filter(({ atMs }) => atMs >= signedOutAtMs).map(({ rowids }) => rowids)).toEqual([]);
 
         // When the owner chooses "Sign In…" from the menu and signs in with their Google account.
-        const signingIn = chooseFromMenu(app, 'Sign In…');
-        const consentUrl = await vi.waitFor(() => onlyPageOpenedAfter(browser, opensAfterSignIn), { timeout: UNFINISHED_SIGN_IN_TIMEOUT_MS });
-        await approveOnConsentPage(await (await fetch(consentUrl)).text(), await ownerIdToken());
-        await signingIn;
+        await signInFromMenu(launched, opensAfterSignIn);
         const linkedAtMs = Date.now();
         // Then the menu shows "Linked".
         expect(menuShown(app).lines[0]).toBe('Linked');
@@ -102,14 +96,3 @@ test(
     });
   },
 );
-
-// When the app first publishes Signed out from now on, which the menu shows from that moment.
-function whenSignedOut(app: BridgeApp): Promise<number> {
-  return new Promise((resolve) => {
-    const stopListening = app.onStatus(({ state }) => {
-      if (state !== 'signedOut') return;
-      stopListening();
-      resolve(Date.now());
-    });
-  });
-}

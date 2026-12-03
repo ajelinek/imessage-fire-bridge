@@ -1,5 +1,7 @@
 // F003 TSM004: the menu-bar menu for each state. The menu is pure (menu.ts), so each state's menu is built
-// directly from its status, with recording intents standing in for main.ts's Electron wiring.
+// directly from its status, with recording intents standing in for main.ts's Electron wiring. F004's Connected Apps
+// section and (F007, Q-S1 A) the cloud-copy section, with the cloud copy up to date, are in each Linked menu; outside
+// Linked, only an unfinished rebuild adds a line (F007 TS014).
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
@@ -7,12 +9,16 @@ import { expect, test } from 'vitest';
 import type { AppStatus } from '../src/app.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
 import type { ConnectedAppsView } from '../src/connected-apps.js';
-import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines } from './support.js';
+import type { CloudCopyView } from '../src/history-state.js';
+import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, RESUMES_WHEN_LINKED, UP_TO_DATE_LINES, type MenuLine } from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
 // The template icon's canvas is 18pt: 18 px at @1x, 36 px at @2x.
 const ICON_CANVAS_PT = 18;
+// The cloud copy up to date (F007), and the cloud-copy section's lines the Linked menu then shows, after a separator.
+const UP_TO_DATE: CloudCopyView = { kind: 'upToDate' };
+const CLOUD_COPY_LINES = [{ line: '(separator)' }, ...UP_TO_DATE_LINES];
 
 test.each([
   {
@@ -58,15 +64,18 @@ test.each([
 );
 
 test('the menu for the "Linked" state names the bridge and offers no action besides Quit @TS008 @happyPath', async () => {
-  // Given the app is in the "Linked" state for the emulator build, linked to the emulator bridge's host.
+  // Given the app is in the "Linked" state for the emulator build, linked to the emulator bridge's host, with the cloud
+  // copy up to date.
   const { intents, chosen } = recordingIntents();
   // When the owner opens the menu-bar menu.
-  const { items, tooltip, icon } = menuFor({ state: 'linked', host: LINKED_HOST }, intents);
+  const { items, tooltip, icon } = menuFor({ state: 'linked', host: LINKED_HOST }, intents, undefined, UP_TO_DATE);
 
   // Then the first line reads "Linked" and the second names the bridge, and neither can be chosen.
   expect(items[0]).toMatchObject({ label: 'Linked', enabled: false });
   expect(items[1]).toMatchObject({ label: `Bridge: ${LINKED_HOST}`, enabled: false });
-  // And the menu offers no action other than Quit with the shortcut ⌘Q, after a separator.
+  // And besides the cloud-copy section (F007) and the Connected Apps section (F004) the menu offers no action other
+  // than Quit with the shortcut ⌘Q, after a separator.
+  expect(menuLines(items.slice(2, -2))).toEqual(CLOUD_COPY_LINES);
   expectSeparatorThenQuit(items.slice(-2));
   clickMenuItem(items.at(-1));
   expect(chosen).toEqual(['quit']);
@@ -170,14 +179,17 @@ test.each([
 ] satisfies { state: string; view: ConnectedAppsView; rows: string[] }[])(
   'the Linked menu\'s Connected Apps section shows one line that cannot be chosen when $state @TS001',
   ({ view, rows }) => {
-    // Given the app is linked and its connected-apps list is in this state; when the owner opens the menu.
+    // Given the app is linked, with the cloud copy up to date, and its connected-apps list is in this state; when the
+    // owner opens the menu.
     const { intents } = recordingIntents();
-    const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, intents, { view, nowMs: Date.now(), ...MENU_DATES });
+    const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, intents, { view, nowMs: Date.now(), ...MENU_DATES }, UP_TO_DATE);
 
-    // Then after the status and detail lines and a separator comes the "Connected Apps" label, then the state's line, then Quit.
+    // Then after the status and detail lines comes the cloud-copy section (F007), then a separator, the "Connected
+    // Apps" label, the state's line, then Quit.
     expect(menuLines(items)).toEqual([
       { line: 'Linked', canBeChosen: false },
       { line: `Bridge: ${LINKED_HOST}`, canBeChosen: false },
+      ...CLOUD_COPY_LINES,
       { line: '(separator)' },
       { line: 'Connected Apps', canBeChosen: false },
       ...rows.map((line) => ({ line, canBeChosen: false })),
@@ -193,11 +205,13 @@ test('a refresh that fails keeps the listed apps, then says it couldn\'t refresh
   const app = { id: 'a'.repeat(64), name: 'Claude', lastUsedAt: nowMs - 3 * 60 * 60 * 1_000, connectedAt: Date.UTC(2025, 10, 3), isThisCaller: false };
   const view: ConnectedAppsView = { kind: 'loaded', apps: [app], refreshFailed: true };
 
-  // When the owner opens the menu.
-  const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, recordingIntents().intents, { view, nowMs, ...MENU_DATES });
+  // When the owner opens the menu (with the cloud copy up to date).
+  const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, recordingIntents().intents, { view, nowMs, ...MENU_DATES }, UP_TO_DATE);
 
-  // Then the app's row is still there, with its submenu, and a line that cannot be chosen says the refresh failed.
-  expect(menuLines(items).slice(3, -2)).toEqual([
+  // Then, after the cloud-copy section (F007) and a separator, the app's row is still there, with its submenu, and a
+  // line that cannot be chosen says the refresh failed.
+  expect(menuLines(items).slice(2, 2 + CLOUD_COPY_LINES.length)).toEqual(CLOUD_COPY_LINES);
+  expect(menuLines(items).slice(3 + CLOUD_COPY_LINES.length, -2)).toEqual([
     { line: 'Connected Apps', canBeChosen: false },
     {
       line: 'Claude — used 3 hours ago',
@@ -214,16 +228,57 @@ test.each([
   { status: { state: 'networkDown' } },
   { status: { state: 'apiMismatch', appVersion: 1, bridgeVersion: 2 } },
 ] satisfies { status: AppStatus }[])('outside Linked the menu for $status.state is exactly F003\'s, with no Connected Apps section @TS001', ({ status }) => {
-  // Given the app is not linked, whatever list it last held; when the owner opens the menu.
+  // Given the app is not linked, whatever list and cloud copy (F007) it last held; when the owner opens the menu.
   const { intents } = recordingIntents();
   const view: ConnectedAppsView = { kind: 'loaded', apps: [] };
-  const withSection = menuFor(status, intents, { view, nowMs: Date.now(), ...MENU_DATES });
+  const withSection = menuFor(status, intents, { view, nowMs: Date.now(), ...MENU_DATES }, UP_TO_DATE);
   const f003 = menuFor(status, intents);
 
   // Then it reads exactly as the F003 menu for that state.
   expect(menuLines(withSection.items)).toEqual(menuLines(f003.items));
   expect([withSection.tooltip, withSection.icon]).toEqual([f003.tooltip, f003.icon]);
 });
+
+test.each([
+  {
+    state: 'signed out',
+    status: { state: 'signedOut', reason: 'bridgeEnded' },
+    linesBefore: [
+      { line: 'Signed out', canBeChosen: false },
+      { line: 'The bridge ended this sign-in.', canBeChosen: false },
+      { line: 'Sign In…', canBeChosen: true },
+    ],
+    icon: 'outline',
+  },
+  {
+    state: 'at the redeploy status',
+    status: { state: 'apiMismatch', appVersion: 4, bridgeVersion: 3 },
+    linesBefore: [
+      { line: 'Needs attention: redeploy the bridge', canBeChosen: false },
+      { line: 'App API v4, bridge API v3.', canBeChosen: false },
+    ],
+    icon: 'attention',
+  },
+] satisfies { state: string; status: AppStatus; linesBefore: MenuLine[]; icon: MenuIcon }[])(
+  'while $state with a rebuild unfinished, the menu says it resumes when linked, right after the state\'s lines, and keeps the state\'s icon and tooltip @TS014 @errorPath',
+  ({ status, linesBefore, icon }) => {
+    // Given the app is not linked, with a rebuild unfinished (F007); when the owner opens the menu.
+    const view: ConnectedAppsView = { kind: 'loaded', apps: [] };
+    const menu = menuFor(status, recordingIntents().intents, { view, nowMs: Date.now(), ...MENU_DATES }, { kind: 'unfinished' });
+
+    // Then the line right after the state's action (or its detail line) reads "Rebuild unfinished: resumes when
+    // linked" and cannot be chosen, and a separator follows it; no other cloud-copy line, no "Rebuild Cloud Copy…" and
+    // no "Rebuild Schedule".
+    expect(menuLines(menu.items)).toEqual([
+      ...linesBefore,
+      { line: RESUMES_WHEN_LINKED, canBeChosen: false },
+      { line: '(separator)' },
+      { line: 'Quit iMessage Fire Bridge', canBeChosen: true, shortcut: 'Command+Q' },
+    ]);
+    // And the menu-bar tooltip and icon are the state's own.
+    expect([menu.tooltip, menu.icon]).toEqual([`iMessage Fire Bridge: ${linesBefore[0]?.line}`, icon]);
+  },
+);
 
 /** Intents that record which one the owner chose, by name. */
 function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)[] } {
@@ -234,6 +289,8 @@ function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)
     reopenSignIn: () => chosen.push('reopenSignIn'),
     unlockKeychain: () => chosen.push('unlockKeychain'),
     revoke: () => chosen.push('revoke'),
+    rebuild: () => chosen.push('rebuild'),
+    setRebuildSchedule: () => chosen.push('setRebuildSchedule'),
   };
   return { intents, chosen };
 }

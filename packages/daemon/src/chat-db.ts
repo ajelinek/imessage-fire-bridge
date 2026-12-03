@@ -1,8 +1,8 @@
 // The Mac's Messages database (chat.db), read-only with the built-in node:sqlite, as the spike's chatdb-probe reads it:
-// the highest ROWID, the message rows after a ROWID in ROWID order with their chat and sender handle, each chat's
-// participants, and (F006) the message rows changed (edited, unsent, delivered or read) since a time, in change-time
-// order, and the newest change time. Times become epoch milliseconds here. Nothing here logs: a node:sqlite error
-// message can quote row data, so callers log only its class.
+// the highest ROWID (and, F007, the highest ever issued, and a row's Messages ID), the message rows after a ROWID in
+// ROWID order with their chat and sender handle, each chat's participants, and (F006) the message rows changed (edited,
+// unsent, delivered or read) since a time, in change-time order, and the newest change time. Times become epoch
+// milliseconds here. Nothing here logs: a node:sqlite error message can quote row data, so callers log only its class.
 import { DatabaseSync } from 'node:sqlite';
 
 /** One message row, joined to its chat (null fields when it has no chat link yet) and its handle. */
@@ -110,6 +110,21 @@ export class ChatDb {
   maxRowid(): number {
     const row = this.db.prepare('SELECT COALESCE(MAX(ROWID), 0) AS rowid FROM message').get() as { rowid: number };
     return row.rowid;
+  }
+
+  /**
+   * The highest message ROWID chat.db has ever issued: the message table's sqlite_sequence value (F007), which, unlike
+   * the highest ROWID, never falls when the newest rows are deleted; undefined when it has none.
+   */
+  sequence(): number | undefined {
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").get() === undefined) return undefined;
+    const row = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'message'").get() as { seq: number } | undefined;
+    return row?.seq;
+  }
+
+  /** The Messages ID of the message row with this ROWID (F007), or undefined when there is none. */
+  guidAt(rowid: number): string | undefined {
+    return (this.db.prepare('SELECT guid FROM message WHERE ROWID = ?').get(rowid) as { guid: string } | undefined)?.guid;
   }
 
   /** Up to `limit` message rows with ROWID above `watermark`, in ROWID order. */

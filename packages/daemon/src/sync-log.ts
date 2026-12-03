@@ -1,9 +1,11 @@
-// Message sync's log lines (F005, F006), built for sync.ts to log once the bridge has confirmed the call they belong
-// to, never while a chunk that may be retried is read. They carry counts, ROWIDs and durations only: never text,
-// handles, names, GUIDs or emoji.
-import type { PushMessagesInput, PushMessagesResult } from '../../function/src/router.js';
+// Message sync's log lines (F005-F007), built for sync.ts to log once the bridge has confirmed the call they belong
+// to, never while a chunk that may be retried is read, and for history-state.ts to log at a history load's or rebuild's
+// transitions (F007). They carry counts, ROWIDs, kinds, phases and durations only: never text, handles, names, GUIDs or
+// emoji.
+import { isDocumentId } from '../../function/src/api-contract.js';
+import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import type { ChatDbRow } from './chat-db.js';
-import type { RowTrims, SentRow } from './sync-payload.js';
+import type { LinkedRow, RowTrims, SentRow } from './sync-payload.js';
 
 /** The first and last ROWIDs a call covers. */
 export type RowRange = { firstRowid: number; lastRowid: number };
@@ -27,11 +29,64 @@ export function pushedLine(range: RowRange, input: PushMessagesInput, { dropped 
 }
 
 /**
+ * A confirmed wipe call's line (F007): the documents it deleted, whether the cloud copy is empty now, and how long it
+ * took.
+ */
+export function wipedLine({ deleted, done }: WipeResult, durationMs: number): string {
+  return `message sync wiped: deleted=${deleted} done=${done} in ${durationMs}ms`;
+}
+
+/** A history load's start (F007): its kind (fresh, upgrade, catchup or reload) and the ROWIDs it loads. */
+export function loadStartedLine(kind: string, range: RowRange): string {
+  return `message sync history load started: kind=${kind} ${rowsOf(range)}`;
+}
+
+/** A history load resumed from the watermark file (F007 TS019): its kind, the ROWIDs it loads, and the ROWID saved. */
+export function loadResumedLine(kind: string, range: RowRange, fromRowid: number): string {
+  return `message sync history load resumed: kind=${kind} ${rowsOf(range)} from row ${fromRowid}`;
+}
+
+/** A history load's finish: its kind, the ROWIDs it loaded, and how long it ran in this run. */
+export function loadFinishedLine(kind: string, range: RowRange, durationMs: number): string {
+  return `message sync history load finished: kind=${kind} ${rowsOf(range)} in ${durationMs}ms`;
+}
+
+/** A rebuild's start, in its removing phase. */
+export const REBUILD_STARTED_LINE = 'message sync rebuild started: phase=removing';
+
+/** A rebuild resumed from the watermark file in its removing phase (F007 TS019). */
+export const REBUILD_RESUMED_LINE = 'message sync rebuild resumed: phase=removing';
+
+/** A rebuild's removing phase is done: the documents its wipe calls deleted in this run, and how long it took in it. */
+export function oldCopyRemovedLine(deleted: number, durationMs: number): string {
+  return `message sync rebuild removed the old copy: deleted=${deleted} in ${durationMs}ms`;
+}
+
+/** History moved backwards (F007 TS007): a rebuild is recommended, and a catch-up load starts. */
+export const MOVED_BACK_LINE = 'message sync history moved back: rebuild recommended';
+
+/**
  * A message on no service the cloud copy stores, or a tapback the bridge would refuse, is skipped (the watermark still
  * passes it), so it never holds up later ones; they are counted (none: no line).
  */
 export function skippedLines(count: number, why: string, range: RowRange, kind = 'message'): string[] {
   return count === 0 ? [] : [`message sync skipped ${counted(count, kind, `${kind}s`)} ${why} in ${rowsOf(range)}`];
+}
+
+/**
+ * The linked messages a call covers but does not carry (sync-payload's sentRow gave none for them), so no kind stalls
+ * sync and the watermark passes them all: one whose own Messages ID, or else its chat GUID, the bridge would refuse is
+ * left out, counted by ROWID for each (F007); any other is on no service the cloud copy stores, skipped and counted
+ * (none: no line).
+ */
+export function unsentLines(linked: LinkedRow[], sent: SentRow[], range: RowRange): string[] {
+  const refusedIds: [LinkedRow[], string][] = [
+    [linked.filter(({ guid }) => !isDocumentId(guid)), 'a Messages ID'],
+    [linked.filter(({ guid, chatGuid }) => isDocumentId(guid) && !isDocumentId(chatGuid)), 'a chat ID'],
+  ];
+  const leftOut = refusedIds.flatMap(([refused, id]) => (refused.length === 0 ? [] : [`message sync left out ${counted(refused.length, 'message', 'messages')} with ${id} the bridge would refuse: rows ${rowidsOf(refused)}`]));
+  const refusedCount = refusedIds.reduce((sum, [refused]) => sum + refused.length, 0);
+  return [...skippedLines(linked.length - refusedCount - sent.length, 'with an unknown service', range), ...leftOut];
 }
 
 /**

@@ -73,6 +73,8 @@ export type AlertStandIn = {
   shown: ConfirmAlert[];
   /** The owner chooses this button on the open alert; throws when no open alert has it. */
   choose(button: string): void;
+  /** The owner closes the open alert (presses Escape): it answers, as macOS does, with its cancel button. */
+  close(): void;
 };
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
@@ -221,7 +223,11 @@ export function alertStandIn(): AlertStandIn {
     answer(index);
     answer = undefined;
   }
-  return { confirm, shown, choose };
+  function close(): void {
+    const open = shown.at(-1);
+    choose(open?.buttons[open.cancelId] ?? '');
+  }
+  return { confirm, shown, choose, close };
 }
 
 /** The F002 sign-in for this client: the owner approves on the consent page and the client exchanges its code. */
@@ -401,6 +407,17 @@ export async function expectSignInStartsAgain({ app, browser }: LaunchedApp, ope
   expect(`${consentUrl.origin}${consentUrl.pathname}`).toBe(new URL('/authorize', PUBLIC_BASE_URL).href);
   expectConsentPageShowsAppName(await (await fetch(consentUrl)).text());
   await expect(signingIn).rejects.toThrow('the browser sign-in timed out');
+}
+
+/**
+ * The owner chooses "Sign In…" from the menu and signs in with their Google account on the one page the browser opens
+ * since its first `opensBefore` pages; resolves once the app has acted on the sign-in.
+ */
+export async function signInFromMenu({ app, browser }: LaunchedApp, opensBefore = browser.opened.length): Promise<void> {
+  const signingIn = chooseFromMenu(app, 'Sign In…');
+  const consentUrl = await vi.waitFor(() => onlyPageOpenedAfter(browser, opensBefore), { timeout: UNFINISHED_SIGN_IN_TIMEOUT_MS });
+  await approveOnConsentPage(await (await fetch(consentUrl)).text(), await ownerIdToken());
+  await signingIn;
 }
 
 /** The one page the browser was asked to open after its first `count`; throws unless there is exactly one. */
