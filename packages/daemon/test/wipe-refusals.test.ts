@@ -9,7 +9,7 @@
 import { expect, test } from 'vitest';
 import { jwtPayload, ownerIdToken } from '../../function/test/support.js';
 import { historyLoaded } from './history-support.js';
-import { CLAUDE_CODE_REFUSAL, REVOKED_APP_REFUSAL, VERSION_BELOW_REFUSAL, type Refusal } from './refusal-support.js';
+import { CLAUDE_CODE_REFUSAL, otherAppBeforeLink, REVOKED_APP_REFUSAL, VERSION_BELOW_REFUSAL, type Refusal } from './refusal-support.js';
 import { linkedWithSmallHistory } from './small-history.js';
 import { bridgeLogLinesWithin, bridgeLogSize, CLAUDE_ID, cloudCopy, signIn, syncedWithinBudget } from './support.js';
 import { appTestToken, sendSyncCall, WIPE_PROCEDURE } from './sync-call-record.js';
@@ -29,7 +29,7 @@ test.each(WIPE_REFUSALS)('a wipe call made with $credential is refused as $answe
   // And the app is linked as the owner, and its history load has finished.
   linkedWithSmallHistory(
     { texts: SMALL_HISTORY_TEXTS },
-    async (linked, { claudeCode }) => {
+    async (linked, { claudeCode, otherApp }) => {
       const { mac, jane, keychain } = linked;
       await historyLoaded(linked);
       // And the test records every field of every message and chat in the cloud copy.
@@ -39,7 +39,7 @@ test.each(WIPE_REFUSALS)('a wipe call made with $credential is refused as $answe
       const app = await appTestToken(keychain);
 
       // When the test sends a wipe call with the row's credential.
-      const credential = await credentialFrom({ app, claudeCode });
+      const credential = await credentialFrom({ app, claudeCode, otherApp });
       const logOffset = await bridgeLogSize();
       const response = await sendSyncCall(credential, '', WIPE_PROCEDURE);
 
@@ -58,7 +58,8 @@ test.each(WIPE_REFUSALS)('a wipe call made with $credential is refused as $answe
       const next = mac.messages.write(jane, { text: 'After the refused wipe call' });
       await syncedWithinBudget('messages', next.guid, next.writtenAtMs);
     },
-    // (Claude Code is connected, and holds an access token for the bridge's MCP address, before the app links.)
-    async () => ({ claudeCode: (await signIn(CLAUDE_ID, await ownerIdToken())).access_token }),
+    // (Claude Code is connected, and holds an access token for the bridge's MCP address, and another app signed in for
+    // the bridge's public address, before the app links: so the app is the Mac app.)
+    async () => ({ claudeCode: (await signIn(CLAUDE_ID, await ownerIdToken())).access_token, otherApp: await otherAppBeforeLink() }),
   ),
 );

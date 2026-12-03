@@ -8,8 +8,11 @@
 // messages first, then chats (message-store.ts), and takes no input, so no caller can name another collection. F008 adds
 // a message's attachments: each one's Messages attachment ID, name, MIME type and the caption the Mac made for it (the
 // bridge composes the stored text from the body and the captions, message-store.ts, and never captions); no field
-// carries a file's path, its contents or a captioning command.
-import { initTRPC } from '@trpc/server';
+// carries a file's path, its contents or a captioning command. F009 adds the read namespace: the owner's chats, most
+// recent first (all, or a person's), and a chat's thread, page by page from the cloud copy (message-reads.ts), one-time
+// codes left out. Its procedures are what the MCP read tools call (mcp.ts).
+import type { AuthInfo } from '@modelcontextprotocol/server';
+import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import {
   isDocumentId,
@@ -23,6 +26,7 @@ import {
   MAX_PARTICIPANTS,
   MAX_TEXT_LENGTH,
 } from './api-contract.js';
+import { listChats, readThread } from './message-reads.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
@@ -33,6 +37,8 @@ export type SyncedChat = PushMessagesInput['chats'][number];
 export type SyncedAttachment = NonNullable<SyncedMessage['attachments']>[number];
 export type SyncedUpdate = NonNullable<PushMessagesInput['updates']>[number];
 export type SyncedReaction = NonNullable<PushMessagesInput['reactions']>[number];
+export type ListChatsInput = z.infer<typeof listChatsInput>;
+export type ReadThreadInput = z.infer<typeof readThreadInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -134,6 +140,18 @@ const pushMessagesInput = z
     return items > 0 && items <= MAX_MESSAGES_PER_CALL;
   });
 
+// A page of the read namespace (F009): at most this many chats or messages, this many unless the call asks for fewer.
+const MAX_CHATS_PER_PAGE = 50;
+const CHATS_PER_PAGE = 20;
+const MAX_MESSAGES_PER_PAGE = 100;
+const MESSAGES_PER_PAGE = 50;
+const pageSize = (max: number, size: number) => z.number().int().min(1).max(max).default(size);
+// The chats, most recent first: only those a person (a phone number or email, in any common form) is in, when one is
+// named; the page after the chat `before` (the previous page's nextBefore).
+export const listChatsInput = z.object({ person: handle.optional(), limit: pageSize(MAX_CHATS_PER_PAGE, CHATS_PER_PAGE), before: documentId.optional() });
+// A chat's thread, newest page first: the page before the message `before` (the previous page's nextBefore).
+export const readThreadInput = z.object({ chatGuid: documentId, limit: pageSize(MAX_MESSAGES_PER_PAGE, MESSAGES_PER_PAGE), before: documentId.optional() });
+
 const t = initTRPC.context<Context>().create({
   // Only the code leaves the bridge: a zod issue or a Firestore error can quote the input (text, handles, GUIDs).
   errorFormatter: ({ shape }) => ({ code: shape.code, message: shape.data.code, data: { code: shape.data.code, httpStatus: shape.data.httpStatus } }),
@@ -154,6 +172,23 @@ export const appRouter = t.router({
       return { deleted: messages + chats, done };
     }),
   }),
+  // A read names no other collection than chats and messages; an unknown chat or page start is NOT_FOUND.
+  read: t.router({
+    listChats: t.procedure.input(listChatsInput).query(async ({ input }) => (await listChats(input)) ?? notFound()),
+    thread: t.procedure.input(readThreadInput).query(async ({ input }) => (await readThread(input)) ?? notFound()),
+  }),
 });
+
+/** The procedures' context from a verified access token (the bearer check or the MCP endpoint's ran first). */
+export function contextOf(auth: AuthInfo | undefined): Context {
+  const uid = auth?.extra?.['uid'];
+  const clientId = auth?.clientId;
+  if (typeof uid !== 'string' || clientId === undefined) throw new Error('verified access token has no uid or client id');
+  return { uid, clientId };
+}
+
+function notFound(): never {
+  throw new TRPCError({ code: 'NOT_FOUND' });
+}
 
 export type AppRouter = typeof appRouter;

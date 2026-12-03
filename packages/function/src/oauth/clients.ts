@@ -79,15 +79,17 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
    * self-registration no longer expires, the sign-in is recorded as the client's last consent (lastSeenAt) and
    * last use, a revoked client is signed in again at the token version its code was issued under (never a new
    * one: only a revoke moves it), and a CIMD client is recorded only now, so strangers cannot grow the collection
-   * by pointing /authorize at URLs of their own.
+   * by pointing /authorize at URLs of their own. A sign-in for the base URL also makes the client the Mac app (macApp,
+   * F009); any other sign-in leaves macApp as it is.
    */
-  approvedClientRecord(client: OAuthClientInformationFull, tokenVersion: number): Record<string, unknown> {
+  approvedClientRecord(client: OAuthClientInformationFull, tokenVersion: number, macApp = false): Record<string, unknown> {
     const signedIn = {
       expireAt: FieldValue.delete(),
       revokedAt: FieldValue.delete(),
       tokenVersion,
       lastSeenAt: FieldValue.serverTimestamp(),
       lastUsedAt: FieldValue.serverTimestamp(),
+      ...(macApp ? { macApp: true } : {}),
     };
     if (!isCimdClientId(client.client_id, this.baseUrl)) return signedIn;
     return { ...signedIn, clientId: client.client_id, via: 'cimd', clientName: client.client_name ?? null };
@@ -134,6 +136,12 @@ export function clientsCollection(db: Firestore) {
 /** A client's `oauthClients` record, keyed by a hash of its client_id (CIMD ids are URLs). */
 export function clientRef(db: Firestore, clientId: string) {
   return clientsCollection(db).doc(sha256Hex(clientId));
+}
+
+/** The Admin-only pointer to the Mac app's record, `{ recordId, designatedAt }` (A4): every Mac-app designation reads and
+ * writes it in its transaction, so concurrent designations conflict and retry. Missing until the first Mac-app sign-in. */
+export function macAppPointerRef(db: Firestore) {
+  return db.collection('oauthMeta').doc('macApp');
 }
 
 /** Whether this is the form of a `clientRef` record id (a SHA-256 in hex). */

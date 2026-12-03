@@ -26,6 +26,7 @@ import {
   CLAUDE_CODE_REFUSAL,
   NOT_SIGNED_IN,
   notSignedIn,
+  otherAppBeforeLink,
   REVOKED_APP_REFUSAL,
   VERSION_BELOW_REFUSAL,
   type Refusal,
@@ -66,6 +67,8 @@ test.each(REFUSALS)('a sync call made with $credential is refused as $answer and
   // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
   // And the owner's account exists and is enabled (the suite's emulator owner).
   // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
+  // And another app signed in for the bridge's public address before the app links (so the app is the Mac app).
+  const otherApp = await otherAppBeforeLink();
   // And the app is linked as the owner.
   await withRecordedLinkedApp(async ({ mac, jane, keychain }) => {
     // The app's test token: its access token from the sign-in, re-signed to outlast the scenario.
@@ -80,7 +83,7 @@ test.each(REFUSALS)('a sync call made with $credential is refused as $answer and
     const claudeCode = (await signIn(CLAUDE_ID, await ownerIdToken())).access_token;
 
     // When the test sends a well-formed sync call of a new message in a new chat, with the row's credential.
-    const credential = await credentialFrom({ app, claudeCode });
+    const credential = await credentialFrom({ app, claudeCode, otherApp });
     const logOffset = await bridgeLogSize();
     const response = await sendSyncCall(credential, JSON.stringify(wellFormedSyncCall()));
 

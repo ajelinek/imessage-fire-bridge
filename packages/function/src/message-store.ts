@@ -20,8 +20,8 @@ export type Stored = { stored: number; updated: number; reacted: number; dropped
 export type Wiped = { messages: number; chats: number; done: boolean };
 /** A document's fields, by name. */
 type Fields = Record<string, unknown>;
-/** A reactions entry as the messages document stores it. */
-type StoredReaction = { from: string; type: string; emoji?: string; at: Timestamp };
+/** A reactions entry as the messages document stores it (read back by message-reads.ts). */
+export type StoredReaction = { from: string; type: string; emoji?: string; at: Timestamp };
 /** The call's messages as read (by Messages ID), those it creates, and the fields it changes on stored ones. */
 type Messages = { existing: Map<string, DocumentSnapshot>; created: Map<string, MessageDocument>; changes: Map<string, Fields> };
 

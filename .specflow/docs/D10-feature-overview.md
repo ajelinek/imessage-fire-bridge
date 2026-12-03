@@ -135,7 +135,7 @@ Optionally, the Mac describes attachments in text so agents can find them, witho
 
 _Lets any agent find and read the owner's conversations from anywhere, even while the Mac is asleep._
 
-### 🔵 F009 — Chats, People and Threads
+### 🟢 F009 — Chats, People and Threads
 
 An agent lists recent chats, finds the chats a person is in, and reads a whole thread with names.
 

@@ -1,6 +1,6 @@
 // The Firestore emulator's REST API as the Admin SDK would use it: the bridge's client records (`oauthClients`),
-// outbox and single-use code markers, and plain document writes, listings and deletes, and (F008) the database's
-// collection ids.
+// outbox, single-use code markers and (F009) Mac-app pointer, and plain document writes, listings and deletes, and
+// (F008) the database's collection ids.
 import { createHash } from 'node:crypto';
 import { BRIDGE_DATABASE_ID, PROJECT_ID } from '../src/web-config.js';
 import { jwtPayload } from './token-copies.js';
@@ -18,6 +18,8 @@ export const EMULATOR_OWNER_TOKEN = 'owner';
 export const EMULATOR_OWNER_HEADERS = { authorization: `Bearer ${EMULATOR_OWNER_TOKEN}` };
 // Documents asked for per page of a listing (the emulator may return fewer, with a token for the next page).
 const RECORD_PAGE_SIZE = 1_000;
+// The bridge's Admin-only pointer to the Mac app's record (F009).
+const MAC_APP_POINTER_PATH = 'oauthMeta/macApp';
 // The most writes one commit carries (Firestore's limit).
 const MAX_COMMIT_WRITES = 500;
 
@@ -51,9 +53,12 @@ export async function clearOutbox(): Promise<void> {
   await deleteDocuments(await outboxDocuments());
 }
 
-/** Writes these fields (Firestore REST field values) into a document as the Admin SDK would, creating it if absent; its other fields are kept. */
-export async function writeFirestoreDocument(path: string, fields: FirestoreFields): Promise<void> {
-  const mask = Object.keys(fields).map((field) => `updateMask.fieldPaths=${encodeURIComponent(field)}`);
+/**
+ * Writes these fields (Firestore REST field values) into a document as the Admin SDK would, creating it if absent, and
+ * removes the fields named in `removed`; its other fields are kept.
+ */
+export async function writeFirestoreDocument(path: string, fields: FirestoreFields, removed: string[] = []): Promise<void> {
+  const mask = [...Object.keys(fields), ...removed].map((field) => `updateMask.fieldPaths=${encodeURIComponent(field)}`);
   const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}/${path}?${mask.join('&')}`, {
     method: 'PATCH',
     headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' },
@@ -62,9 +67,12 @@ export async function writeFirestoreDocument(path: string, fields: FirestoreFiel
   if (!response.ok) throw new Error(`firestore emulator write failed: ${response.status}`);
 }
 
-/** Writes these fields (Firestore REST field values) into a client's `oauthClients` record as the Admin SDK would; its other fields are kept. */
-export function writeClientRecord(clientId: string, fields: FirestoreFields): Promise<void> {
-  return writeFirestoreDocument(clientRecordPath(clientId), fields);
+/**
+ * Writes these fields (Firestore REST field values) into a client's `oauthClients` record as the Admin SDK would, and
+ * removes the fields named in `removed`; its other fields are kept.
+ */
+export function writeClientRecord(clientId: string, fields: FirestoreFields, removed: string[] = []): Promise<void> {
+  return writeFirestoreDocument(clientRecordPath(clientId), fields, removed);
 }
 
 /** Deletes every `oauthClients` record, approved or waiting, so a test starts with no connected apps. */
@@ -76,6 +84,16 @@ export async function clearClientRecords(): Promise<void> {
 export async function deletePendingRegistrations(): Promise<void> {
   const now = Date.now();
   await deleteDocuments((await clientRecords()).filter((record) => (timestampMillis(record.fields, 'expireAt') ?? 0) > now));
+}
+
+/** The bridge's pointer to the Mac app's record (F009, oauthMeta/macApp; Firestore REST field values), or undefined if none. */
+export function macAppPointer(): Promise<FirestoreFields | undefined> {
+  return firestoreRecord(MAC_APP_POINTER_PATH);
+}
+
+/** Deletes the Mac-app pointer, as before the first Mac-app sign-in (Firestore deletes a missing document without error). */
+export function deleteMacAppPointer(): Promise<void> {
+  return deleteFirestoreDocument(`${FIRESTORE_EMULATOR_DOCUMENTS}/${MAC_APP_POINTER_PATH}`);
 }
 
 /** The bridge's single-use marker for an authorization code (Firestore REST field values), or undefined if none. */

@@ -41,6 +41,8 @@ type ConsentPageData = {
   disabled?: PageStatus & { error: string; terminal: boolean };
 };
 export type McpEra = 'modern' | 'legacy';
+/** What a tools/call answers: content, structured content, and isError for a tool error. */
+export type ToolResult = Awaited<ReturnType<Client['callTool']>>;
 type RecordedMessage = { headers: Headers; body: unknown };
 /** One HTTP request a client made, to this address, and the response once it arrived. */
 export type HttpExchange = RecordedMessage & { method: string; url: URL; response?: RecordedMessage & { status: number } };
@@ -277,6 +279,12 @@ export function expectNotSignedIn(response: Response): void {
   expect(response.headers.get('www-authenticate')).toContain('invalid_token');
 }
 
+/** Expects a bearer-protected endpoint's refusal of a token the owner revoked: not signed in, saying the owner signed it out. */
+export async function expectSignedOutBearer(response: Response): Promise<void> {
+  expectNotSignedIn(response);
+  expect(((await response.json()) as { error_description?: string }).error_description).toBe(SIGNED_OUT_DESCRIPTION);
+}
+
 /** Expects the MCP endpoint's rejection: the not-signed-in refusal, advertising the resource metadata too. */
 export function expectInvalidToken(response: Response): void {
   expectNotSignedIn(response);
@@ -289,11 +297,16 @@ export async function expectExpiredAfterLifetime(tokens: Tokens): Promise<void> 
   expectInvalidToken(await postMcp(`Bearer ${tokens.access_token}`));
 }
 
-/** Calls an MCP tool over Streamable HTTP with a bearer token, on a fresh client of that era. */
+/** Calls an MCP tool over Streamable HTTP with a bearer token, on a fresh client of that era: its structured content. */
 export async function callTool(accessToken: string, name: string, era: McpEra = 'legacy'): Promise<unknown> {
+  return (await callToolResult(accessToken, name, {}, era)).structuredContent;
+}
+
+/** Calls an MCP tool with these arguments over Streamable HTTP with a bearer token, on a fresh client of that era: its whole result. */
+export async function callToolResult(accessToken: string, name: string, args: Record<string, unknown> = {}, era: McpEra = 'legacy'): Promise<ToolResult> {
   const client = await connectMcp(accessToken, { era });
   try {
-    return (await client.callTool({ name, arguments: {} })).structuredContent;
+    return await client.callTool({ name, arguments: args });
   } finally {
     await client.close();
   }
