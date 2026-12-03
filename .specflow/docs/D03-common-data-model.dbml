@@ -209,6 +209,7 @@ Table oauthClients {
   lastSeenAt timestamp [note: 'The most recent consent-page sign-in (code exchange). Written for CIMD clients since F002 and for every client from F004. Shown as the connected date']
   lastUsedAt timestamp [note: 'Updated at each sign-in and refresh (about hourly in production), to show which apps are active. Older records fall back to lastSeenAt, then createdAt']
   revokedAt timestamp [note: 'Set when the owner revokes the app from the Mac app\'s menu; cleared by the next consent-page sign-in. While set, the app is hidden from the connected-apps list']
+  macApp bool [note: 'F009 (closes A4): true on the one record the owner last approved for the base-URL audience. Base-URL access tokens and refreshes of any other record are refused. Set and cleared only in the code-exchange transaction, through oauthMeta/macApp']
 
   Note: '''
   One app registered to connect, for example Claude, ChatGPT, or the menu-bar app itself. Kept for troubleshooting (which apps
@@ -248,6 +249,18 @@ Table oauthCodes {
   Note: '''
   Single-use marker (F001, 2026-11-30). Redeeming a code create()s this doc; a second redemption fails because the doc
   exists. One write per sign-in. Function only: Security Rules deny all client access.
+  '''
+}
+
+Table oauthMeta {
+  id string [pk, note: '"macApp"']
+  recordId string [not null, note: 'The oauthClients document ID of the current Mac app']
+  designatedAt timestamp [not null]
+
+  Note: '''
+  F009 pointer to the one Mac app. Every base-URL code exchange reads and writes it in its transaction, so concurrent
+  Mac-app sign-ins are serialized: the new record gets macApp = true and the previous one is cleared. Missing = no Mac
+  app yet. Function only: Security Rules deny all client access. The rebuild never touches it.
   '''
 }
 

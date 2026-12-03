@@ -20,7 +20,7 @@ import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
 import { hashClientSecret, isClientRecordId } from './oauth/clients.js';
-import { appRouter, type Context } from './router.js';
+import { appRouter, contextOf, type Context } from './router.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
@@ -152,10 +152,7 @@ function trpcApiVersion(req: Request, res: Response, next: NextFunction): void {
 
 // The procedures' context: the verified access token's owner UID and client (appBearer ran first).
 function createContext({ req }: { req: Request }): Context {
-  const uid = req.auth?.extra?.['uid'];
-  const clientId = req.auth?.clientId;
-  if (typeof uid !== 'string' || clientId === undefined) throw new Error('verified access token has no uid or client id');
-  return { uid, clientId };
+  return contextOf(req.auth);
 }
 
 // A query parameter or header holding an integer, as that number; any other value is left as it is, for

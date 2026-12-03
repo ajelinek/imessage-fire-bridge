@@ -1,10 +1,13 @@
 // The /authorize consent page: shows the requesting app's self-chosen name and the host it returns to
 // before the owner signs in with Google (D04 section 4, D05). Client name and host are rendered
-// HTML-escaped; the script's data is JSON with '<' escaped, so neither can inject markup.
+// HTML-escaped; the script's data is JSON with '<' escaped, so neither can inject markup. F009: a sign-in for the
+// bridge's base URL makes the app the owner's Mac app, so its page warns what that allows and that it signs any other
+// Mac app out.
 import { FIREBASE_CDN_VERSION, WEB_CONFIG } from '../web-config.js';
 import { isFunctionsEmulator } from './clients.js';
 
-export type ConsentPageInput = { pending: string; clientName: string | undefined; redirectUri: string };
+/** `macApp`: the sign-in is for the bridge's base URL, so the app becomes the owner's Mac app. */
+export type ConsentPageInput = { pending: string; clientName: string | undefined; redirectUri: string; macApp: boolean };
 
 /** Sent with the page: the consent page must never be framed (clickjacking). */
 export const CONSENT_PAGE_HEADERS = { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' } as const;
@@ -13,6 +16,8 @@ const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const HOST_NOTE = 'Your approval is sent only to this address.';
 const LOOPBACK_HOST_NOTE = 'An app running on this computer.';
+const MAC_APP_WARNING =
+  '<p class="check mac-app" id="mac-app"><b>This app will act as your Mac app.</b> It can write, change and delete the copy of your messages the bridge keeps, and it receives the texts you send from other apps. Any other Mac app will be signed out.</p>';
 // What the page shows when the bridge refuses the sign-in (these statuses) or Google sign-in refuses a
 // non-owner account. The page's script reads it from its data, so this is the one place it is defined.
 const SIGN_IN_REFUSED = {
@@ -53,6 +58,7 @@ export function consentPage(input: ConsentPageInput): string {
 <div class="row"><dt>Can</dt><dd>Read and search your message history, and send or schedule texts as you.</dd></div>
 <div class="row"><dt>Who can approve</dt><dd>Only the bridge owner's Google account.</dd></div>
 </dl>
+${input.macApp ? MAC_APP_WARNING : ''}
 <p class="check">Don't recognize the address, or didn't just connect an app? Close this tab. Nothing is shared until you sign in.</p>
 <button id="go" type="button" aria-describedby="host">Sign in with Google to approve</button>
 <p id="status" class="status" role="status" tabindex="-1"></p>
@@ -176,6 +182,7 @@ border-bottom:2px solid var(--mark-edge);-webkit-box-decoration-break:clone;box-
 .client.missing{font-style:italic;font-weight:400;color:var(--ink-2)}
 .note{display:block;margin-top:.25rem;font-size:.875rem;color:var(--ink-2)}
 .check{margin:0 0 1.5rem;font-size:.9375rem}
+.mac-app{padding:.625rem .875rem;border-left:4px solid var(--mark-edge);background:var(--mark);color:var(--mark-ink)}
 button{display:block;width:100%;min-height:3rem;padding:.75rem 1rem;border:0;border-radius:6px;
 background:var(--ink);color:var(--paper);font:600 1rem/1.2 var(--sans);cursor:pointer}
 button[hidden]{display:none}

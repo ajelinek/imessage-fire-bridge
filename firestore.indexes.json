@@ -13,6 +13,30 @@
           }
         }
       ]
+    },
+    {
+      "collectionGroup": "messages",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "chatGuid", "order": "ASCENDING" },
+        { "fieldPath": "isOtp", "order": "ASCENDING" },
+        { "fieldPath": "sentAt", "order": "DESCENDING" },
+        { "fieldPath": "__name__", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "chats",
+      "queryScope": "COLLECTION",
+      "multikey": true,
+      "fields": [
+        { "fieldPath": "participantHandles", "order": "ASCENDING" },
+        { "fieldPath": "lastMessageAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "chats",
+      "queryScope": "COLLECTION",
+      "fields": [{ "fieldPath": "lastMessageAt", "order": "DESCENDING" }]
     }
   ],
   "fieldOverrides": []
