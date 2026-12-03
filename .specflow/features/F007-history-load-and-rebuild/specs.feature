@@ -581,7 +581,7 @@ Feature: History Load and Rebuild
     And each answer to the app's wipe calls, as the test stand-in records it, holds only the count deleted and whether it is done
     And neither the app's log, the bridge's log nor any recorded answer contains any part of any sentinel
 
-  @TS019 @edgePath @status_pending
+  @TS019 @edgePath @status_done
   Scenario Outline: <kind> of a sentinel history leaves no text, handle, name, GUID or Messages ID in either log, and its answers carry counts only
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds the sentinel history

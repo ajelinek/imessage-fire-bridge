@@ -41,6 +41,11 @@ export function loadStartedLine(kind: string, range: RowRange): string {
   return `message sync history load started: kind=${kind} ${rowsOf(range)}`;
 }
 
+/** A history load resumed from the watermark file (F007 TS019): its kind, the ROWIDs it loads, and the ROWID saved. */
+export function loadResumedLine(kind: string, range: RowRange, fromRowid: number): string {
+  return `message sync history load resumed: kind=${kind} ${rowsOf(range)} from row ${fromRowid}`;
+}
+
 /** A history load's finish: its kind, the ROWIDs it loaded, and how long it ran in this run. */
 export function loadFinishedLine(kind: string, range: RowRange, durationMs: number): string {
   return `message sync history load finished: kind=${kind} ${rowsOf(range)} in ${durationMs}ms`;
@@ -48,6 +53,9 @@ export function loadFinishedLine(kind: string, range: RowRange, durationMs: numb
 
 /** A rebuild's start, in its removing phase. */
 export const REBUILD_STARTED_LINE = 'message sync rebuild started: phase=removing';
+
+/** A rebuild resumed from the watermark file in its removing phase (F007 TS019). */
+export const REBUILD_RESUMED_LINE = 'message sync rebuild resumed: phase=removing';
 
 /** A rebuild's removing phase is done: the documents its wipe calls deleted in this run, and how long it took in it. */
 export function oldCopyRemovedLine(deleted: number, durationMs: number): string {

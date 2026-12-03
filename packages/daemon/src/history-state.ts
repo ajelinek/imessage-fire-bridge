@@ -18,14 +18,15 @@
 // prompt, the watermark 0 and a catch-up load (nothing is deleted); a fresh load saves the ROWID it has attempted up to
 // before each push call, and a first attempt (above it) that finds messages already stored sets a flag that the load's
 // finish write turns into the prompt. A rebuild clears the prompt. Its fields are ROWIDs, times, counts and flags, with
-// the Messages ID at the watermark (local state, like chat.db itself). It logs a load's start and finish, a rebuild's
-// start and the end of its removing phase, and history moving back, with sync-log.ts's content-free lines (TS008).
+// the Messages ID at the watermark (local state, like chat.db itself). It logs a load's start, resume (TS019) and
+// finish, a rebuild's start, resume in its removing phase (TS019) and the end of its removing phase, and history
+// moving back, with sync-log.ts's content-free lines (TS008).
 import { join } from 'node:path';
 import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import type { ChatDb } from './chat-db.js';
 import { readJsonFile, safeInteger, writeJsonFile } from './json-file.js';
 import type { Logger } from './logger.js';
-import { loadFinishedLine, loadStartedLine, MOVED_BACK_LINE, oldCopyRemovedLine, REBUILD_STARTED_LINE, type RowRange } from './sync-log.js';
+import { loadFinishedLine, loadResumedLine, loadStartedLine, MOVED_BACK_LINE, oldCopyRemovedLine, REBUILD_RESUMED_LINE, REBUILD_STARTED_LINE, type RowRange } from './sync-log.js';
 
 /**
  * What the menu's cloud-copy line shows (F007): a history load's whole percent while one runs; while a rebuild runs,
@@ -149,10 +150,14 @@ export class HistoryState {
     return savedHistory(this.options);
   }
 
-  /** Sync goes on from this saved state as it was read. Returns the watermark. */
+  /**
+   * Sync goes on from this saved state as it was read; a load in progress is logged as resumed from the watermark, or a
+   * rebuild still removing as resumed in that phase (TS019). Returns the watermark.
+   */
   resume(saved: SavedHistory): number {
     const { rowid, watermarkId, load, phase, finishedAt, recommended } = saved;
     this.state = { rowid, watermarkId, load, phase, finishedAt, recommended };
+    if (load !== undefined) this.options.logger?.info(phase === 'wiping' ? REBUILD_RESUMED_LINE : loadResumedLine(load.kind, rangeOf(load), rowid));
     this.unfinished = saved.phase !== undefined;
     this.phaseStartedAtMs = Date.now();
     this.publish();
