@@ -7,13 +7,23 @@
 // while new texts still arrive; the prompt survives a restart, and the owner's rebuild clears it and brings the cloud
 // copy back in line with the Mac. What the menu showed is recorded each time the core publishes a change to the cloud
 // copy (menu-support's recordShown); the cloud copy is compared with the one the fixture's rows should give
-// (HistoryWriter).
+// (HistoryWriter). Deleting the newest texts on "a small history of <n> texts" (small-history.ts), while the app runs
+// and then, with it stopped, the one at its saved position, is no such move: the cloud copy keeps them, the menu stays
+// up to date with no prompt, and the restart starts no load (history-support's afterQuietRestart) (TS017). Nor is a
+// first-run load's push call sent again, after the bridge stored it but its answer was held past the shortened sync
+// call timeout or the app was stopped while it was held (sync-call-record's holdNthAnswer): the retry starts at the
+// held call's lowest ROWID, every message is stored once in ROWID order, and no rebuild is prompted (TS018).
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
-import { chooseRebuildInAlert, expectNewTextSyncedOnce, withHistoryLoaded, type LoadedHistory } from './history-support.js';
+import { afterQuietRestart, chooseRebuildInAlert, expectNewTextSyncedOnce, historyLoaded, withHistoryLoaded, type LoadedHistory } from './history-support.js';
+import { deleteNewestTexts, linkedWithSmallHistory, ROUND_2_CALL_TIMEOUT_MS } from './small-history.js';
 import {
+  caughtUp,
+  clearCloudCopy,
   cloudCopy,
   cloudCopyLineShown,
   cloudCopySectionShown,
+  expectEachStoredOnceInOrder,
   LOADING_LINE,
   menuIconShown,
   menuShown,
@@ -25,13 +35,15 @@ import {
   remainingBudgetMs,
   REMOVING,
   SCHEDULE_ITEM,
+  SYNC_BUDGET_MS,
   UP_TO_DATE,
   waitForMenuLines,
   waitForUpToDate,
+  withCloudCopyReader,
   type LaunchedApp,
   type WrittenMessage,
 } from './support.js';
-import { replaceWatermark, stopAndStart } from './sync-call-record.js';
+import { holdNthAnswer, PUSH_PROCEDURE, replaceWatermark, stopAndStart, type AnswerHold, type RecordedLinkedApp } from './sync-call-record.js';
 
 // From the start after the change, the menu shows the cloud copy up to date within this long; from choosing Rebuild,
 // within the rebuild's.
@@ -44,6 +56,19 @@ const TEST_TIMEOUT_MS = 300_000;
 // The older backup holds only the fixture history's first rows (F007 specs).
 const BACKUP_ROWS = 900;
 const LINKED_TOOLTIP = 'iMessage Fire Bridge: Linked';
+// TS017's small history, how many of its newest texts are deleted while the app runs and, once it is stopped, how many
+// more (the text at the saved position), and the messages the cloud copy then holds: the small history's and the two
+// new texts.
+const SMALL_HISTORY_TEXTS = 500;
+const DELETED_WHILE_RUNNING = 3;
+const DELETED_WHILE_STOPPED = 1;
+const STORED_AFTER_RESTART = SMALL_HISTORY_TEXTS + 2;
+// Linking, the small history's load, the restart's 10 quiet seconds and the texts around it, with room to spare.
+const DELETE_TEST_TIMEOUT_MS = 120_000;
+// TS018: the push call of the small history's first-run load whose answer is held, and how long past the shortened sync
+// call timeout (small-history.ts) the answer is held; the test's time limit is TS017's.
+const HELD_PUSH_CALL = 2;
+const PAST_TIMEOUT_MS = 1_000;
 const PROMPTED_TOOLTIP = 'iMessage Fire Bridge: Linked, rebuild recommended';
 // The menu's lines after the first separator while the rebuild is recommended and the cloud copy is up to date.
 const PROMPTED_SECTION = [
@@ -149,6 +174,134 @@ test.each(MOVED_HISTORIES)(
         },
       );
     }),
+);
+
+test(
+  "deleting the newest messages on the Mac, including the one at the app's saved position, prompts no rebuild and starts no load, and sync carries on @TS017 @edgePath",
+  { timeout: DELETE_TEST_TIMEOUT_MS },
+  () =>
+    // Given the bridge is running on the emulator suite behind its public address.
+    // And the Mac's Messages database holds a small history of 500 texts.
+    // And the app is linked as the owner, and its history load has finished.
+    linkedWithSmallHistory(
+      { texts: SMALL_HISTORY_TEXTS },
+      async (linked, { history }) => {
+        const { launched, keychain, options, syncCalls, mac, jane } = linked;
+        await historyLoaded(linked);
+        const shown = recordShown(launched.app, shownMenu);
+        // When the newest 3 texts are deleted from the Mac's Messages database.
+        const deleted = deleteNewestTexts(history, mac.messages, DELETED_WHILE_RUNNING);
+        // And "+15551234567" texts the owner "After the delete".
+        // Then within 5 seconds the cloud copy holds "After the delete" exactly once.
+        await expectNewTextSyncedOnce({ history, jane }, 'After the delete');
+        // And the cloud copy still holds the 3 deleted texts.
+        const stored = await cloudCopy('messages');
+        expect(deleted.filter(({ guid }) => !stored.has(guid))).toEqual([]);
+        // And the cloud-copy lines the menu showed since the delete are only "Cloud copy up to date", and the menu shows
+        // no rebuild prompt, with the solid envelope.
+        expect(shown.filter(({ line, prompted }) => line !== UP_TO_DATE || prompted)).toEqual([]);
+        expect([rebuildPromptShown(launched.app), menuIconShown(launched.app)]).toEqual([false, 'solid']);
+        // When the app's main process is stopped.
+        // And the newest 1 text, "After the delete", is deleted from the Mac's Messages database.
+        // And the app's main process is started again.
+        // Then 10 seconds after the menu shows "Linked" again, the cloud-copy lines the menu showed since the start are
+        // only "Cloud copy up to date".
+        // And the app has made no push call since the start.
+        await afterQuietRestart(
+          { launched, keychain, options },
+          syncCalls,
+          async ({ app }) => {
+            // And the menu shows no rebuild prompt, with the solid envelope and the tooltip "iMessage Fire Bridge: Linked".
+            expect([rebuildPromptShown(app), menuIconShown(app), menuShown(app).tooltip]).toEqual([false, 'solid', LINKED_TOOLTIP]);
+            // When "+15551234567" texts the owner "After the restart".
+            // Then within 5 seconds the cloud copy holds "After the restart" exactly once, and the cloud copy holds
+            // exactly 502 messages.
+            await expectNewTextSyncedOnce({ history, jane }, 'After the restart');
+            expect((await cloudCopy('messages')).size).toBe(STORED_AFTER_RESTART);
+            // And the menu still shows no rebuild prompt.
+            expect(rebuildPromptShown(app)).toBe(false);
+          },
+          () => void deleteNewestTexts(history, mac.messages, DELETED_WHILE_STOPPED),
+        );
+      },
+      () => ({}),
+    ),
+);
+
+/**
+ * One of TS018's Examples: its cause, and its event once the stand-in keeps the held push call's answer, after which
+ * the steps go on with the app as it then runs (the restarted one, when the event restarts it).
+ */
+type ResentPush = { cause: string; event(linked: RecordedLinkedApp, held: AnswerHold, next: (launched: LaunchedApp) => Promise<void>): Promise<void> };
+
+const RESENT_PUSHES: ResentPush[] = [
+  {
+    cause: 'its answer timed out',
+    // That answer is held past the sync call timeout, and then released.
+    event: async ({ launched }, held, next) => {
+      await held.reached;
+      await delay(ROUND_2_CALL_TIMEOUT_MS + PAST_TIMEOUT_MS);
+      held.release();
+      await next(launched);
+    },
+  },
+  {
+    cause: 'the app stopped before it saved the answer',
+    // The app's main process is stopped while that answer is held, and then started again.
+    event: async ({ launched, keychain, options }, held, next) => {
+      await held.reached;
+      await stopAndStart({ launched, keychain, options }, { whilePaused: () => Promise.resolve(held.release()), resumed: (_resumedAtMs, restarted) => next(restarted) });
+    },
+  },
+];
+
+test.each(RESENT_PUSHES)(
+  'a first-run load whose push call is sent again after $cause stores every message once and prompts no rebuild @TS018 @edgePath',
+  { timeout: DELETE_TEST_TIMEOUT_MS },
+  async ({ event }) => {
+    // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
+    await clearCloudCopy();
+    // And the Mac's Messages database holds a small history of 500 texts.
+    // And a test reader is watching the cloud copy.
+    // And the bridge's answer to the app's 2nd push call will be held.
+    // When the owner links the app to the bridge.
+    await withCloudCopyReader((reader) =>
+      linkedWithSmallHistory<{ held: AnswerHold }>(
+        { texts: SMALL_HISTORY_TEXTS },
+        (linked, { history, held }) =>
+          // And <event>.
+          event(linked, held, async (launched) => {
+            const { app } = launched;
+            // Then within 60 seconds the menu shows "Cloud copy up to date".
+            await waitForUpToDate(app, CATCH_UP_BUDGET_MS);
+            // And the cloud copy matches the Mac's Messages database.
+            const messages = await caughtUp(reader, history.texts, Date.now(), SYNC_BUDGET_MS);
+            await history.expectCloudCopyMatches();
+            // And the app's next push call after the held one carried, first, the lowest ROWID the held call carried.
+            const pushes = linked.syncCalls.calls.filter(({ procedure }) => procedure === PUSH_PROCEDURE);
+            expect(pushes[HELD_PUSH_CALL]?.rowids[0]).toBe(Math.min(...(pushes[HELD_PUSH_CALL - 1]?.rowids ?? [])));
+            // And at no point did the test reader see a message stored without every message of a lower ROWID.
+            expectEachStoredOnceInOrder(reader, messages, history.texts);
+            // And the menu shows no rebuild prompt, with the solid envelope.
+            expect([rebuildPromptShown(app), menuIconShown(app)]).toEqual([false, 'solid']);
+            // When the app is restarted.
+            await stopAndStart(
+              { launched, keychain: linked.keychain, options: linked.options },
+              {
+                whilePaused: () => Promise.resolve(),
+                resumed: async (_restartedAtMs, again) => {
+                  // Then once the menu shows "Linked" again, it shows "Cloud copy up to date" and no rebuild prompt.
+                  await waitForMenuLines(again.app, ['Linked']);
+                  await vi.waitFor(() => expect([cloudCopyLineShown(again.app), rebuildPromptShown(again.app)]).toEqual([UP_TO_DATE, false]), { timeout: SECTION_WAIT_MS, interval: 50 });
+                },
+              },
+            );
+          }),
+        (_app, syncCalls) => ({ held: holdNthAnswer(syncCalls, PUSH_PROCEDURE, HELD_PUSH_CALL) }),
+        { callTimeoutMs: ROUND_2_CALL_TIMEOUT_MS },
+      ),
+    );
+  },
 );
 
 /**

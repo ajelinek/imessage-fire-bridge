@@ -4,8 +4,9 @@
 // Written through history-support's HistoryWriter, which keeps the cloud copy they should give; each text can be given
 // its own text or Messages ID, an inline reply naming an earlier text, or no chat link (skipped by a load, so not
 // expected stored). With renames first (TS013), the texts are in the group "Hiking Crew" instead, after that many group
-// renames (system rows the app sends nothing for). Also round 2's check that a rebuild's wipe calls all came before its
-// first push call (TS012, TS014). Kept apart from history-support.ts, which is near its size limit.
+// renames (system rows the app sends nothing for). Also the deletion of the newest texts written (TS009, TS017), and
+// round 2's check that a rebuild's wipe calls all came before its first push call (TS012, TS014). Kept apart from
+// history-support.ts, which is near its size limit.
 import { expect } from 'vitest';
 import { GROUP_MEMBER, JANE, MINUTE_MS } from './support.js';
 import { HIKING_CREW, linkedWithHistory, type FixtureHistory, type HistoryText, type HistoryWriter, type WrittenHistory } from './history-support.js';
@@ -13,6 +14,9 @@ import type { BridgeApp } from '../src/app.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import { isWipeCall, PUSH_PROCEDURE, type RecordedLinkedApp, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
 import type { FixtureChat, FixtureMessages, WrittenMessage } from './sync-support.js';
+
+/** F007 specs header: the sync call timeout (F005's 60 seconds) shortened to 5 seconds for TS012 and TS018. */
+export const ROUND_2_CALL_TIMEOUT_MS = 5_000;
 
 /**
  * What a scenario changes about the nth text of a small history (1 for the first), given the texts written before it
@@ -48,6 +52,17 @@ export function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessag
     return { renames: renamed, written: rows };
   });
   return { chats: [chat], messages: history.texts, written, renames };
+}
+
+/**
+ * The newest `count` texts the writer wrote are deleted from the Mac's Messages database in one transaction (their rows
+ * and chat links go; its message sequence value is left as is), through the writer, so they are no longer expected.
+ * Gives the deleted texts.
+ */
+export function deleteNewestTexts(history: HistoryWriter, fixture: FixtureMessages, count: number): WrittenMessage[] {
+  const newest = history.texts.slice(-count);
+  fixture.transaction(() => newest.forEach((text) => history.delete(text)));
+  return newest;
 }
 
 /** All of the rebuild's wipe calls (these calls, from when Rebuild was chosen) came before its first push call. */

@@ -45,6 +45,7 @@ import {
   UP_TO_DATE,
   waitForUpToDate,
   type AlertStandIn,
+  type LaunchedApp,
 } from './support.js';
 import type { BridgeApp } from '../src/app.js';
 import type { MessageSyncPaths } from '../src/sync.js';
@@ -477,20 +478,25 @@ export function linkedWithFixtureHistory<Extra extends object>(
 }
 
 /**
- * The app is restarted: 10 seconds after the menu shows "Linked" again, the cloud-copy lines the menu showed since the
- * restart are only "Cloud copy up to date", and the app has made no push call since the restart (a finished load is
- * not rerun); then the next steps run while the restarted app runs.
+ * The app is restarted (making the scenario's change, if any, while it is stopped): 10 seconds after the menu shows
+ * "Linked" again, the cloud-copy lines the menu showed since the restart are only "Cloud copy up to date", and the app
+ * has made no push call since the restart (a finished load is not rerun); then the next steps run on the restarted app.
  */
-export async function afterQuietRestart(restart: Parameters<typeof stopAndStart>[0], syncCalls: SyncCallRecord, next: () => Promise<void>): Promise<void> {
+export async function afterQuietRestart(
+  restart: Parameters<typeof stopAndStart>[0],
+  syncCalls: SyncCallRecord,
+  next: (restarted: LaunchedApp) => Promise<void>,
+  whilePaused: () => void = () => undefined,
+): Promise<void> {
   let lines: (string | undefined)[] = [];
   await stopAndStart(restart, {
-    whilePaused: () => Promise.resolve(),
+    whilePaused: () => Promise.resolve(whilePaused()),
     beforeStart: ({ app }) => (lines = recordCloudCopyLines(app)),
     resumed: async (restartedAtMs, restarted) => {
       await tenSecondsAfterLinked(restarted);
       expect(lines).toEqual([UP_TO_DATE]);
       expect(syncCalls.calls.filter(({ atMs }) => atMs >= restartedAtMs)).toEqual([]);
-      await next();
+      await next(restarted);
     },
   });
 }

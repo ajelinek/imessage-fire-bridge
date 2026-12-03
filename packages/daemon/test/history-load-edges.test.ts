@@ -15,7 +15,7 @@ import { expect, test } from 'vitest';
 import { MAX_DOCUMENT_ID_LENGTH } from '../../function/src/api-contract.js';
 import { afterQuietRestart } from './history-support.js';
 import { runsFoundIn, SENTINEL_RUN, twoByteId } from './sentinels.js';
-import { linkedWithSmallHistory } from './small-history.js';
+import { deleteNewestTexts, linkedWithSmallHistory } from './small-history.js';
 import {
   bridgeLogSize,
   caughtUp,
@@ -72,7 +72,7 @@ test(
           // And the newest 2 texts are deleted from the Mac's Messages database while the bridge's answer to the app's
           // 1st push call is held, and that answer is then released.
           await firstAnswer.reached;
-          mac.messages.transaction(() => fixture.written.slice(-DELETED_NEWEST).forEach((text) => history.delete(text)));
+          deleteNewestTexts(history, mac.messages, DELETED_NEWEST);
           firstAnswer.release();
 
           // Then within 30 seconds the menu shows "Cloud copy up to date".

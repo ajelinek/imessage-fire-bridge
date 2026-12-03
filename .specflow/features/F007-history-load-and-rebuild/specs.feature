@@ -523,7 +523,7 @@ Feature: History Load and Rebuild
       | the newest message is a different one, as on a new Mac       | the Mac's Messages database's newest row is replaced, at the same ROWID, by a text "Different message" from "+15551234567" with a new Messages ID   | the menu showed the rebuild prompt on every cloud-copy line from the first "Loading history… <p>%" line onward, and the cloud copy holds "Different message" |
       | the app is installed afresh on a Mac whose history is already in the cloud copy | there is no watermark file                                                                                        | the menu showed no rebuild prompt until "Cloud copy up to date", and shows it from then on           |
 
-  @TS017 @edgePath @status_pending
+  @TS017 @edgePath @status_done
   Scenario: Deleting the newest messages on the Mac, including the one at the app's saved position, prompts no rebuild and starts no load, and sync carries on
     Given the bridge is running on the emulator suite behind its public address
     And the Mac's Messages database holds a small history of 500 texts
@@ -543,7 +543,7 @@ Feature: History Load and Rebuild
     Then within 5 seconds the cloud copy holds "After the restart" exactly once, and the cloud copy holds exactly 502 messages
     And the menu still shows no rebuild prompt
 
-  @TS018 @edgePath @status_pending
+  @TS018 @edgePath @status_done
   Scenario Outline: A first-run load whose push call is sent again after <cause> stores every message once and prompts no rebuild
     Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy
     And the Mac's Messages database holds a small history of 500 texts

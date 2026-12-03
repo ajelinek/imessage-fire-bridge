@@ -23,7 +23,7 @@ import {
   writeForgedMessage,
   writeOtherRecords,
 } from './history-support.js';
-import { expectWipesBeforePushes, linkedWithSmallHistory } from './small-history.js';
+import { expectWipesBeforePushes, linkedWithSmallHistory, ROUND_2_CALL_TIMEOUT_MS } from './small-history.js';
 import {
   cloudCopy,
   cloudCopyLineShown,
@@ -52,8 +52,6 @@ import {
 } from './sync-call-record.js';
 
 const SMALL_HISTORY_TEXTS = 500;
-// "The sync call timeout", shortened to 5 seconds for TS012.
-const CALL_TIMEOUT_MS = 5_000;
 // The bridge fails or holds the app's sync calls from the rebuild's 2nd call of the failing kind on.
 const FAILING_FROM = 2;
 // From choosing Rebuild, the menu says the rebuild is unfinished within this long, and still does this long after.
@@ -151,7 +149,7 @@ test.each(FAILURES)(
         await expectNewTextSyncedOnce({ history, jane }, 'After the rebuild');
       },
       () => ({}),
-      { callTimeoutMs: CALL_TIMEOUT_MS },
+      { callTimeoutMs: ROUND_2_CALL_TIMEOUT_MS },
     ),
 );
 
