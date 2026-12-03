@@ -7,11 +7,14 @@
 // (TS009). A text whose own Messages ID is over the bridge's 1,500-byte limit (a two-byte ID, sentinels.ts) is left out
 // and counted by ROWID, so the load carries on, and a reply naming it is stored without it; the same over-long ID sent
 // straight to the bridge (sync-call-record's well-formed call, with the app's test token) is refused before any write,
-// while an ID of exactly 1,500 bytes is stored (TS010). The cloud copy is read as an administrator and compared with
+// while an ID of exactly 1,500 bytes is stored (TS010); a text in a chat whose chat GUID is over 1,500 bytes is left out
+// and counted the same way. A Messages folder watch that failed at start (the folder set aside while the app links) is
+// set again on a later pass, so a new text is stored well before the safety poll. The cloud copy is read as an administrator and compared with
 // the cloud copy the rows still in chat.db should give (HistoryWriter), and a test reader on it checks that no message
 // was stored ahead of a lower ROWID.
+import { renameSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { MAX_DOCUMENT_ID_LENGTH } from '../../function/src/api-contract.js';
 import { afterQuietRestart } from './history-support.js';
 import { runsFoundIn, SENTINEL_RUN, twoByteId } from './sentinels.js';
@@ -23,6 +26,7 @@ import {
   cloudCopy,
   expectEachStoredOnceInOrder,
   expectNoSecretRunsInLogs,
+  LOG_WAIT_MS,
   menuLinesShown,
   REBUILD_PROMPT,
   remainingBudgetMs,
@@ -31,7 +35,7 @@ import {
   withCloudCopyReader,
   type WrittenMessage,
 } from './support.js';
-import { appTestCredential, expectNotPushed, holdNthAnswer, PUSH_PROCEDURE, sendSyncCall, wellFormedSyncCall, type AnswerHold } from './sync-call-record.js';
+import { appTestCredential, expectNotPushed, holdNthAnswer, PUSH_PROCEDURE, sendSyncCall, wellFormedSyncCall, withRecordedLinkedApp, type AnswerHold } from './sync-call-record.js';
 
 // The small history's texts, the one written with no chat link (by its place, 1 for the first), and how many of the
 // newest are deleted while the load runs (TS009).
@@ -54,6 +58,8 @@ const LONG_ID_CHARACTERS = 1_000;
 // The longest two-byte ID the bridge takes as a Messages ID (750 characters, 1,500 bytes), and one character more.
 const LONGEST_ID_CHARACTERS = MAX_DOCUMENT_ID_LENGTH / 2;
 const REFUSED_ID_CHARACTERS = LONGEST_ID_CHARACTERS + 1;
+// Where the Messages folder waits while it is not there (the folder watch test).
+const SET_ASIDE = '.set-aside';
 
 test(
   'a history load over a text Messages never filed under a chat, whose newest texts are deleted while it runs, finishes promptly with everything else stored, and new texts still wait for their chat link @TS009 @edgePath',
@@ -187,6 +193,72 @@ test(
           expect(reader.added.get(afterLoad.guid)).toBe(1);
         },
         () => ({}),
+      ),
+    );
+  },
+);
+
+test(
+  'a history load over a text in a chat whose chat GUID is over 1,500 bytes but within 1,500 UTF-16 units leaves that message out, counts it and finishes @TS010 @edgePath',
+  { timeout: TEST_TIMEOUT_MS },
+  async () => {
+    // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
+    await clearCloudCopy();
+    const identifier = twoByteId(REFUSED_ID_CHARACTERS);
+    const logOffset = await bridgeLogSize();
+    await withCloudCopyReader((reader) =>
+      // And the Mac's Messages database holds a small history of 300 texts, the 100th of them in a group whose chat
+      // identifier is a two-byte ID of 751 characters (a chat GUID of 1,513 bytes, 762 UTF-16 units).
+      // When the owner links the app to the bridge.
+      linkedWithSmallHistory(
+        { texts: LONG_ID_HISTORY_TEXTS, refusedChat: { nth: LONG_ID_TEXT, identifier } },
+        async ({ launched }, { history, fixture }) => {
+          // Then within 30 seconds the menu shows "Cloud copy up to date".
+          await waitForUpToDate(launched.app, LOAD_BUDGET_MS);
+          // And the cloud copy holds the other 299 texts, each exactly once under its Messages ID, and not that text.
+          const refusedText = fixture.written[LONG_ID_TEXT - 1] as WrittenMessage;
+          expect(history.texts).toHaveLength(LONG_ID_HISTORY_TEXTS - 1);
+          const messages = await caughtUp(reader, history.texts, Date.now(), SYNC_BUDGET_MS);
+          expectEachStoredOnceInOrder(reader, messages, history.texts);
+          expect(messages.has(refusedText.guid)).toBe(false);
+          // And the app's log holds a line counting 1 message left out, with its ROWID.
+          expect(launched.logs).toContain(`message sync left out 1 message with a chat ID the bridge would refuse: rows ${refusedText.rowid}`);
+          // And neither the app's log nor the bridge's log contains any part of that chat GUID.
+          await expectNoSecretRunsInLogs(launched.logs, logOffset, [identifier]);
+        },
+        () => ({}),
+      ),
+    );
+  },
+);
+
+test(
+  'a Messages folder watch that fails at start is set again on a later pass, so a new text is stored promptly once the folder is there @edgePath',
+  { timeout: TEST_TIMEOUT_MS },
+  async () => {
+    let messagesDir = '';
+    await withCloudCopyReader((reader) =>
+      withRecordedLinkedApp(
+        async ({ mac, jane, launched }) => {
+          // Then the app's log holds a failure watching the Messages folder.
+          await vi.waitFor(() => expect(launched.logs).toContainEqual(expect.stringContaining('watching the Messages folder failed')), { timeout: LOG_WAIT_MS });
+          // When the Messages folder is there again.
+          renameSync(`${messagesDir}${SET_ASIDE}`, messagesDir);
+          // Then within 30 seconds the menu shows "Cloud copy up to date" (a retried pass).
+          await waitForUpToDate(launched.app, LOAD_BUDGET_MS);
+          // When "+15551234567" texts the owner "After the folder is back".
+          const afterFolder = mac.messages.write(jane, { text: 'After the folder is back' });
+          // Then within 5 seconds (the safety poll is 10 minutes) the cloud copy holds it exactly once.
+          await caughtUp(reader, [afterFolder], afterFolder.writtenAtMs, SYNC_BUDGET_MS);
+          expect(reader.added.get(afterFolder.guid)).toBe(1);
+        },
+        {},
+        {},
+        // Given the Mac's Messages folder is not there when the owner links the app (it is set aside).
+        (mac) => {
+          messagesDir = mac.appOptions.messageSync.messagesDir;
+          renameSync(messagesDir, `${messagesDir}${SET_ASIDE}`);
+        },
       ),
     );
   },

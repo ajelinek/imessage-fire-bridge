@@ -2,8 +2,8 @@
 // reaction on its message (F006), and one sync call's input (sync.pushMessages) of messages, their chats and those
 // reactions, or (F006, sync-changes.ts) of updates to stored messages (edits, unsends and receipts), within the call
 // body's byte limit, within the bridge's insert limits (Q1: a handle it would refuse is left out, a name over its limit
-// is cut, a chat keeps its first participants, each counted for the log; F007: a message whose own Messages ID it would
-// refuse is left out). Nothing here logs.
+// is cut, a chat keeps its first participants, each counted for the log; F007: a message whose own Messages ID or chat
+// GUID it would refuse is left out). Nothing here logs.
 import { isDocumentId, MAX_EMOJI_LENGTH, MAX_HANDLE_LENGTH, MAX_NAME_LENGTH, MAX_PARTICIPANTS, MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
@@ -267,13 +267,13 @@ export function isLinked<Row extends ChatDbRow>(row: Row): row is Row & LinkedRo
 
 /**
  * The row with its stored services, or undefined for a row on no service the cloud copy stores (skipped) or one whose
- * own Messages ID the bridge would refuse as a document id (left out, F007: so it never stalls sync). A message's
- * service: an SMS in a group chat or with an attachment is an MMS.
+ * own Messages ID or chat GUID the bridge would refuse as a document id (left out, F007: so it never stalls sync). A
+ * message's service: an SMS in a group chat or with an attachment is an MMS.
  */
 export function sentRow(row: LinkedRow): SentRow | undefined {
   const service = storedService(row);
   const chatStoredService = storedService(row, true);
-  if (service === undefined || chatStoredService === undefined || !isDocumentId(row.guid)) return undefined;
+  if (service === undefined || chatStoredService === undefined || !isDocumentId(row.guid) || !isDocumentId(row.chatGuid)) return undefined;
   const isMms = service === 'SMS' && (row.chatStyle === GROUP_STYLE || row.hasAttachments !== 0);
   return { ...row, messageService: isMms ? 'MMS' : service, chatStoredService, ...messageText(row), ...replyLink(row) };
 }

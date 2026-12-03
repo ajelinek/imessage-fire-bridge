@@ -1,11 +1,12 @@
 // Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's cloud
 // copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming Linked)
-// and waking from sleep; while the Mac sleeps the watch and poll are held. One pass runs at a time; a trigger during a
+// and waking from sleep (a folder watch that failed at start is set again by a later pass, F007); while the Mac sleeps
+// the watch and poll are held. One pass runs at a time; a trigger during a
 // pass queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a
 // confirmed call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is
 // abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
 // the watermark in ROWID order, skips system rows, attached rows other than tapbacks, rows on no service it knows and
-// rows with a Messages ID the bridge refuses (F007) (the watermark passes them), stops before a message with no chat
+// rows with a Messages ID or chat GUID the bridge refuses (F007) (the watermark passes them), stops before a message with no chat
 // link yet (retried later; skipped and counted after waiting 2 minutes), and sends the rest with their chats (each
 // tapback as a reaction, F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
 // the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
@@ -149,7 +150,7 @@ export class MessageSync {
   start(): void {
     const watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
     this.options.logger.info(`message sync started after ROWID ${watermark ?? '-'}`);
-    this.attempt('watching the Messages folder', () => this.watchMessages());
+    this.ensureMessagesWatch();
     this.pollTimer = setInterval(() => this.trigger(), this.options.pollMs ?? SAFETY_POLL_MS);
     this.options.power?.on('suspend', this.suspend);
     this.options.power?.on('resume', this.resume);
@@ -209,10 +210,11 @@ export class MessageSync {
     }
   }
 
-  // A rebuild asked for, or one the schedule says is due (with no alert), starts, and while its wipe is pending, only
-  // wipe calls are made; then the moved-backwards check, the new rows, then the changes, unless the calls before did
-  // not all go through or sync stopped meanwhile.
+  // A Messages folder watch that failed at start is set again (F007 Q7). A rebuild asked for, or one the schedule says
+  // is due (with no alert), starts, and while its wipe is pending, only wipe calls are made; then the moved-backwards
+  // check, the new rows, then the changes, unless the calls before did not all go through or sync stopped meanwhile.
   private async pass(): Promise<Outcome> {
+    this.ensureMessagesWatch();
     if (this.rebuildAsked || this.history.rebuildDue(this.options.rebuildDue)) this.startRebuild();
     const wiped = await this.wipeCopy();
     if (wiped !== 'confirmed' || this.history.wiping) return wiped;
@@ -408,6 +410,12 @@ export class MessageSync {
     });
   }
 
+  // Watches the Messages folder unless it is watched already (or sync stopped): at start, and again on a later pass
+  // when that failed (F007 Q7); a failure is logged.
+  private ensureMessagesWatch(): void {
+    if (!this.stopped && !this.watchers.has(this.options.messagesDir)) this.attempt('watching the Messages folder', () => this.watchMessages());
+  }
+
   // The folder's watch (FSEvents) sees chat.db and its WAL created or replaced, but not written in place while held
   // open, as Messages holds them; a watch on each file (kqueue) sees every write, and is set again when the file is
   // created or replaced.
@@ -442,7 +450,8 @@ export class MessageSync {
     this.debounceTimer = setTimeout(() => this.trigger(), DEBOUNCE_MS);
   }
 
-  // A start step that fails is logged; the safety poll and later passes carry on without it.
+  // A start step that fails is logged; the safety poll and later passes carry on without it (a later pass sets a failed
+  // folder watch again).
   private attempt<T>(action: string, step: () => T): T | undefined {
     try {
       return step();

@@ -5,7 +5,7 @@
 import { isDocumentId } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
 import type { ChatDbRow } from './chat-db.js';
-import type { RowTrims, SentRow } from './sync-payload.js';
+import type { LinkedRow, RowTrims, SentRow } from './sync-payload.js';
 
 /** The first and last ROWIDs a call covers. */
 export type RowRange = { firstRowid: number; lastRowid: number };
@@ -74,14 +74,19 @@ export function skippedLines(count: number, why: string, range: RowRange, kind =
 }
 
 /**
- * The linked messages a call covers but does not carry (sync-payload's sentRow gave none for them), so neither kind
- * stalls sync and the watermark passes both: one whose own Messages ID the bridge would refuse is left out, counted by
- * ROWID (F007); any other is on no service the cloud copy stores, skipped and counted (none: no line).
+ * The linked messages a call covers but does not carry (sync-payload's sentRow gave none for them), so no kind stalls
+ * sync and the watermark passes them all: one whose own Messages ID, or else its chat GUID, the bridge would refuse is
+ * left out, counted by ROWID for each (F007); any other is on no service the cloud copy stores, skipped and counted
+ * (none: no line).
  */
-export function unsentLines(linked: ChatDbRow[], sent: SentRow[], range: RowRange): string[] {
-  const refused = linked.filter(({ guid }) => !isDocumentId(guid));
-  const leftOut = refused.length === 0 ? [] : [`message sync left out ${counted(refused.length, 'message', 'messages')} with a Messages ID the bridge would refuse: rows ${rowidsOf(refused)}`];
-  return [...skippedLines(linked.length - refused.length - sent.length, 'with an unknown service', range), ...leftOut];
+export function unsentLines(linked: LinkedRow[], sent: SentRow[], range: RowRange): string[] {
+  const refusedIds: [LinkedRow[], string][] = [
+    [linked.filter(({ guid }) => !isDocumentId(guid)), 'a Messages ID'],
+    [linked.filter(({ guid, chatGuid }) => isDocumentId(guid) && !isDocumentId(chatGuid)), 'a chat ID'],
+  ];
+  const leftOut = refusedIds.flatMap(([refused, id]) => (refused.length === 0 ? [] : [`message sync left out ${counted(refused.length, 'message', 'messages')} with ${id} the bridge would refuse: rows ${rowidsOf(refused)}`]));
+  const refusedCount = refusedIds.reduce((sum, [refused]) => sum + refused.length, 0);
+  return [...skippedLines(linked.length - refusedCount - sent.length, 'with an unknown service', range), ...leftOut];
 }
 
 /**

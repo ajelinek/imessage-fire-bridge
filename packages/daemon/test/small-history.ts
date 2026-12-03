@@ -4,7 +4,8 @@
 // Written through history-support's HistoryWriter, which keeps the cloud copy they should give; each text can be given
 // its own text or Messages ID, an inline reply naming an earlier text, or no chat link (skipped by a load, so not
 // expected stored). With renames first (TS013), the texts are in the group "Hiking Crew" instead, after that many group
-// renames (system rows the app sends nothing for). Also the deletion of the newest texts written (TS009, TS017), and
+// renames (system rows the app sends nothing for); one text can be put in a group whose chat GUID the bridge would
+// refuse (not expected stored). Also the deletion of the newest texts written (TS009, TS017), and
 // round 2's check that a rebuild's wipe calls all came before its first push call (TS012, TS014). Kept apart from
 // history-support.ts, which is near its size limit.
 import { expect } from 'vitest';
@@ -25,9 +26,11 @@ export const ROUND_2_CALL_TIMEOUT_MS = 5_000;
 export type SmallHistoryText = (nth: number, before: WrittenMessage[]) => Partial<HistoryText>;
 /**
  * "A small history of <n> texts": n, and what the scenario changes about each text; with `renamesFirst` (TS013), the
- * group "Hiking Crew" whose first rows are that many renames (each to its own name) holds the texts.
+ * group "Hiking Crew" whose first rows are that many renames (each to its own name) holds the texts; with
+ * `refusedChat` (F007 feature review), its nth text is in a group of Jane and GROUP_MEMBER with this chat identifier
+ * instead (one whose chat GUID the bridge would refuse), so it is not expected stored.
  */
-export type SmallHistoryOf = { texts: number; each?: SmallHistoryText; renamesFirst?: number };
+export type SmallHistoryOf = { texts: number; each?: SmallHistoryText; renamesFirst?: number; refusedChat?: { nth: number; identifier: string } };
 /**
  * A small history as written: the fixture history's chats and expected messages, every text in the order written, and
  * the group's renames before them (none unless asked for).
@@ -39,15 +42,16 @@ export type SmallHistory = FixtureHistory & { written: WrittenMessage[]; renames
  * text n reads "Small history text <n>", every other one from the owner, sent a minute after the one before, with what
  * `each` changes about it.
  */
-function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat, { texts, each = () => ({}), renamesFirst }: SmallHistoryOf): SmallHistory {
+function writeSmallHistory(history: HistoryWriter, fixture: FixtureMessages, jane: FixtureChat, { texts, each = () => ({}), renamesFirst, refusedChat }: SmallHistoryOf): SmallHistory {
   const chat = renamesFirst === undefined ? jane : fixture.groupChat([JANE, GROUP_MEMBER], 'iMessage', HIKING_CREW);
+  const refused = refusedChat && fixture.groupChat([JANE, GROUP_MEMBER], 'iMessage', '', refusedChat.identifier);
   const firstSentAtMs = Date.now() - (texts + 1) * MINUTE_MS;
   const { renames, written } = fixture.transaction(() => {
     const renamed = Array.from({ length: renamesFirst ?? 0 }, () => fixture.rename(chat, GROUP_MEMBER, HIKING_CREW));
     const rows: WrittenMessage[] = [];
     for (let nth = 1; nth <= texts; nth += 1) {
       const text: HistoryText = { text: `Small history text ${nth}`, fromMe: nth % 2 === 0, sentAtMs: firstSentAtMs + nth * MINUTE_MS };
-      rows.push(history.text(chat, { ...text, ...each(nth, rows) }));
+      rows.push(refused !== undefined && nth === refusedChat?.nth ? fixture.write(refused, text) : history.text(chat, { ...text, ...each(nth, rows) }));
     }
     return { renames: renamed, written: rows };
   });
