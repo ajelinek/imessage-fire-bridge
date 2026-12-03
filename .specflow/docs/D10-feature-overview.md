@@ -150,7 +150,7 @@ An agent lists recent chats, finds the chats a person is in, and reads a whole t
 
 ---
 
-### 🔵 F010 — Full-Text Search
+### 🟢 F010 — Full-Text Search
 
 An agent searches message text and chat names and gets matching messages with context.
 
@@ -159,7 +159,7 @@ An agent searches message text and chat names and gets matching messages with co
 - Each result carries the sender's name and its chat, so the agent can open the thread
 - Results are capped per call, keeping cost predictable
 - Messages flagged as one-time codes never appear in results
-- Search is verified against a real Enterprise project, on a pinned version that supports it
+- Search is verified against a real Enterprise project, on a pinned version that supports it _(deferred by the owner, 2026-12-03: built and tested against a mock on the emulator; the real-project check is open in D02)_
 
 **Dependencies**: F009
 

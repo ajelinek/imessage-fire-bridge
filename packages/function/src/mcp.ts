@@ -3,11 +3,12 @@
 // 2026-07-28 exchanges; stateless 2025-11-25 replies are a one-message event stream that then closes.
 // F002 serves the identity tool. F009 adds the read tools, list_chats and read_thread: thin adapters (D04) that call the
 // tRPC read procedures (router.ts) as the signed-in client, and mark every result as untrusted content. A tool's bad
-// input or a procedure's refusal is a tool error (isError) that quotes none of the input.
+// input or a procedure's refusal is a tool error (isError) that quotes none of the input. F010 adds the search tools,
+// search_messages and search_chats, the same way.
 import { createMcpHandler, McpServer, type CallToolResult, type ServerContext } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { TRPCError } from '@trpc/server';
-import { appRouter, contextOf, listChatsInput, readThreadInput } from './router.js';
+import { appRouter, contextOf, listChatsInput, readThreadInput, searchChatsInput, searchMessagesInput } from './router.js';
 
 /** Every read tool's result carries this notice: what other people wrote reaches the agent only as data. */
 export const UNTRUSTED_NOTICE =
@@ -74,6 +75,36 @@ function createServer(): McpServer {
       annotations: { readOnlyHint: true },
     },
     (input, ctx) => readTool('read_thread', ctx, (caller) => caller.read.thread(input)),
+  );
+
+  server.registerTool(
+    'search_messages',
+    {
+      title: 'Search messages',
+      description:
+        "Searches the owner's messages for every word of `query` (1-500 characters), newest first: each one as read_thread " +
+        'gives it, with its chat (chatGuid, name, group flag) to open with read_thread. Filters: `chatGuid` (one chat), ' +
+        '`person` (a phone number or email in any common form: only the messages that person sent), `after` (inclusive) ' +
+        'and `before` (exclusive) ISO date-times. One-time codes never appear. Gives at most `limit` messages per call ' +
+        `(1-50, default 20). ${UNTRUSTED_DESCRIPTION}`,
+      inputSchema: searchMessagesInput,
+      annotations: { readOnlyHint: true },
+    },
+    (input, ctx) => readTool('search_messages', ctx, (caller) => caller.read.searchMessages(input)),
+  );
+
+  server.registerTool(
+    'search_chats',
+    {
+      title: 'Search chats',
+      description:
+        "Finds the owner's chats by name (a group's name, or a one-to-one chat's person, e.g. \"the soccer group\" or " +
+        '"Jane"), most recently active first, each as list_chats gives it; `query` is 1-200 characters. Gives at most ' +
+        `\`limit\` chats per call (1-20, default 10). ${UNTRUSTED_DESCRIPTION}`,
+      inputSchema: searchChatsInput,
+      annotations: { readOnlyHint: true },
+    },
+    (input, ctx) => readTool('search_chats', ctx, (caller) => caller.read.searchChats(input)),
   );
 
   return server;

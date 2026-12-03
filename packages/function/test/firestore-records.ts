@@ -1,11 +1,14 @@
 // The Firestore emulator's REST API as the Admin SDK would use it: the bridge's client records (`oauthClients`),
-// outbox, single-use code markers and (F009) Mac-app pointer, and plain document writes, listings and deletes, and
-// (F008) the database's collection ids.
+// outbox, single-use code markers and (F009) Mac-app pointer, and plain document writes, listings and deletes, (F008)
+// the database's collection ids, and (F009, F010) a seeded cloud copy of chats and messages.
 import { createHash } from 'node:crypto';
 import { BRIDGE_DATABASE_ID, PROJECT_ID } from '../src/web-config.js';
 import { jwtPayload } from './token-copies.js';
 
 export type FirestoreFields = Record<string, unknown>;
+/** A plain field value of a seeded document (a Date is a timestamp). */
+export type Plain = string | number | boolean | null | Date | Plain[] | { [field: string]: Plain };
+export type PlainFields = { [field: string]: Plain };
 /** A Firestore REST document: its full resource name, field values and last update time. */
 export type FirestoreDocument = { name: string; fields?: FirestoreFields; updateTime: string };
 
@@ -156,6 +159,40 @@ export async function deleteDocuments(documents: FirestoreDocument[]): Promise<v
     const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}:commit`, { method: 'POST', headers: { ...EMULATOR_OWNER_HEADERS, 'content-type': 'application/json' }, body: JSON.stringify({ writes }) });
     if (!response.ok) throw new Error(`firestore emulator delete failed: ${response.status}`);
   }
+}
+
+/**
+ * Seeds the cloud copy as the sync stores it: each chat (by chatGuid) with its participants' handles, and each message
+ * (by messageGuid) with the fields a stored message always has, which its own fields override.
+ */
+export async function seedCloudCopy(chats: Record<string, PlainFields>, messages: Record<string, PlainFields>): Promise<void> {
+  for (const [chatGuid, chat] of Object.entries(chats)) {
+    const participantHandles = (chat['participants'] as { handle: string }[]).map(({ handle }) => handle);
+    await writeFirestoreDocument(`chats/${encodeURIComponent(chatGuid)}`, restFields({ ...chat, participantHandles }));
+  }
+  for (const [messageGuid, message] of Object.entries(messages)) {
+    const stored = { service: 'iMessage', isOtp: false, editedAt: null, retractedAt: null, replyToGuid: null, error: 0, ...message };
+    await writeFirestoreDocument(`messages/${encodeURIComponent(messageGuid)}`, restFields(stored));
+  }
+}
+
+/** Deletes every message, then every chat, in the cloud copy. */
+export async function clearCloudCopy(): Promise<void> {
+  await deleteDocuments([...(await collectionDocuments('messages')), ...(await collectionDocuments('chats'))]);
+}
+
+/** These plain fields as Firestore REST field values. */
+function restFields(fields: PlainFields): FirestoreFields {
+  return Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, restValue(value)]));
+}
+
+function restValue(value: Plain): unknown {
+  if (value === null) return { nullValue: null };
+  if (value instanceof Date) return { timestampValue: value.toISOString() };
+  if (Array.isArray(value)) return { arrayValue: { values: value.map(restValue) } };
+  if (typeof value === 'object') return { mapValue: { fields: restFields(value) } };
+  if (typeof value === 'number') return { integerValue: String(value) };
+  return typeof value === 'string' ? { stringValue: value } : { booleanValue: value };
 }
 
 async function deleteFirestoreDocument(url: string): Promise<void> {

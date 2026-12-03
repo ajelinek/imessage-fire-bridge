@@ -10,7 +10,8 @@
 // bridge composes the stored text from the body and the captions, message-store.ts, and never captions); no field
 // carries a file's path, its contents or a captioning command. F009 adds the read namespace: the owner's chats, most
 // recent first (all, or a person's), and a chat's thread, page by page from the cloud copy (message-reads.ts), one-time
-// codes left out. Its procedures are what the MCP read tools call (mcp.ts).
+// codes left out. Its procedures are what the MCP read tools call (mcp.ts). F010 adds the search procedures to it: the
+// messages with a query's words (by chat, sender or sent time), newest first, and the chats by name (message-search.ts).
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -27,6 +28,7 @@ import {
   MAX_TEXT_LENGTH,
 } from './api-contract.js';
 import { listChats, readThread } from './message-reads.js';
+import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client. */
@@ -39,6 +41,8 @@ export type SyncedUpdate = NonNullable<PushMessagesInput['updates']>[number];
 export type SyncedReaction = NonNullable<PushMessagesInput['reactions']>[number];
 export type ListChatsInput = z.infer<typeof listChatsInput>;
 export type ReadThreadInput = z.infer<typeof readThreadInput>;
+export type SearchMessagesInput = z.infer<typeof searchMessagesInput>;
+export type SearchChatsInput = z.infer<typeof searchChatsInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -152,6 +156,31 @@ export const listChatsInput = z.object({ person: handle.optional(), limit: pageS
 // A chat's thread, newest page first: the page before the message `before` (the previous page's nextBefore).
 export const readThreadInput = z.object({ chatGuid: documentId, limit: pageSize(MAX_MESSAGES_PER_PAGE, MESSAGES_PER_PAGE), before: documentId.optional() });
 
+// A search (F010): a query with a word in it, within a length; at most this many hits per call, this many unless the
+// call asks for fewer.
+const MAX_MESSAGE_QUERY_LENGTH = 500;
+const MAX_CHAT_QUERY_LENGTH = 200;
+const MAX_MESSAGE_HITS = 50;
+const MESSAGE_HITS = 20;
+const MAX_CHAT_HITS = 20;
+const CHAT_HITS = 10;
+const searchQuery = (max: number) => utf16Max(max).refine((query) => query.trim().length > 0);
+const sentTime = z.iso.datetime({ offset: true });
+// The messages with the query's words, newest first: only a chat's, a sender's (a phone number or email, in any common
+// form), or those sent at or after `after` and before `before`, when asked.
+export const searchMessagesInput = z
+  .object({
+    query: searchQuery(MAX_MESSAGE_QUERY_LENGTH),
+    chatGuid: documentId.optional(),
+    person: handle.optional(),
+    after: sentTime.optional(),
+    before: sentTime.optional(),
+    limit: pageSize(MAX_MESSAGE_HITS, MESSAGE_HITS),
+  })
+  .refine(({ after, before }) => after === undefined || before === undefined || Date.parse(after) < Date.parse(before));
+// The chats whose name has the query's words, most recently active first.
+export const searchChatsInput = z.object({ query: searchQuery(MAX_CHAT_QUERY_LENGTH), limit: pageSize(MAX_CHAT_HITS, CHAT_HITS) });
+
 const t = initTRPC.context<Context>().create({
   // Only the code leaves the bridge: a zod issue or a Firestore error can quote the input (text, handles, GUIDs).
   errorFormatter: ({ shape }) => ({ code: shape.code, message: shape.data.code, data: { code: shape.data.code, httpStatus: shape.data.httpStatus } }),
@@ -176,6 +205,8 @@ export const appRouter = t.router({
   read: t.router({
     listChats: t.procedure.input(listChatsInput).query(async ({ input }) => (await listChats(input)) ?? notFound()),
     thread: t.procedure.input(readThreadInput).query(async ({ input }) => (await readThread(input)) ?? notFound()),
+    searchMessages: t.procedure.input(searchMessagesInput).query(({ input }) => searchMessages(input)),
+    searchChats: t.procedure.input(searchChatsInput).query(({ input }) => searchChats(input)),
   }),
 });
 

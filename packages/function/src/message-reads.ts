@@ -2,7 +2,7 @@
 // a person is in), and a chat's thread, a page at a time, as the shapes the MCP read tools answer with. Reads only the
 // chats and messages collections, with the Admin SDK, so they work whether or not the Mac is online. A one-time code
 // (isOtp) is never read: the thread query leaves it out, so it takes no place on a page. message-store.ts owns writes.
-// Nothing here logs.
+// F010's search (message-search.ts) reuses the person forms and the document mappers. Nothing here logs.
 import { FieldPath, type DocumentSnapshot, type Query, type Timestamp } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
 import type { StoredReaction } from './message-store.js';
@@ -32,6 +32,8 @@ export type Message = {
   reactions: { from: Person; type: string; emoji?: string; at: string | null }[];
   attachments?: { name: string | null; mimeType: string | null }[];
 };
+/** A stored chats or messages document as the mappers read it: a snapshot, or a search result. */
+export type StoredDocument = Pick<DocumentSnapshot, 'id' | 'data'>;
 /** A page of chats, and the chatGuid to page on from (null on the last page). */
 export type ChatPage = { chats: Chat[]; nextBefore: string | null };
 /** A page of a chat's thread, oldest first, and the messageGuid to page back from (null on the first page of the thread). */
@@ -94,7 +96,7 @@ export async function readThread({ chatGuid, limit, before }: ReadThreadInput): 
   if (start !== undefined) query = query.startAfter(start);
   const { docs } = await query.limit(limit).get();
   const chat = chatOf(stored);
-  const names = new Map(chat.participants.map(({ handle, name }) => [handle, name]));
+  const names = participantNames(chat);
   const newestFirst = docs.map((message) => messageOf(message, names));
   return { chat, messages: newestFirst.toReversed(), nextBefore: newestFirst.length === limit ? (newestFirst.at(-1)?.messageGuid ?? null) : null };
 }
@@ -104,7 +106,7 @@ export async function readThread({ chatGuid, limit, before }: ReadThreadInput): 
  * chat.db's raw handle): the input trimmed; an email lowercased; a phone number's digits, with "+", and with "+1" for a
  * 10-digit (North American) number.
  */
-function storedHandleForms(person: string): string[] {
+export function storedHandleForms(person: string): string[] {
   const trimmed = person.trim();
   if (trimmed.includes('@')) return [...new Set([trimmed, trimmed.toLowerCase()])];
   const digits = trimmed.replace(/\D/g, '');
@@ -117,7 +119,8 @@ function isShownIn(message: DocumentSnapshot, chatGuid: string): boolean {
   return message.exists && message.get('chatGuid') === chatGuid && message.get('isOtp') === false;
 }
 
-function chatOf(snapshot: DocumentSnapshot): Chat {
+/** A stored chat as the read tools give it. */
+export function chatOf(snapshot: StoredDocument): Chat {
   const { service, isGroup, displayName = null, participants = [], lastMessageAt = null } = snapshot.data() as Partial<StoredChat>;
   return {
     chatGuid: snapshot.id,
@@ -129,8 +132,13 @@ function chatOf(snapshot: DocumentSnapshot): Chat {
   };
 }
 
-// A message with its sender and reactors named: a reactor's name is the chat's participant name for their handle.
-function messageOf(snapshot: DocumentSnapshot, names: Map<string, string | null>): Message {
+/** A chat's participants' names by handle, for naming a message's reactors. */
+export function participantNames(chat: Chat): Map<string, string | null> {
+  return new Map(chat.participants.map(({ handle, name }) => [handle, name]));
+}
+
+/** A message with its sender and reactors named: a reactor's name is the chat's participant name for their handle. */
+export function messageOf(snapshot: StoredDocument, names: Map<string, string | null>): Message {
   const message = snapshot.data() as StoredMessage;
   const unsent = message.retractedAt != null;
   return {
