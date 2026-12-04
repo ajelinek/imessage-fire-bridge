@@ -4,7 +4,9 @@
 // default limits. TS002: emails and existing chats are queued; unknown chats and bad handles fail with a reason.
 // TS003: the same requestId is idempotent; with other content it conflicts. TS004: the Mac app's legal transitions, and
 // CONFLICT for the rest. TS005: delivery and send errors from synced messages. TS006: only the Mac app claims, sends and
-// syncs. TS007: no text in a status, an error or a log line; the outbox needs API 6.
+// syncs. TS007: no text in a status, an error or a log line; the outbox needs the current API version (API 6 or later).
+// Since F013 a failed attempt waits to retry (retries.test.ts), so TS004's failed attempt leaves the request in
+// retry_wait.
 import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
@@ -177,10 +179,11 @@ test('the Mac app records a failed attempt with its reason @TS004 @errorPath', a
   const attempt = { ...ATTEMPT, result: 'no_match', error: 'no matching row' };
   expect((await macCall('outbox.recordAttempt', { requestId, attempt, outcome: 'failed', reason: 'not_sent' })).status).toBe(200);
 
-  // Then the request is failed with that reason and attempt.
+  // Then the request waits to retry (F013) with that reason and attempt.
   expect(await statusOf(requestId)).toMatchObject({
-    status: 'failed',
+    status: 'retry_wait',
     reason: 'not_sent',
+    nextAttemptAt: expect.any(String),
     sentAt: null,
     attempts: [{ n: 1, service: 'iMessage', method: 'chat', result: 'no_match', error: 'no matching row' }],
   });

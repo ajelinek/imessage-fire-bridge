@@ -181,6 +181,15 @@ export async function clearCloudCopy(): Promise<void> {
   await deleteDocuments([...(await collectionDocuments('messages')), ...(await collectionDocuments('chats'))]);
 }
 
+/**
+ * Makes system/settings' data these send settings (and only these), which a text queued from then on copies (F012,
+ * F013): its limits and backoff. Null removes the data, so texts queue with the defaults again.
+ */
+export function writeSendSettings(settings: Record<string, number> | null): Promise<void> {
+  if (settings === null) return writeFirestoreDocument('system/settings', {}, ['data']);
+  return writeFirestoreDocument('system/settings', { data: restValue(settings) });
+}
+
 /** These plain fields as Firestore REST field values. */
 function restFields(fields: PlainFields): FirestoreFields {
   return Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, restValue(value)]));

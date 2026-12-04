@@ -143,8 +143,9 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
     {
       title: 'Send status',
       description:
-        'Gives where a send_text request is: queued, claimed or sending (the Mac has it), sent, delivered, or failed with ' +
-        'a reason; its sent and delivered times, and each attempt to send it. Never its text.',
+        'Gives where a send_text request is: queued, claimed or sending (the Mac has it), retry_wait (an attempt failed, ' +
+        'for a reason; it is tried again at nextAttemptAt), sent, delivered, or failed with a reason; its sent and ' +
+        'delivered times, and each attempt to send it (its service, method and result). Never its text.',
       inputSchema: sendRequestInput,
     },
     (caller, input) => caller.outbox.status(input),

@@ -1,11 +1,13 @@
 // F012 send core, with no bridge: TS102's target resolution from the Mac's chat.db (a fixture, sync-support's
 // withMacFixture), the osascript call's argv and its failure note (TS103), and TS107's refusals of the owner-run script's
-// argument check. No send runs: osascript is a recording stand-in, and the argument check runs nothing.
+// argument check; F013's SMS send (TS003) and RCS confirmation (TS007). No send runs: osascript is a recording stand-in,
+// and the argument check runs nothing.
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { ChatDb } from '../src/chat-db.js';
 import type { ProcessResult, RunProcess } from '../src/keychain.js';
-import { OSASCRIPT, parseSendArgs, resolveSendTarget, sendViaMessages, SEND_USAGE } from '../src/send-core.js';
+import { textHash } from '../../function/src/api-contract.js';
+import { confirmSent, OSASCRIPT, parseSendArgs, resolveSendTarget, sendViaMessages, SEND_USAGE } from '../src/send-core.js';
 import { GROUP_MEMBER, JANE, withMacFixture, type MacFixture } from './support.js';
 
 const SMS_ONLY = '+15552220000';
@@ -16,11 +18,11 @@ const TEXT = 'Running late, 10 min';
 const REFUSED = { status: 1, stdout: '', stderr: `execution error: Messages got an error: Can’t send "${TEXT}" to ${JANE}. (-1728)\n` };
 
 /** Runs the body with the fixture Mac's chat.db opened as the app opens it (read-only), and closes it after. */
-async function withChatDb(body: (mac: MacFixture, chatDb: () => ChatDb) => void): Promise<void> {
+async function withChatDb(body: (mac: MacFixture, chatDb: () => ChatDb) => void | Promise<void>): Promise<void> {
   await withMacFixture(async (mac) => {
     let opened: ChatDb | undefined;
     try {
-      body(mac, () => (opened ??= new ChatDb(join(mac.appOptions.messageSync.messagesDir, 'chat.db'))));
+      await body(mac, () => (opened ??= new ChatDb(join(mac.appOptions.messageSync.messagesDir, 'chat.db'))));
     } finally {
       opened?.close();
     }
@@ -63,6 +65,35 @@ test('a send passes the text and target to osascript only as argv, and its failu
   const result = await sendViaMessages(refused.run, { method: 'chat', target: JANE, text: TEXT });
   expect(result).toEqual({ ok: false, error: 'osascript exit 1 (-1728)' });
 });
+
+test('an SMS send goes to the handle as a participant of the SMS account, argv only; a chat GUID stays its chat @TS003', async () => {
+  await withChatDb((mac, chatDb) => {
+    const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
+    const group = mac.messages.groupChat([GROUP_MEMBER, JANE]);
+    expect(resolveSendTarget(chatDb(), '(555) 123-4567', 'SMS')).toEqual({ method: 'participant', target: JANE, service: 'SMS' });
+    expect(resolveSendTarget(chatDb(), JANE, 'iMessage')).toEqual({ method: 'chat', target: jane.guid });
+    expect(resolveSendTarget(chatDb(), group.guid, 'iMessage')).toEqual({ method: 'chat', target: group.guid });
+  });
+
+  const done = recordingOsascript({ status: 0, stdout: '', stderr: '' });
+  await sendViaMessages(done.run, { method: 'participant', target: JANE, service: 'SMS', text: TEXT });
+  await sendViaMessages(done.run, { method: 'participant', target: JANE, text: TEXT });
+  const [[, , sms, smsEnd, ...smsArgv] = [], [, , imessage] = []] = done.calls;
+  expect([smsEnd, smsArgv]).toEqual(['--', [TEXT, JANE]]);
+  expect(sms).toContain('1st account whose service type = SMS');
+  expect(sms).not.toContain(TEXT);
+  expect(sms).not.toContain(JANE);
+  expect(imessage).toContain('1st account whose service type = iMessage');
+});
+
+test('a send confirmed by an RCS row is matched as RCS @TS007', () =>
+  withChatDb(async (mac, chatDb) => {
+    const rcs = mac.messages.oneToOneChat(SMS_ONLY, 'RCS');
+    const since = Date.now();
+    const written = mac.messages.write(rcs, { text: TEXT, fromMe: true });
+    const match = await confirmSent(chatDb(), { method: 'chat', target: rcs.guid, textHash: await textHash(TEXT), since, graceMs: 0 });
+    expect(match).toEqual({ messageGuid: written.guid, error: 0, service: 'RCS' });
+  }));
 
 // A text osascript would otherwise read as an option: "-e…" would compile as one more script statement.
 test.each([
