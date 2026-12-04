@@ -150,9 +150,10 @@ function trpcApiVersion(req: Request, res: Response, next: NextFunction): void {
   if (acceptsApiVersion(res, integerText(req.get(API_VERSION_HEADER)))) next();
 }
 
-// The procedures' context: the verified access token's owner UID and client (appBearer ran first).
+// The procedures' context: the verified access token's owner UID and client (appBearer ran first, and admits only the
+// Mac app's token, F009).
 function createContext({ req }: { req: Request }): Context {
-  return contextOf(req.auth);
+  return contextOf(req.auth, { macApp: true });
 }
 
 // A query parameter or header holding an integer, as that number; any other value is left as it is, for

@@ -5,7 +5,6 @@
 // TS004: a rebuild makes old cursors stale. TS005: bad cursors and limits are tool errors. TS006: the untrusted-content
 // notice. TS007: every wipe call increments system/settings' syncEpoch and still deletes only messages and chats.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { API_VERSION, API_VERSION_HEADER } from '../src/api-contract.js';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
 import {
   clearCloudCopy,
@@ -22,6 +21,7 @@ import {
   type PlainFields,
   PUBLIC_BASE_URL,
   readToolAs,
+  requestTrpc,
   seedCloudCopy,
   type ToolResult,
   toolResultAs,
@@ -317,11 +317,7 @@ function backlogGuid(n: number): string {
 
 /** POST /trpc/sync.wipe as the Mac app does: its bearer token, at the app's API version; the call's result. */
 async function wipe(): Promise<{ deleted: number; done: boolean }> {
-  const response = await fetch(new URL('/trpc/sync.wipe', PUBLIC_BASE_URL), {
-    method: 'POST',
-    headers: { authorization: `Bearer ${await freshAccessToken(macApp)}`, [API_VERSION_HEADER]: String(API_VERSION), 'content-type': 'application/json' },
-    body: '{}',
-  });
+  const response = await requestTrpc(await freshAccessToken(macApp), 'sync.wipe');
   expect(response.status).toBe(200);
   return ((await response.json()) as { result: { data: { deleted: number; done: boolean } } }).result.data;
 }

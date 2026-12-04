@@ -250,6 +250,7 @@ function attachmentsOf(attachments: StoredMessage['attachments'] = []): Pick<Mes
   return { attachments: attachments.map(({ name, mimeType }) => ({ name: name ?? null, mimeType: mimeType ?? null })) };
 }
 
-function isoOf(time: Timestamp | null | undefined): string | null {
+/** A stored time as an ISO string; null when there is none. */
+export function isoOf(time: Timestamp | null | undefined): string | null {
   return time ? time.toDate().toISOString() : null;
 }

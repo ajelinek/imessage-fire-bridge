@@ -325,17 +325,23 @@ function replyLink({ replyToGuid }: ChatDbRow): ReplyLink {
   return { storedReplyToGuid: replyWithheld ? null : replyToGuid, replyWithheld };
 }
 
-// The one place a message's text is derived from its row: the text column, or when that is empty the decoded
-// attributedBody, with attachment placeholders removed and spaces kept; no text left is null (a photo, say). The text
-// is withheld (null) when an attributedBody that should hold it does not decode, or when it is over the bridge's limit.
-// An unsent message has none.
+/**
+ * The one place a row's body is read: the text column, or when that is empty the decoded attributedBody; null when
+ * neither holds text. The sync derives a message's stored text from it, and the sender (send-core.ts) matches a sent row.
+ */
+export function rowBody({ text, attributedBody }: Pick<ChatDbRow, 'text' | 'attributedBody'>): string | null {
+  return text || decodeAttributedBody(attributedBody);
+}
+
+// A message's stored text from its row's body (rowBody), with attachment placeholders removed and spaces kept; no text
+// left is null (a photo, say). The text is withheld (null) when an attributedBody that should hold it does not decode,
+// or when it is over the bridge's limit. An unsent message has none.
 function messageText(row: ChatDbRow): MessageText {
   const unsentAt = unsentAtOf(row);
   if (unsentAt !== null) return { storedText: null, textWithheld: false, unsentAt };
-  const { text, attributedBody } = row;
-  const raw = text || decodeAttributedBody(attributedBody);
+  const raw = rowBody(row);
   const derived = raw?.replaceAll(ATTACHMENT_PLACEHOLDER, '') || null;
-  const textWithheld = (raw === null && attributedBody !== null) || (derived?.length ?? 0) > MAX_TEXT_LENGTH;
+  const textWithheld = (raw === null && row.attributedBody !== null) || (derived?.length ?? 0) > MAX_TEXT_LENGTH;
   return { storedText: textWithheld ? null : derived, textWithheld, unsentAt };
 }
 

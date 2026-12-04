@@ -3,7 +3,6 @@
 // base-URL token of an app that is not the Mac app, or from before F009, is refused at every base-URL call. A connector's
 // /mcp sign-in neither makes nor unmakes the Mac app, and keeps working.
 import { expect, test } from 'vitest';
-import { API_VERSION, API_VERSION_HEADER } from '../src/api-contract.js';
 import {
   callTool,
   clientRecord,
@@ -22,6 +21,7 @@ import {
   registerClient,
   requestConnectedApps,
   requestFirebaseToken,
+  requestTrpc,
   restoreEmulatorOwner,
   startAuthorization,
   writeClientRecord,
@@ -118,8 +118,7 @@ test.each(BASE_URL_CALLS)('a base-URL token from before F009 (its record names n
 
 /** GET /trpc/read.listChats as the Mac app would: this bearer token, at the app's API version. */
 function trpcListChats(accessToken: string): Promise<Response> {
-  const url = new URL(`/trpc/read.listChats?input=${encodeURIComponent('{}')}`, PUBLIC_BASE_URL);
-  return fetch(url, { headers: { authorization: `Bearer ${accessToken}`, [API_VERSION_HEADER]: String(API_VERSION) } });
+  return requestTrpc(accessToken, 'read.listChats', {}, { query: true });
 }
 
 /** Expects the bearer refusal for a base-URL token of an app that is not the Mac app: 401, invalid_token, saying so. */

@@ -55,11 +55,12 @@ export type LaunchedApp = {
  * What a test may set for the launch: the sign-in flow timeout, the outage retry delay and the connected-apps list's
  * least gap between fetches, shortened, the bridge's fetch, the check for whether the Mac has a network, the app's API
  * version, the confirmation alert (an alertStandIn's; when omitted, any alert fails the step that shows it), the
- * runner the app's `security` calls go through (recorded either way; the real one when omitted), and the fixture Mac
- * the app syncs messages from (sync-support's withMacFixture; no sync when omitted).
+ * runner the app's `security` calls go through (recorded either way; the real one when omitted), the fixture Mac
+ * the app syncs messages from (sync-support's withMacFixture; no sync when omitted), and (F012) how it sends: without
+ * a runner of its own, its osascript runner refuses every send, so no test ever runs the real osascript.
  */
 type LaunchOptions = Partial<
-  Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync'>
+  Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync' | 'send'>
 > & {
   run?: RunProcess;
 };
@@ -164,6 +165,8 @@ function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: L
   const app = new BridgeApp({
     confirm: unexpectedAlert,
     ...options,
+    // After the spread, so a test's own send timings never drop the refusing runner for real osascript.
+    send: { run: refusedOsascript, ...options.send },
     bridge: bridgeTarget('emulator'),
     keychain: { path: keychain.path, run: recordedRun },
     openBrowser,
@@ -171,6 +174,11 @@ function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: L
     exit: (code) => exits.push(code),
   });
   return { app, browser: { opened, firstOpen }, logs, errors, commands, exits };
+}
+
+// The osascript runner of an app launched without its own (F012): a test never sends a real text.
+function refusedOsascript(): never {
+  throw new Error('a test ran osascript without a Messages stand-in');
 }
 
 /**
@@ -244,15 +252,18 @@ export async function linkOwner({ app, browser }: LaunchedApp): Promise<void> {
   await started;
 }
 
-/** Creates a queued send request in the bridge's outbox, as the bridge's function would, with its own recipient and text. */
-export async function createSendRequest(): Promise<TestSendRequest> {
+/**
+ * Creates a send request in the bridge's outbox, as the bridge's function would, with its own recipient and text, queued
+ * unless given another open status.
+ */
+export async function createSendRequest(status = 'queued'): Promise<TestSendRequest> {
   const id = randomUUID();
   const request = { id, to: `${id.slice(0, 8)}@recipient.test`, text: `live link text ${id}` };
   const now = { timestampValue: new Date().toISOString() };
   await writeFirestoreDocument(`outbox/${id}`, {
     to: { stringValue: request.to },
     text: { stringValue: request.text },
-    status: { stringValue: 'queued' },
+    status: { stringValue: status },
     createdAt: now,
     updatedAt: now,
   });

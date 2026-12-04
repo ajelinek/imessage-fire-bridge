@@ -1,8 +1,9 @@
 // The API contract the Mac app and the bridge share (D04 versioning). A dependency-free leaf module: the
 // daemon compiles it into its own build, so it must import nothing. The REST calls and /trpc share the check. F008
 // (API 5) adds a message's attachments, with their limits, and the one caption format (textWithCaptions) the bridge
-// stores a captioned message's text in.
-export const API_VERSION = 5;
+// stores a captioned message's text in. F012 (API 6) adds the outbox: a send's recipient rule (normalizeRecipient), the
+// text hash the Mac app matches its sent chat.db row with (textHash), and the outbox procedures the Mac app calls.
+export const API_VERSION = 6;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -66,6 +67,44 @@ export function textWithCaptions(body: string | null, attachments: readonly { ca
   const lines = attachments.flatMap(({ caption }) => (caption ? [`${CAPTION_LINE_PREFIX}${caption}`] : []));
   if (lines.length === 0) return body;
   return cutToLength([...(body ? [body] : []), ...lines].join('\n'), MAX_TEXT_LENGTH);
+}
+
+// The longest text one send carries (F012), in UTF-16 code units: the longest the bridge stores.
+export const MAX_SEND_TEXT_LENGTH = MAX_TEXT_LENGTH;
+/** Where a send request is (D03 outbox): F012's statuses. */
+export type OutboxStatus = 'queued' | 'claimed' | 'sending' | 'sent' | 'delivered' | 'failed';
+/** Who a send goes to: an existing chat by its GUID, a phone number (E.164) or email handle, or no one valid. */
+export type Recipient = { kind: 'chat'; chatGuid: string } | { kind: 'handle'; handle: string } | { kind: 'invalid' };
+
+const CHAT_GUID = /^(iMessage|SMS|RCS|any);[-+];.+/;
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const PHONE_PUNCTUATION = /[\s\-.()]/g;
+const INTERNATIONAL_PHONE = /^\+\d{8,15}$/;
+const US_PHONE = /^1?\d{10}$/;
+
+/**
+ * The recipient a send's `to` names (D03 rule 5, US default region): a chat GUID as it is (a document id); an email
+ * trimmed and lowercased (one "@", a dot in the domain, no spaces, within MAX_HANDLE_LENGTH); a phone number without its
+ * spaces, dashes, dots and parentheses, as E.164: "+" and 8-15 digits as is, 10 digits with "+1", or 11 digits starting
+ * with 1 with "+". Anything else is invalid.
+ */
+export function normalizeRecipient(to: string): Recipient {
+  const trimmed = to.trim();
+  if (CHAT_GUID.test(trimmed)) return isDocumentId(trimmed) ? { kind: 'chat', chatGuid: trimmed } : { kind: 'invalid' };
+  if (trimmed.includes('@')) {
+    const email = trimmed.toLowerCase();
+    return EMAIL.test(email) && email.length <= MAX_HANDLE_LENGTH ? { kind: 'handle', handle: email } : { kind: 'invalid' };
+  }
+  const digits = trimmed.replace(PHONE_PUNCTUATION, '');
+  if (INTERNATIONAL_PHONE.test(digits)) return { kind: 'handle', handle: digits };
+  if (US_PHONE.test(digits)) return { kind: 'handle', handle: `+${digits.length === 10 ? '1' : ''}${digits}` };
+  return { kind: 'invalid' };
+}
+
+/** The lowercase hex SHA-256 of this text's UTF-8 bytes: what the bridge stores and the Mac app matches its sent row by. */
+export async function textHash(text: string): Promise<string> {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', UTF8.encode(text)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** Whether an app on `appVersion` can talk to a bridge on `bridgeVersion`, and if not, which side to update. */
