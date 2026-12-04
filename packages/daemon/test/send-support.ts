@@ -43,8 +43,8 @@ type MessagesSend = { target: string; text: string; service: string };
 /** The launch options of a sending app: the fixture Mac's message sync, the Messages stand-in, and the bridge fetch, if any. */
 export type SendingOptions = { messageSync: MacFixture['appOptions']['messageSync']; send: { run: RunProcess; confirmGraceMs: number; confirmPollMs: number }; fetch?: FetchLike };
 export type Sending = { mac: MacFixture; jane: FixtureChat; messages: FakeMessages; launched: LaunchedApp; keychain: TestKeychain; token: string; options: SendingOptions };
-/** The bridge's send settings (D03 system/settings data), as a test sets them. */
-export type SendSettings = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number };
+/** The bridge's send settings (D03 system/settings data), as a test sets them; F015's claim lease too, when given. */
+export type SendSettings = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number; claimLeaseSeconds?: number };
 
 // How long the app waits for a sent row, and how often it reads chat.db meanwhile (shortened from 60 s and 2 s).
 export const GRACE_MS = 2_000;

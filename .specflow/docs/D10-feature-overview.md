@@ -222,7 +222,7 @@ A send to someone the owner has never texted still goes out.
 
 ---
 
-### 🔵 F015 — Crash-Safe Sending
+### 🟢 F015 — Crash-Safe Sending
 
 A send is never lost and never sent twice, even if the Mac app crashes mid-send.
 

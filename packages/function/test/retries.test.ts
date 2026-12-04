@@ -6,7 +6,7 @@
 // exhaustion. TS005: no_match and send_error retry too. TS006: a request keeps the limits it was created with. TS007: an
 // RCS attempt is recorded as RCS. F014 TS006 (tagged @F014-TS006): a claim answers the method of the request's previous
 // attempt (lastMethod), so the Mac app can escalate a new recipient to a new conversation (ui), and a ui attempt's
-// reasons are recorded; API 8.
+// reasons are recorded; API 8 or later.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, expect, test, vi } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
@@ -169,8 +169,8 @@ test('an attempt confirmed by an RCS message is recorded as RCS @TS007', async (
 });
 
 test('a claim answers the previous attempt\'s method, none on the first, and a ui attempt\'s reasons wait to retry @F014-TS006', { timeout: 30_000 }, async () => {
-  // Given the bridge speaks API 8, small limits, and a text queued to a phone number.
-  expect(API_VERSION).toBe(8);
+  // Given the bridge speaks API 8 or later, small limits, and a text queued to a phone number.
+  expect(API_VERSION).toBeGreaterThanOrEqual(8);
   await writeSendSettings(SMALL);
   const requestId = await queue(PHONE);
 

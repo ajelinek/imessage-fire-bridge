@@ -20,7 +20,9 @@
 // puts the request in retry_wait (or failed, its attempts exhausted), and a later claim answers which service the next
 // attempt sends through; an attempt may be recorded as RCS, the service of the row that confirmed it. F014: a claim also
 // answers the previous attempt's method, and a ui attempt (a new conversation) fails for its own reasons (screen_locked,
-// accessibility_denied), short codes like any other.
+// accessibility_denied), short codes like any other. F015: markSending takes the attempt's method and the Mac app's
+// start time, and the Mac app recovers a claimed or sending request whose lease has ended (recover) with the row it found
+// in chat.db, if any.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -41,7 +43,7 @@ import {
 import { CURSOR_PATTERN, listChats, messagesSince, readThread } from './message-reads.js';
 import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
-import { claimSend, createSend, markSending, recordAttempt, sendStatus } from './outbox-store.js';
+import { claimSend, createSend, markSending, recordAttempt, recoverSend, sendStatus } from './outbox-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client, and whether that client is the Mac app. */
 export type Context = { uid: string; clientId: string; macApp: boolean };
@@ -58,6 +60,8 @@ export type SearchChatsInput = z.infer<typeof searchChatsInput>;
 export type MessagesSinceInput = z.infer<typeof messagesSinceInput>;
 export type CreateSendInput = z.infer<typeof createSendInput>;
 export type RecordAttemptInput = z.infer<typeof recordAttemptInput>;
+export type MarkSendingInput = z.infer<typeof markSendingInput>;
+export type RecoverInput = z.infer<typeof recoverInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -209,12 +213,18 @@ export const createSendInput = sendRequestInput.extend({
   to: utf16Max(MAX_RECIPIENT_LENGTH).refine((to) => to.trim().length > 0),
   text: utf16Max(MAX_SEND_TEXT_LENGTH).refine((body) => body.trim().length > 0),
 });
+// The service an attempt went through (the row that confirmed it may be on RCS), and how it was sent.
+const attemptService = z.enum(['iMessage', 'SMS', 'RCS']);
+const sendMethod = z.enum(['chat', 'participant', 'ui']);
+// A claimed request the Mac app is about to send (F015: by this method, from this time by its own clock, epoch ms, both
+// kept while it is sending).
+const markSendingInput = sendRequestInput.extend({ method: sendMethod.optional(), startedAt: time.optional() });
 // One attempt the Mac app made, and what it made of the request: sent as its Messages ID, or failed for a reason.
 const recordAttemptInput = sendRequestInput
   .extend({
     attempt: z.object({
-      service: z.enum(['iMessage', 'SMS', 'RCS']),
-      method: z.enum(['chat', 'participant', 'ui']),
+      service: attemptService,
+      method: sendMethod,
       at: time,
       result: z.enum(['sent', 'error', 'no_match', 'rejected']),
       error: note.optional(),
@@ -224,6 +234,13 @@ const recordAttemptInput = sendRequestInput
     reason: note.optional(),
   })
   .refine(({ outcome, sentMessageGuid, reason }) => (outcome === 'sent' ? sentMessageGuid !== undefined : reason !== undefined));
+// What the Mac app found in chat.db for a request whose lease ended (F015), and the status it found it for (its view of
+// the request, which may be out of date): for a sending one, the owner's row with its text, by its Messages ID, service,
+// sent time and whether it has a send error, or null for none; a claimed one's is ignored.
+const recoverInput = sendRequestInput.extend({
+  status: z.enum(['claimed', 'sending']),
+  found: z.object({ sentMessageGuid: documentId, service: attemptService, at: time, error: z.boolean() }).nullable(),
+});
 
 const t = initTRPC.context<Context>().create({
   // Only the code leaves the bridge: a zod issue or a Firestore error can quote the input (text, handles, GUIDs).
@@ -274,8 +291,8 @@ export const appRouter = t.router({
       logSend(claimed.claimed ? 'claimed' : 'not claimed', input.requestId, claimed.claimed ? 'claimed' : 'unchanged', ctx);
       return claimed;
     }),
-    markSending: macAppProcedure.input(sendRequestInput).mutation(async ({ input, ctx }) => {
-      const status = (await markSending(input.requestId)) ?? conflict();
+    markSending: macAppProcedure.input(markSendingInput).mutation(async ({ input, ctx }) => {
+      const status = (await markSending(input)) ?? conflict();
       logSend('marked sending', input.requestId, status, ctx);
       return { status };
     }),
@@ -283,6 +300,14 @@ export const appRouter = t.router({
       const status = (await recordAttempt(input)) ?? conflict();
       logSend('attempt recorded', input.requestId, status, ctx);
       return { status };
+    }),
+    // A recovery declined (a live attempt's lease, a request no longer claimed or sending, or a finding made for another
+    // status than the stored one) changes nothing.
+    recover: macAppProcedure.input(recoverInput).mutation(async ({ input, ctx }) => {
+      const recovered = await recoverSend(input);
+      if (recovered.recovered) logSend('recovered', input.requestId, recovered.status, ctx);
+      else logSend(`not recovered (${recovered.reason})`, input.requestId, 'unchanged', ctx);
+      return recovered;
     }),
   }),
 });

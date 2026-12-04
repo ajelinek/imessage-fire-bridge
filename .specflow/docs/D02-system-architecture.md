@@ -71,7 +71,7 @@
     - The daemon claims an outbox item with a transaction, and marks it `sending` just before calling AppleScript.
     - A send is confirmed against `chat.db`. A row that sent with no error is never sent again.
     - Only hard errors count as failures: an AppleScript error, no matching row after the grace window, or a non-zero `message.error`. Retries use backoff and fall back to SMS (D01).
-    - On restart, a `claimed` or `sending` item whose lease has expired is checked against `chat.db` first. A `sending` item with no match is retried only after a grace window, because Messages may write the row late.
+    - Recovery (F015): a `claimed` or `sending` item whose lease has expired (by server time) and that the daemon is not sending right now is recovered, on restart or after a bridge outage mid-send. A `claimed` item goes back to the queue without an attempt: `sending` is marked before the AppleScript call, so a claimed one was never sent. A `sending` item is checked against `chat.db` first, from the Mac's own send-start time; a clean row that no other request has taken means sent. A `sending` item with no match becomes a failed attempt only after the lease, which is the grace window, because Messages may write the row late. Recovery never sends.
   - **Two Macs**: Not supported. The setup guide states that the daemon runs on one Mac only; a second daemon would send twice.
   - **Apple regressions in AppleScript or `chat.db`**: Keep Apple access behind narrow adapters inside the daemon, and run a "doctor" health check.
   - **Firestore Enterprise search is still Preview**: Isolate search behind one function module, and do not use the emulator for search tests (it is not supported there).

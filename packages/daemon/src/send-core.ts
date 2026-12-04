@@ -8,7 +8,9 @@
 // matched as RCS. F014: an SMS send to a handle with an SMS chat goes to that chat; a handle with no chat whose previous
 // attempt went as a participant (or in a new conversation) and failed is sent in a new conversation (ui): unless the
 // screen is locked, open shows an imessage: or sms: URL with the text and osascript presses Return in Messages through
-// System Events (Accessibility permission). Also the script's argument check, with its forced method. Nothing here logs.
+// System Events (Accessibility permission). Also the script's argument check, with its forced method. F015: a one-shot
+// look in chat.db for a request's sent row (findSentRow), a clean one before an errored one, for crash recovery. Nothing
+// here logs.
 import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -202,11 +204,24 @@ export async function confirmSent(chatDb: ChatDb, request: SendTarget & { textHa
   const deadline = now() + graceMs;
   for (;;) {
     signal?.throwIfAborted();
-    const match = await matchingRow(chatDb.sentRowsSince(where, since - SENT_SKEW_MS), request.textHash);
+    const [match] = await matchingRows(chatDb.sentRowsSince(where, since - SENT_SKEW_MS), request.textHash);
     const left = deadline - now();
     if (match !== undefined || left <= 0) return match;
     await delay(Math.min(pollMs, left), undefined, { signal });
   }
+}
+
+/**
+ * The owner's row to `to` (in the chat with that GUID, or in any chat with that handle) sent at or after `since`, whose
+ * text hashes to `textHash`, read once (F015): the newest with no send error, else the newest with one, so a text sent
+ * cleanly is never taken for a failed one; undefined when there is none (or `to` is no handle or chat GUID).
+ */
+export async function findSentRow(chatDb: ChatDb, { to, textHash: hash, since }: { to: string; textHash: string; since: number }): Promise<SentMatch | undefined> {
+  const recipient = normalizeRecipient(to);
+  if (recipient.kind === 'invalid') return undefined;
+  const where = recipient.kind === 'chat' ? { chatGuid: recipient.chatGuid } : { handle: recipient.handle };
+  const matches = await matchingRows(chatDb.sentRowsSince(where, since - SENT_SKEW_MS), hash);
+  return matches.find(({ error }) => error === 0) ?? matches[0];
 }
 
 /**
@@ -276,13 +291,14 @@ function refusal(why: string): SendArgs {
   return { ok: false, error: `refusing: ${why}\n${SEND_USAGE}` };
 }
 
-// The first of these rows (newest first) whose body, as the sync reads it (rowBody), hashes to the request's.
-async function matchingRow(rows: ChatDbRow[], hash: string): Promise<SentMatch | undefined> {
+// Those of these rows (newest first) whose body, as the sync reads it (rowBody), hashes to the request's, in order.
+async function matchingRows(rows: ChatDbRow[], hash: string): Promise<SentMatch[]> {
+  const matches: SentMatch[] = [];
   for (const row of rows) {
     const text = rowBody(row);
-    if (text !== null && (await textHash(text)) === hash) return { messageGuid: row.guid, error: row.error, service: serviceOf(row) };
+    if (text !== null && (await textHash(text)) === hash) matches.push({ messageGuid: row.guid, error: row.error, service: serviceOf(row) });
   }
-  return undefined;
+  return matches;
 }
 
 // SMS or RCS when the row or its chat says so (the row first); iMessage otherwise.
