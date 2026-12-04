@@ -6,9 +6,11 @@
 // lease recovery), and a stop during a send ends its wait for the confirmation, recording nothing. F013: a request the
 // bridge put in retry_wait after a failed attempt waits on its own timer until its nextAttemptAt, and until no row of its
 // previous attempt can confirm it (a claim the bridge declines as not yet due waits a little more), so it never holds up
-// the queued ones, and is then handled as a queued one is, through the service its claim names (SMS: a participant of
-// the SMS account). Lines name only the requestId, status,
-// attempt, service, method and result: never the recipient, text, chat GUID or handle.
+// the queued ones, and is then handled as a queued one is, through the service its claim names (SMS: its SMS chat, or
+// else a participant of the SMS account). F014: a handle with no chat whose previous attempt (the claim's lastMethod)
+// went as a participant is sent in a new conversation (ui), which fails as screen_locked or accessibility_denied when it
+// cannot run. Lines name only the requestId, status, attempt, service, method, result and reason: never the recipient,
+// text, chat GUID, handle or URL.
 import { join } from 'node:path';
 import { Timestamp } from 'firebase/firestore';
 import type { RecordAttemptInput } from '../../function/src/router.js';
@@ -152,7 +154,7 @@ export class Sender {
         return;
       }
       this.started.add(requestId);
-      const target = resolveSendTarget(chatDb, claimed.to, claimed.service);
+      const target = resolveSendTarget(chatDb, claimed.to, claimed.service, claimed.lastMethod);
       const { method } = target;
       await call((options) => markSending(options, requestId));
       const named = `requestId=${requestId} attempt=${claimed.attempt}`;
@@ -163,7 +165,8 @@ export class Sender {
       const { result, error, ...recorded } = recordedOf(attempt);
       const service = attempt.match?.service ?? claimed.service;
       const { status } = await call((options) => recordAttempt(options, { requestId, attempt: { service, method, at: attempt.at, result, error }, ...recorded }));
-      logger.info(`send attempt recorded: ${named} service=${service} method=${method} result=${result} status=${status}`);
+      const reason = recorded.reason === undefined ? '' : ` reason=${recorded.reason}`;
+      logger.info(`send attempt recorded: ${named} service=${service} method=${method} result=${result}${reason} status=${status}`);
     } finally {
       chatDb.close();
     }
@@ -188,9 +191,10 @@ function createdAtMs(fields: SendRequestFields): number {
   return createdAt instanceof Timestamp ? createdAt.toMillis() : Number.POSITIVE_INFINITY;
 }
 
-// osascript's failure is messages_error; no row within the grace, no_match; a row with a send error, send_error; else sent.
+// osascript's failure is messages_error, unless a new conversation could not run (screen_locked, accessibility_denied);
+// no row within the grace, no_match; a row with a send error, send_error; else sent.
 function recordedOf({ sent, match }: SendAttempt): Recorded {
-  if (!sent.ok) return { result: 'error', error: sent.error, outcome: 'failed', reason: 'messages_error' };
+  if (!sent.ok) return { result: 'error', error: sent.error, outcome: 'failed', reason: sent.reason ?? 'messages_error' };
   if (match === undefined) return { result: 'no_match', outcome: 'failed', reason: 'no_match' };
   if (match.error !== 0) return { result: 'error', error: `Messages error ${match.error}`, outcome: 'failed', reason: 'send_error' };
   return { result: 'sent', outcome: 'sent', sentMessageGuid: match.messageGuid };

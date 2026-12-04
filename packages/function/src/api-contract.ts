@@ -4,8 +4,9 @@
 // stores a captioned message's text in. F012 (API 6) adds the outbox: a send's recipient rule (normalizeRecipient), the
 // text hash the Mac app matches its sent chat.db row with (textHash), and the outbox procedures the Mac app calls. F013
 // (API 7) retries: a claim answers which service its attempt goes through (SendService) and its attempt number, and an
-// attempt may be recorded as RCS.
-export const API_VERSION = 7;
+// attempt may be recorded as RCS. F014 (API 8): a claim also answers the method of the request's previous attempt
+// (lastMethod), so the Mac app can open a new conversation for a handle whose participant send failed.
+export const API_VERSION = 8;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API

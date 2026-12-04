@@ -14,11 +14,14 @@ import type { CreateSendInput, RecordAttemptInput } from './router.js';
 
 /** What outbox.create answers: the request and its status, and whether it was already stored (no second send). */
 export type Created = { requestId: string; status: OutboxStatus; alreadyExisted?: true };
+/** How an attempt was sent (D02): to a chat, to a handle as a participant, or in a new conversation (ui, F014). */
+type SendMethod = RecordAttemptInput['attempt']['method'];
 /**
- * What outbox.claim answers: the recipient, text and hash of a request this call claimed, with the attempt's number and
- * the service it sends through, or that it claimed none.
+ * What outbox.claim answers: the recipient, text and hash of a request this call claimed, with the attempt's number, the
+ * service it sends through and the method of the request's previous (failed) attempt, null on the first; or that it
+ * claimed none.
  */
-export type Claimed = { claimed: true; to: string; text: string; textHash: string; attempt: number; service: SendService } | { claimed: false };
+export type Claimed = { claimed: true; to: string; text: string; textHash: string; attempt: number; service: SendService; lastMethod: SendMethod | null } | { claimed: false };
 /** One attempt to send a request, as outbox.status gives it. */
 export type Attempt = Omit<RecordAttemptInput['attempt'], 'at'> & { n: number; at: string | null };
 /** What outbox.status answers: where a request is, never its text. Times are ISO; null until reached. */
@@ -91,8 +94,8 @@ export async function sendStatus(requestId: string): Promise<SendStatus | undefi
 
 /**
  * Claims a queued request, or one in retry_wait whose nextAttemptAt has come, for the Mac app to send (-> claimed): its
- * recipient, text and hash, the attempt's number, and its service: SMS for a phone number once its failed attempts
- * reach imessageAttemptsBeforeSms, else iMessage. None otherwise.
+ * recipient, text and hash, the attempt's number, its service (SMS for a phone number once its failed attempts reach
+ * imessageAttemptsBeforeSms, else iMessage), and its previous attempt's method (F014). None otherwise.
  */
 export function claimSend(requestId: string): Promise<Claimed> {
   return db.runTransaction(async (transaction) => {
@@ -101,7 +104,9 @@ export function claimSend(requestId: string): Promise<Claimed> {
     transaction.update(stored.ref, { status: 'claimed', claimedAt: FieldValue.serverTimestamp(), nextAttemptAt: null, updatedAt: FieldValue.serverTimestamp() });
     const to = stored.get('to') as string;
     const attempts = storedAttempts(stored);
-    return { claimed: true, to, text: stored.get('text') as string, textHash: stored.get('textHash') as string, attempt: attempts.length + 1, service: serviceOf(to, attempts.length, limitsOf(stored)) };
+    const service = serviceOf(to, attempts.length, limitsOf(stored));
+    const lastMethod = attempts.at(-1)?.method ?? null;
+    return { claimed: true, to, text: stored.get('text') as string, textHash: stored.get('textHash') as string, attempt: attempts.length + 1, service, lastMethod };
   });
 }
 

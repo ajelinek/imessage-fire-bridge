@@ -18,7 +18,9 @@
 // status; only the Mac app claims a request, marks it sending and records its attempt, as only it syncs (macAppOnly).
 // Its logs carry the requestId, status and client, never the recipient or text. F013 retries a failed attempt: its record
 // puts the request in retry_wait (or failed, its attempts exhausted), and a later claim answers which service the next
-// attempt sends through; an attempt may be recorded as RCS, the service of the row that confirmed it.
+// attempt sends through; an attempt may be recorded as RCS, the service of the row that confirmed it. F014: a claim also
+// answers the previous attempt's method, and a ui attempt (a new conversation) fails for its own reasons (screen_locked,
+// accessibility_denied), short codes like any other.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';

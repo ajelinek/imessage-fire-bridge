@@ -5,33 +5,47 @@
 // (the owner's newest row in that chat, or in that handle's chats, sent since the send began, whose text hashes to the
 // request's). A failed send names only osascript's exit status and AppleScript error number, never its argv or output.
 // F013: a send the bridge says goes by SMS is sent to the handle as a participant of the SMS account, and a row on RCS is
-// matched as RCS. Also the script's argument check. Nothing here logs.
+// matched as RCS. F014: an SMS send to a handle with an SMS chat goes to that chat; a handle with no chat whose previous
+// attempt went as a participant (or in a new conversation) and failed is sent in a new conversation (ui): unless the
+// screen is locked, open shows an imessage: or sms: URL with the text and osascript presses Return in Messages through
+// System Events (Accessibility permission). Also the script's argument check, with its forced method. Nothing here logs.
+import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { normalizeRecipient, textHash, type SendService } from '../../function/src/api-contract.js';
+import { normalizeRecipient, textHash, type Recipient, type SendService } from '../../function/src/api-contract.js';
 import type { ChatDb, ChatDbRow } from './chat-db.js';
 import type { RunProcess } from './keychain.js';
 import { rowBody } from './sync-payload.js';
 
-/** How a text is sent: to a chat by its GUID, or to a handle as a participant of the iMessage (or SMS) account. */
-export type SendMethod = 'chat' | 'participant';
 /**
- * Where a text goes: the method and its target (a chat GUID for chat, a handle for participant), and for a participant
- * the account's service, iMessage unless SMS (F013).
+ * How a text is sent: to a chat by its GUID, to a handle as a participant of the iMessage (or SMS) account, or to a
+ * handle in a new conversation (ui, F014).
+ */
+export type SendMethod = 'chat' | 'participant' | 'ui';
+/**
+ * Where a text goes: the method and its target (a chat GUID for chat, a handle for participant and ui), and for a
+ * handle the service, iMessage unless SMS (F013).
  */
 export type SendTarget = { method: SendMethod; target: string; service?: SendService };
-/** What osascript made of a send: done, or failed with a short note that quotes nothing of the send. */
-export type SendResult = { ok: true } | { ok: false; error: string };
+/** Why a new-conversation send (F014) did not run, for the owner to fix: the screen is locked, or Accessibility is off. */
+export type SendFailureReason = 'screen_locked' | 'accessibility_denied';
+/**
+ * What osascript made of a send: done, or failed with a short note that quotes nothing of the send, and for a
+ * new-conversation send that could not run, why.
+ */
+export type SendResult = { ok: true } | { ok: false; error: string; reason?: SendFailureReason };
 /** The owner's chat.db row a send was confirmed by: its Messages ID, its error column and its service. */
 export type SentMatch = { messageGuid: string; error: number; service: SendService | 'RCS' };
 /** How long a confirmation waits for the sent row, how often it reads chat.db meanwhile, and what ends it early. */
 export type ConfirmTimings = { graceMs?: number; pollMs?: number; now?: () => number; signal?: AbortSignal };
 /** One send and its confirmation: when the send began (epoch ms), osascript's result, and the row found, if any. */
 export type SendAttempt = { at: number; sent: SendResult; match?: SentMatch };
-/** The owner-run script's arguments: the recipient and text to send, or why the script refuses to send. */
-export type SendArgs = { ok: true; to: string; text: string } | { ok: false; error: string };
+/** The owner-run script's arguments: the recipient and text to send, and the method it forces, or why it refuses. */
+export type SendArgs = { ok: true; to: string; text: string; method?: SendMethod } | { ok: false; error: string };
 
 export const OSASCRIPT = '/usr/bin/osascript';
+export const IOREG = '/usr/sbin/ioreg';
+export const OPEN = '/usr/bin/open';
 /** How long a send waits for its row in chat.db before it counts as unmatched, and how often it looks (F013/F015 refine). */
 export const CONFIRM_GRACE_MS = 60_000;
 export const CONFIRM_POLL_MS = 2_000;
@@ -49,42 +63,136 @@ const participantScript = (service: SendService) => `on run argv
   end tell
 end run`;
 const PARTICIPANT_SCRIPTS: Record<SendService, string> = { iMessage: participantScript('iMessage'), SMS: participantScript('SMS') };
+// The spike's press-return form (F014): item 1 of argv is how long to wait, in seconds, for the conversation open showed.
+const PRESS_RETURN_SCRIPT = `on run argv
+  delay (item 1 of argv as number)
+  tell application "Messages" to activate
+  tell application "System Events" to keystroke return
+end run`;
+const PRESS_RETURN_DELAY_SECONDS = '3';
+// The console session's registry entry as a plist; its CGSSessionScreenIsLocked key is true while the screen is locked
+// (absent otherwise).
+const IOREG_ARGS = ['-n', 'Root', '-d1', '-a'];
+const SCREEN_LOCKED = /<key>CGSSessionScreenIsLocked<\/key>\s*<true\s*\/>/;
+const URL_SCHEMES: Record<SendService, string> = { iMessage: 'imessage', SMS: 'sms' };
 // osascript ends a script error's message with its AppleScript error number, e.g. "... (-1728)".
 const APPLESCRIPT_ERROR_NUMBER = /\((-?\d+)\)\s*$/;
-export const SEND_USAGE = 'usage: pnpm --dir packages/daemon send:real -- --to <handle or chat GUID> --text <text> --yes';
+// How System Events refuses a keystroke without Accessibility permission: errAEEventNotPermitted (-1719) or
+// kAXErrorAPIDisabled (-25211), or its message.
+const NO_ASSISTIVE_ACCESS_NUMBERS = new Set(['-1719', '-25211']);
+const NO_ASSISTIVE_ACCESS_MESSAGE = 'not allowed assistive access';
+const SEND_METHODS: readonly SendMethod[] = ['chat', 'participant', 'ui'];
+// The previous attempts after which a handle with no chat is sent in a new conversation.
+const ESCALATES_TO_UI: ReadonlySet<SendMethod | null> = new Set(['participant', 'ui']);
+export const SEND_USAGE = 'usage: pnpm --dir packages/daemon send:real -- --to <handle or chat GUID> --text <text> [--method chat|participant|ui] --yes';
 
 /**
- * Where a send to `to` goes: a chat GUID by the chat method; a handle by SMS as a participant of the SMS account (F013);
- * a handle with a one-to-one chat in chat.db by the chat method to that chat (its iMessage chat first); any other handle
- * by the participant method. Throws for a recipient that is no handle or chat GUID (the bridge never queues one).
+ * Where a send to `to` goes: a chat GUID by the chat method; a send to a handle with a one-to-one chat in chat.db by the
+ * chat method to that chat (by iMessage its iMessage chat first, by SMS, F014, its SMS chat only); any other handle (by
+ * SMS, F013, the SMS account's) by the participant method, or in a new conversation (ui, F014) once the request's previous attempt, by `lastMethod`,
+ * went as a participant or in a new conversation (and failed, as every attempt before a claim did). Throws for a
+ * recipient that is no handle or chat GUID (the bridge never queues one).
  */
-export function resolveSendTarget(chatDb: ChatDb, to: string, service: SendService = 'iMessage'): SendTarget {
+export function resolveSendTarget(chatDb: ChatDb, to: string, service: SendService = 'iMessage', lastMethod: SendMethod | null = null): SendTarget {
   const recipient = normalizeRecipient(to);
   if (recipient.kind === 'chat') return { method: 'chat', target: recipient.chatGuid };
   if (recipient.kind === 'invalid') throw new Error('the recipient is no handle or chat GUID');
-  if (service === 'SMS') return { method: 'participant', target: recipient.handle, service };
+  const chatGuid = chatDb.oneToOneChat(recipient.handle, service === 'SMS' ? service : undefined);
+  if (chatGuid !== undefined) return { method: 'chat', target: chatGuid };
+  return handleTarget(recipient.handle, service, lastMethod);
+}
+
+// A send to a handle with no chat: as a participant, or in a new conversation after a participant or ui attempt.
+function handleTarget(handle: string, service: SendService, lastMethod: SendMethod | null): SendTarget {
+  const method = ESCALATES_TO_UI.has(lastMethod) ? 'ui' : 'participant';
+  return service === 'SMS' ? { method, target: handle, service } : { method, target: handle };
+}
+
+/**
+ * Where the owner-run script's send to `to` goes by the method it forces: by chat, a chat GUID or a handle's one-to-one
+ * chat; by participant or ui, the handle (parseSendArgs refuses a chat GUID for them). Throws when there is no such chat.
+ */
+export function forcedSendTarget(chatDb: ChatDb, to: string, method: SendMethod): SendTarget {
+  const recipient = normalizeRecipient(to);
+  if (recipient.kind === 'invalid') throw new Error('the recipient is no handle or chat GUID');
+  if (recipient.kind === 'chat') return { method: 'chat', target: recipient.chatGuid };
+  if (method !== 'chat') return { method, target: recipient.handle };
   const chatGuid = chatDb.oneToOneChat(recipient.handle);
-  return chatGuid === undefined ? { method: 'participant', target: recipient.handle } : { method: 'chat', target: chatGuid };
+  if (chatGuid === undefined) throw new Error('there is no one-to-one chat with this handle in chat.db');
+  return { method, target: chatGuid };
+}
+
+/**
+ * The URL open shows a new conversation by: imessage: (or sms:), the handle, and the text as its body, both URL-encoded
+ * except the handle's "+" and "@", which stay literal as in the schemes' documented forms (sms:+15551234567,
+ * imessage:user@example.com).
+ */
+export function newConversationUrl(service: SendService, handle: string, text: string): string {
+  const literalHandle = encodeURIComponent(handle).replace(/%2B/g, '+').replace(/%40/g, '@');
+  return `${URL_SCHEMES[service]}:${literalHandle}?body=${encodeURIComponent(text)}`;
 }
 
 /**
  * Sends the text through Messages by osascript, the text and target as its argv after "--" (so a text starting with "-"
- * is never read as an osascript option); resolves with what osascript made of it.
+ * is never read as an osascript option), or for the ui method in a new conversation (sendInNewConversation); resolves
+ * with what osascript made of it.
  */
 export async function sendViaMessages(run: RunProcess, { method, target, service = 'iMessage', text }: SendTarget & { text: string }): Promise<SendResult> {
+  if (method === 'ui') return sendInNewConversation(run, service, target, text);
   const script = method === 'chat' ? CHAT_SCRIPT : PARTICIPANT_SCRIPTS[service];
-  try {
-    const { status, stderr } = await run(OSASCRIPT, ['-e', script, '--', text, target], '');
-    if (status === 0) return { ok: true };
-    const errorNumber = APPLESCRIPT_ERROR_NUMBER.exec(stderr.trim())?.[1];
-    return { ok: false, error: `osascript exit ${status ?? '-'}${errorNumber === undefined ? '' : ` (${errorNumber})`}` };
-  } catch (error) {
-    return { ok: false, error: `osascript did not run: ${String((error as { code?: unknown }).code ?? 'error')}` };
-  }
+  const { failure } = await runChecked(run, OSASCRIPT, ['-e', script, '--', text, target]);
+  return failure === undefined ? { ok: true } : { ok: false, error: failure.error };
 }
 
 /**
- * The owner's newest row in the target chat (chat method) or in the target handle's chats (participant method), sent at
+ * A new-conversation send (F014), each step through the runner, argv only: nothing while the screen is locked
+ * (screen_locked); else open shows the conversation by its URL, and osascript presses Return in Messages after a delay
+ * (its only argv, after "--"); System Events refusing the keystroke is accessibility_denied.
+ */
+async function sendInNewConversation(run: RunProcess, service: SendService, handle: string, text: string): Promise<SendResult> {
+  if (await screenLocked(run)) return { ok: false, error: 'screen locked', reason: 'screen_locked' };
+  const opened = await runChecked(run, OPEN, [newConversationUrl(service, handle, text)]);
+  if (opened.failure !== undefined) return { ok: false, error: opened.failure.error };
+  const { failure } = await runChecked(run, OSASCRIPT, ['-e', PRESS_RETURN_SCRIPT, '--', PRESS_RETURN_DELAY_SECONDS]);
+  if (failure === undefined) return { ok: true };
+  return failure.noAssistiveAccess ? { ok: false, error: failure.error, reason: 'accessibility_denied' } : { ok: false, error: failure.error };
+}
+
+// Whether ioreg says the console session's screen is locked. An answer that cannot be read (ioreg failed, or no such
+// key) counts as unlocked, so the send goes ahead: on a locked screen nothing is sent, and its confirmation finds no row.
+async function screenLocked(run: RunProcess): Promise<boolean> {
+  try {
+    const { status, stdout } = await run(IOREG, IOREG_ARGS, '');
+    return status === 0 && SCREEN_LOCKED.test(stdout);
+  } catch {
+    return false;
+  }
+}
+
+// Runs the command; a failure is a short note naming only its exit status and, for osascript, its AppleScript error
+// number (never its argv or output), and whether it is System Events refusing for want of Accessibility permission.
+async function runChecked(run: RunProcess, command: string, args: string[]): Promise<{ failure?: { error: string; noAssistiveAccess: boolean } }> {
+  const name = basename(command);
+  try {
+    const { status, stderr } = await run(command, args, '');
+    if (status === 0) return {};
+    const { errorNumber, noAssistiveAccess } = command === OSASCRIPT ? appleScriptError(stderr) : { noAssistiveAccess: false };
+    return { failure: { error: `${name} exit ${status ?? '-'}${errorNumber === undefined ? '' : ` (${errorNumber})`}`, noAssistiveAccess } };
+  } catch (error) {
+    return { failure: { error: `${name} did not run: ${String((error as { code?: unknown }).code ?? 'error')}`, noAssistiveAccess: false } };
+  }
+}
+
+// What osascript's stderr says of a script error: its AppleScript error number, if any, and whether it is System Events
+// refusing for want of Accessibility permission. Only osascript's: another command's stderr may echo its argv (open's URL).
+function appleScriptError(stderr: string): { errorNumber?: string; noAssistiveAccess: boolean } {
+  const errorNumber = APPLESCRIPT_ERROR_NUMBER.exec(stderr.trim())?.[1];
+  const noAssistiveAccess = (errorNumber !== undefined && NO_ASSISTIVE_ACCESS_NUMBERS.has(errorNumber)) || stderr.includes(NO_ASSISTIVE_ACCESS_MESSAGE);
+  return { errorNumber, noAssistiveAccess };
+}
+
+/**
+ * The owner's newest row in the target chat (chat method) or in the target handle's chats (participant and ui), sent at
  * or after `since`, whose text hashes to `textHash`, read again every pollMs until graceMs have passed; undefined when
  * none appeared. Rejects with the signal's reason once it is aborted.
  */
@@ -125,22 +233,47 @@ export async function sendAndConfirm(
 }
 
 /**
- * The owner-run script's arguments (a leading "--" from pnpm dropped): --to, a handle or chat GUID, --text, and --yes,
- * the owner's go-ahead to send a real text; anything missing, unknown or not a recipient refuses with why.
+ * The owner-run script's arguments (a leading "--" from pnpm dropped): --to, a handle or chat GUID, --text, --method
+ * (F014), optional, the method to force (participant and ui only to a handle), and --yes, the owner's go-ahead to send a
+ * real text; anything missing, unknown or not a recipient refuses with why.
  */
 export function parseSendArgs(args: readonly string[]): SendArgs {
-  let values: { to?: string; text?: string; yes?: boolean };
-  try {
-    const options = { to: { type: 'string' }, text: { type: 'string' }, yes: { type: 'boolean' } } as const;
-    ({ values } = parseArgs({ args: args[0] === '--' ? args.slice(1) : [...args], options, strict: true }));
-  } catch {
-    return { ok: false, error: `refusing: unknown or malformed arguments\n${SEND_USAGE}` };
-  }
+  const values = sendOptions(args);
+  if (values === undefined) return refusal('unknown or malformed arguments');
   const { to, text, yes } = values;
-  if (!to?.trim() || !text?.trim()) return { ok: false, error: `refusing: --to and --text are both required\n${SEND_USAGE}` };
-  if (normalizeRecipient(to).kind === 'invalid') return { ok: false, error: `refusing: --to is no handle or chat GUID\n${SEND_USAGE}` };
-  if (yes !== true) return { ok: false, error: `refusing: add --yes to send a real text\n${SEND_USAGE}` };
-  return { ok: true, to, text };
+  if (!to?.trim() || !text?.trim()) return refusal('--to and --text are both required');
+  const recipient = normalizeRecipient(to);
+  if (recipient.kind === 'invalid') return refusal('--to is no handle or chat GUID');
+  const forced = forcedMethod(recipient, values.method);
+  if ('why' in forced) return refusal(forced.why);
+  if (yes !== true) return refusal('add --yes to send a real text');
+  return { ok: true, to, text, ...forced };
+}
+
+// The script's options, undefined when one is unknown or malformed.
+function sendOptions(args: readonly string[]): { to?: string; text?: string; method?: string; yes?: boolean } | undefined {
+  const options = { to: { type: 'string' }, text: { type: 'string' }, method: { type: 'string' }, yes: { type: 'boolean' } } as const;
+  try {
+    return parseArgs({ args: args[0] === '--' ? args.slice(1) : [...args], options, strict: true }).values;
+  } catch {
+    return undefined;
+  }
+}
+
+// The method --method forces (none when it is not given), or why it is refused: no method, or one that needs a handle.
+function forcedMethod(recipient: Recipient, method: string | undefined): { method?: SendMethod } | { why: string } {
+  if (method === undefined) return {};
+  if (!isSendMethod(method)) return { why: '--method is chat, participant or ui' };
+  return recipient.kind === 'chat' && method !== 'chat' ? { why: `--method ${method} needs a handle for --to` } : { method };
+}
+
+function isSendMethod(value: string): value is SendMethod {
+  return (SEND_METHODS as readonly string[]).includes(value);
+}
+
+// The script's refusal: why, then its usage.
+function refusal(why: string): SendArgs {
+  return { ok: false, error: `refusing: ${why}\n${SEND_USAGE}` };
 }
 
 // The first of these rows (newest first) whose body, as the sync reads it (rowBody), hashes to the request's.
