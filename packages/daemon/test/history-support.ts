@@ -587,7 +587,8 @@ export async function expectCloudCopyRebuilt({ history }: Pick<LoadedHistory, 'h
  * test ends.
  */
 export async function writeOtherRecords(): Promise<OtherRecords> {
-  const request = await createSendRequest();
+  // Scheduled, not queued: a linked app with message sync sends a queued request (F012), changing it.
+  const request = await createSendRequest('scheduled');
   const updatedAt = timestamp(Date.now());
   const settings = { sendsPaused: { booleanValue: false }, maxAttempts: { integerValue: '15' }, defaultPhoneRegion: { stringValue: 'US' }, updatedAt };
   await writeFirestoreDocument(SETTINGS_PATH, settings);

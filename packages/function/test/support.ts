@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect } from 'vitest';
 import { Client, StreamableHTTPClientTransport, type FetchLike } from '@modelcontextprotocol/client';
-import { API_VERSION } from '../src/api-contract.js';
+import { API_VERSION, API_VERSION_HEADER } from '../src/api-contract.js';
 import { EMULATOR_OWNER_UID, ownerIdToken, signInWithFirebaseToken, type FirebaseSession } from './emulator-accounts.js';
 
 export * from './emulator-accounts.js';
@@ -213,6 +213,18 @@ export function requestRevoke(accessToken: string, id: string, apiVersion = API_
     headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
     body: JSON.stringify({ apiVersion, id }),
   });
+}
+
+/**
+ * Calls a /trpc procedure as the Mac app does: this bearer token, at the app's API version unless another is given. A
+ * query is a GET with its input in the URL; a mutation, a POST of it.
+ */
+export function requestTrpc(accessToken: string, procedure: string, input: unknown = {}, { query = false, apiVersion = API_VERSION } = {}): Promise<Response> {
+  const url = new URL(`/trpc/${procedure}`, PUBLIC_BASE_URL);
+  const headers = { authorization: `Bearer ${accessToken}`, [API_VERSION_HEADER]: String(apiVersion) };
+  if (!query) return fetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(input) });
+  url.searchParams.set('input', JSON.stringify(input));
+  return fetch(url, { headers });
 }
 
 /** The record ids in the connected-apps list the bridge gives the app, as the Mac app lists them. */

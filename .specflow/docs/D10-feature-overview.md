@@ -182,7 +182,7 @@ An agent fetches every message since its last check, with no gaps and no duplica
 
 _Lets the owner send or schedule a text to anyone from any client, and know exactly what happened to it._
 
-### 🔵 F012 — Send a Text Now
+### 🟢 F012 — Send a Text Now
 
 An agent or the owner asks to send a text, and the Mac delivers it and reports real status.
 

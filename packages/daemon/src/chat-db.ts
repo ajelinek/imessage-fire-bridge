@@ -2,7 +2,8 @@
 // the highest ROWID (and, F007, the highest ever issued, and a row's Messages ID), the message rows after a ROWID in
 // ROWID order with their chat and sender handle, each chat's participants, and (F006) the message rows changed (edited,
 // unsent, delivered or read) since a time, in change-time order, and the newest change time, and (F008) the attachments
-// of a set of message rows, in one statement. Times become epoch milliseconds here. Nothing here logs: a node:sqlite
+// of a set of message rows, in one statement, and (F012) a handle's one-to-one chat and the owner's rows sent since a time
+// in a chat or in a handle's chats. Times become epoch milliseconds here. Nothing here logs: a node:sqlite
 // error message can quote row data, so callers log only its class.
 import { DatabaseSync } from 'node:sqlite';
 
@@ -67,7 +68,7 @@ function epochMs(column: string): string {
 // The statements that read message rows, built for the columns this chat.db's message table has: a column an older
 // macOS's chat.db lacks (F006's date_edited, date_retracted, associated_message_emoji, thread_originator_guid) reads as
 // NULL, and a change column it lacks marks no change; with no change column, nothing is ever read as changed.
-type RowStatements = { rowsAfter: string; changedRows?: string; maxChangedAt?: string };
+type RowStatements = { rowsAfter: string; sentRowsSince: string; changedRows?: string; maxChangedAt?: string };
 const ROW_FROM = `
   FROM message m
   LEFT JOIN handle h ON h.ROWID = m.handle_id
@@ -91,13 +92,19 @@ function rowStatements(columns: ReadonlySet<string>): RowStatements {
     ${optional('thread_originator_guid')} AS replyToGuid, c.ROWID AS chatId, c.guid AS chatGuid, c.style AS chatStyle, c.service_name AS chatService, c.display_name AS chatName,
     ${changedAt} AS changedAt`;
   const rowsAfter = `SELECT ${rowColumns} ${ROW_FROM} WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?`;
-  if (changeColumns.length === 0) return { rowsAfter };
+  // The owner's rows (F012) sent at or after a time in the chat with a GUID, or in any chat with a handle, newest first.
+  const sentRowsSince = `SELECT ${rowColumns} ${ROW_FROM}
+  WHERE m.ROWID IN (SELECT j.message_id FROM chat_message_join j JOIN chat t ON t.ROWID = j.chat_id
+    WHERE t.guid = ? OR t.ROWID IN (SELECT hj.chat_id FROM chat_handle_join hj JOIN handle th ON th.ROWID = hj.handle_id WHERE th.id = ? COLLATE NOCASE))
+  AND m.is_from_me = 1 AND ${epochMs('m.date')} >= ?
+  ORDER BY m.ROWID DESC`;
+  if (changeColumns.length === 0) return { rowsAfter, sentRowsSince };
   // The real messages (no system rows or tapbacks) at or below the watermark changed after a position, in change-time
   // order, ties by ROWID.
   const changedRows = `SELECT ${rowColumns} ${ROW_FROM}
   WHERE m.ROWID <= ? AND m.item_type = 0 AND m.associated_message_type = 0 AND (${changedAt} > ? OR (${changedAt} = ? AND m.ROWID > ?))
   ORDER BY changedAt, m.ROWID LIMIT ?`;
-  return { rowsAfter, changedRows, maxChangedAt: `SELECT MAX(${changedAt}) AS changedAt FROM message m` };
+  return { rowsAfter, sentRowsSince, changedRows, maxChangedAt: `SELECT MAX(${changedAt}) AS changedAt FROM message m` };
 }
 // The attachments of a set of message rows (F008), passed as one JSON array of ROWIDs, by message, in attachment order;
 // a row Messages hides (hide_attachment, a column an older chat.db lacks) or a link preview (its transfer name ends
@@ -110,6 +117,11 @@ function attachmentsStatement(columns: ReadonlySet<string>): string {
   ORDER BY j.message_id, a.ROWID`;
 }
 const ATTACHMENT_TABLES = "SELECT COUNT(*) AS tables FROM sqlite_master WHERE type = 'table' AND name IN ('attachment', 'message_attachment_join')";
+// A handle's one-to-one chat (F012): a chat whose only participant it is, its iMessage chat first, then the oldest.
+const ONE_TO_ONE_CHAT = `SELECT c.guid AS guid FROM chat c
+  JOIN chat_handle_join j ON j.chat_id = c.ROWID JOIN handle h ON h.ROWID = j.handle_id
+  WHERE h.id = ? COLLATE NOCASE AND (SELECT COUNT(*) FROM chat_handle_join k WHERE k.chat_id = c.ROWID) = 1
+  ORDER BY c.service_name = 'iMessage' DESC, c.ROWID LIMIT 1`;
 const PARTICIPANTS = 'SELECT h.id AS handle FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = ? ORDER BY h.ROWID';
 
 /** chat.db opened read-only; close it after each pass. */
@@ -183,6 +195,19 @@ export class ChatDb {
   /** The handles (handle.id) linked to this chat, in handle order. */
   participants(chatId: number): string[] {
     return (this.db.prepare(PARTICIPANTS).all(chatId) as { handle: string }[]).map(({ handle }) => handle);
+  }
+
+  /** The GUID of this handle's one-to-one chat (F012; its iMessage chat first), or undefined when it has none. */
+  oneToOneChat(handle: string): string | undefined {
+    return (this.db.prepare(ONE_TO_ONE_CHAT).get(handle) as { guid: string } | undefined)?.guid;
+  }
+
+  /**
+   * The owner's message rows (F012) sent at or after `sinceMs` in the chat with `chatGuid`, or in any chat with `handle`,
+   * newest first.
+   */
+  sentRowsSince({ chatGuid = null, handle = null }: { chatGuid?: string | null; handle?: string | null }, sinceMs: number): ChatDbRow[] {
+    return this.db.prepare(this.statements.sentRowsSince).all(chatGuid, handle, sinceMs) as ChatDbRow[];
   }
 
   close(): void {

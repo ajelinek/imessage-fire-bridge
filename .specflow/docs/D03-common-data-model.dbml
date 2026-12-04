@@ -148,7 +148,9 @@ Table outbox {
   attempts json [not null, note: '[{ n, service, method: chat|participant|ui, at, result: sent|error|no_match|rejected, error? }]. At most maxAttempts entries; no body text']
   nextAttemptAt timestamp
   sentMessageGuid string [ref: > messages.messageGuid]
-  reason string [note: 'Why it failed or was rejected. Non-sensitive']
+  reason string [note: 'Why it failed or was rejected. Non-sensitive. F012: invalid_recipient, chat_not_found, messages_error, no_match, send_error']
+  sentAt timestamp [note: 'F012: when the Mac recorded the send confirmed in chat.db']
+  deliveredAt timestamp [note: 'F012: from the sent message\'s deliveredAt, set when the sync stores it (settled after each sync write, in a transaction that re-checks status = sent)']
   createdBy string [not null, note: 'oauthClients.clientId. The menu-bar app is a registered client too']
   createdAt timestamp [not null]
   updatedAt timestamp [not null]

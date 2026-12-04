@@ -4,6 +4,7 @@ import type { BridgeTarget } from './bridge.js';
 import type { KeychainOptions } from './keychain.js';
 import type { Logger } from './logger.js';
 import type { ConfirmAlert } from './menu.js';
+import type { SendOptions } from './sender.js';
 import type { MessageSyncPaths } from './sync.js';
 
 export type AppOptions = {
@@ -48,6 +49,11 @@ export type AppOptions = {
    * events; no sync when omitted. Its data folder also holds the owner's captioning choice (F008).
    */
   messageSync?: MessageSyncPaths;
+  /**
+   * How the app sends the queued texts while linked with message sync (F012, sender.ts): the osascript runner (the real
+   * one when omitted) and the confirmation's grace and poll timings; tests pass a stand-in for Messages and shorten them.
+   */
+  send?: SendOptions;
 };
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;

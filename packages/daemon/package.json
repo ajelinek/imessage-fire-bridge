@@ -17,7 +17,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "build:app": "node scripts/build-app.mjs"
+    "build:app": "node scripts/build-app.mjs",
+    "send:real": "pnpm build && node scripts/send-for-real.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.4.0",

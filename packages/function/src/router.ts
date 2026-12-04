@@ -14,6 +14,9 @@
 // messages with a query's words (by chat, sender or sent time), newest first, and the chats by name (message-search.ts).
 // F011 adds read.messagesSince: the messages stored after an opaque cursor, in chat.db ROWID order, a page at a time,
 // one-time codes left out; a cursor from before a rebuild (sync.wipe increments syncEpoch) is stale (message-reads.ts).
+// F012 adds the outbox namespace (outbox-store.ts): any signed-in client queues a text (create) and reads a request's
+// status; only the Mac app claims a request, marks it sending and records its attempt, as only it syncs (macAppOnly).
+// Its logs carry the requestId, status and client, never the recipient or text.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -27,14 +30,17 @@ import {
   MAX_MIME_TYPE_LENGTH,
   MAX_NAME_LENGTH,
   MAX_PARTICIPANTS,
+  MAX_SEND_TEXT_LENGTH,
   MAX_TEXT_LENGTH,
+  type OutboxStatus,
 } from './api-contract.js';
 import { CURSOR_PATTERN, listChats, messagesSince, readThread } from './message-reads.js';
 import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
+import { claimSend, createSend, markSending, recordAttempt, sendStatus } from './outbox-store.js';
 
-/** Who made the call: the verified access token's owner UID and OAuth client. */
-export type Context = { uid: string; clientId: string };
+/** Who made the call: the verified access token's owner UID and OAuth client, and whether that client is the Mac app. */
+export type Context = { uid: string; clientId: string; macApp: boolean };
 export type PushMessagesInput = z.infer<typeof pushMessagesInput>;
 export type SyncedMessage = PushMessagesInput['messages'][number];
 export type SyncedChat = PushMessagesInput['chats'][number];
@@ -46,6 +52,8 @@ export type ReadThreadInput = z.infer<typeof readThreadInput>;
 export type SearchMessagesInput = z.infer<typeof searchMessagesInput>;
 export type SearchChatsInput = z.infer<typeof searchChatsInput>;
 export type MessagesSinceInput = z.infer<typeof messagesSinceInput>;
+export type CreateSendInput = z.infer<typeof createSendInput>;
+export type RecordAttemptInput = z.infer<typeof recordAttemptInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -186,21 +194,54 @@ export const searchMessagesInput = z
 // The chats whose name has the query's words, most recently active first.
 export const searchChatsInput = z.object({ query: searchQuery(MAX_CHAT_QUERY_LENGTH), limit: pageSize(MAX_CHAT_HITS, CHAT_HITS) });
 
+// A send (F012): its requestId (the caller's UUID, so a retry never sends twice), a recipient of at most this many
+// characters (a handle or a chat's GUID, normalized by outbox-store.ts) and a text with a word in it; an attempt's error
+// and a failure's reason are short, non-sensitive codes or notes.
+const MAX_RECIPIENT_LENGTH = 1_000;
+const MAX_REASON_LENGTH = 200;
+export const sendRequestInput = z.object({ requestId: z.uuid() });
+const note = utf16Max(MAX_REASON_LENGTH).refine((value) => value.length > 0);
+export const createSendInput = sendRequestInput.extend({
+  to: utf16Max(MAX_RECIPIENT_LENGTH).refine((to) => to.trim().length > 0),
+  text: utf16Max(MAX_SEND_TEXT_LENGTH).refine((body) => body.trim().length > 0),
+});
+// One attempt the Mac app made, and what it made of the request: sent as its Messages ID, or failed for a reason.
+const recordAttemptInput = sendRequestInput
+  .extend({
+    attempt: z.object({
+      service: z.enum(['iMessage', 'SMS']),
+      method: z.enum(['chat', 'participant', 'ui']),
+      at: time,
+      result: z.enum(['sent', 'error', 'no_match', 'rejected']),
+      error: note.optional(),
+    }),
+    outcome: z.enum(['sent', 'failed']),
+    sentMessageGuid: documentId.optional(),
+    reason: note.optional(),
+  })
+  .refine(({ outcome, sentMessageGuid, reason }) => (outcome === 'sent' ? sentMessageGuid !== undefined : reason !== undefined));
+
 const t = initTRPC.context<Context>().create({
   // Only the code leaves the bridge: a zod issue or a Firestore error can quote the input (text, handles, GUIDs).
   errorFormatter: ({ shape }) => ({ code: shape.code, message: shape.data.code, data: { code: shape.data.code, httpStatus: shape.data.httpStatus } }),
 });
 
+// A procedure only the Mac app may call: any other client is FORBIDDEN, before its input is read.
+const macAppProcedure = t.procedure.use(({ ctx, next }) => {
+  if (!ctx.macApp) throw new TRPCError({ code: 'FORBIDDEN' });
+  return next();
+});
+
 export const appRouter = t.router({
   sync: t.router({
-    pushMessages: t.procedure.input(pushMessagesInput).mutation(async ({ input, ctx }) => {
+    pushMessages: macAppProcedure.input(pushMessagesInput).mutation(async ({ input, ctx }) => {
       const stored = await storeMessages(input);
       const [updates, reactions] = [input.updates?.length ?? 0, input.reactions?.length ?? 0];
       const { updated, reacted, dropped } = stored;
       console.log(`sync pushed: messages=${input.messages.length} chats=${input.chats.length} client=${ctx.clientId} updates=${updates} reactions=${reactions} updated=${updated} reacted=${reacted} dropped=${dropped}`);
       return stored;
     }),
-    wipe: t.procedure.mutation(async ({ ctx }): Promise<WipeResult> => {
+    wipe: macAppProcedure.mutation(async ({ ctx }): Promise<WipeResult> => {
       const { messages, chats, done } = await wipeCloudCopy();
       console.log(`sync wiped: messages=${messages} chats=${chats} client=${ctx.clientId}`);
       return { deleted: messages + chats, done };
@@ -215,18 +256,55 @@ export const appRouter = t.router({
     searchChats: t.procedure.input(searchChatsInput).query(({ input }) => searchChats(input)),
     messagesSince: t.procedure.input(messagesSinceInput).query(({ input }) => messagesSince(input)),
   }),
+  // A request's transitions run in transactions (outbox-store.ts); one its state does not allow is a CONFLICT, as is a
+  // create under a requestId stored with other content.
+  outbox: t.router({
+    create: t.procedure.input(createSendInput).mutation(async ({ input, ctx }) => {
+      const created = (await createSend(input, ctx.clientId)) ?? conflict();
+      logSend(created.alreadyExisted ? 'create replayed' : 'created', input.requestId, created.status, ctx);
+      return created;
+    }),
+    status: t.procedure.input(sendRequestInput).query(async ({ input }) => (await sendStatus(input.requestId)) ?? notFound()),
+    claim: macAppProcedure.input(sendRequestInput).mutation(async ({ input, ctx }) => {
+      const claimed = await claimSend(input.requestId);
+      logSend(claimed.claimed ? 'claimed' : 'not claimed', input.requestId, claimed.claimed ? 'claimed' : 'unchanged', ctx);
+      return claimed;
+    }),
+    markSending: macAppProcedure.input(sendRequestInput).mutation(async ({ input, ctx }) => {
+      const status = (await markSending(input.requestId)) ?? conflict();
+      logSend('marked sending', input.requestId, status, ctx);
+      return { status };
+    }),
+    recordAttempt: macAppProcedure.input(recordAttemptInput).mutation(async ({ input, ctx }) => {
+      const status = (await recordAttempt(input)) ?? conflict();
+      logSend('attempt recorded', input.requestId, status, ctx);
+      return { status };
+    }),
+  }),
 });
 
-/** The procedures' context from a verified access token (the bearer check or the MCP endpoint's ran first). */
-export function contextOf(auth: AuthInfo | undefined): Context {
+/**
+ * The procedures' context from a verified access token (the bearer check or the MCP endpoint's ran first), and whether
+ * its check admits only the Mac app (/trpc's base-URL bearer check does, F009; the MCP endpoint's does not).
+ */
+export function contextOf(auth: AuthInfo | undefined, { macApp }: { macApp: boolean }): Context {
   const uid = auth?.extra?.['uid'];
   const clientId = auth?.clientId;
   if (typeof uid !== 'string' || clientId === undefined) throw new Error('verified access token has no uid or client id');
-  return { uid, clientId };
+  return { uid, clientId, macApp };
 }
 
 function notFound(): never {
   throw new TRPCError({ code: 'NOT_FOUND' });
+}
+
+function conflict(): never {
+  throw new TRPCError({ code: 'CONFLICT' });
+}
+
+// A send request's log line: what happened to it, its status, and the client; never its recipient or text.
+function logSend(event: string, requestId: string, status: OutboxStatus | 'unchanged', { clientId }: Context): void {
+  console.log(`outbox ${event}: requestId=${requestId} status=${status} client=${clientId}`);
 }
 
 export type AppRouter = typeof appRouter;

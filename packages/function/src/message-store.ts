@@ -6,7 +6,11 @@
 // which (F011) also increments system/settings' syncEpoch, so agents' messages_since cursors go stale.
 // F008: a message's stored text is its body with its attachments' captions (api-contract.ts's textWithCaptions), at
 // create and on an edit (from its stored attachments, so an edit keeps them), and its attachments are stored only when
-// it has any. Nothing here logs.
+// it has any. F012: once that write is committed, each sent send request (outbox, D03) whose message the call creates or
+// gives a delivered time is marked delivered, or failed when that message has a send error (sentOutcome, which
+// outbox-store.ts also applies when it records a send whose message is stored already), each in its own transaction
+// that reads the request and its message again, so a send recorded while the call was written settles either way.
+// Nothing here logs.
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { textWithCaptions } from './api-contract.js';
 import { db } from './firebase.js';
@@ -30,6 +34,8 @@ type Messages = { existing: Map<string, DocumentSnapshot>; created: Map<string, 
 const SCHEMA_VERSION = 1;
 // A wipe call deletes at most this many documents, in one batched write.
 const WIPE_BATCH_SIZE = 400;
+// The most values one Firestore "in" filter takes.
+const IN_FILTER_LIMIT = 30;
 
 /**
  * Stores the call: each message not yet stored is created, so a replay writes nothing and keeps its updatedAt; each
@@ -39,7 +45,8 @@ const WIPE_BATCH_SIZE = 400;
  * of its type and emoji); a stored message any of these change gets a new updatedAt in its one write, and one nothing
  * changes isn't written; an update or reaction of a message not stored is dropped (never created); each chat is merged
  * with only the fields F005 owns, keeping its stored lastMessageAt when that is later, and is not rewritten for an
- * update or a reaction.
+ * update or a reaction; after the write, each sent request whose message it creates or gives a delivered time is
+ * settled (sentOutcome), read only when there is such a message.
  */
 export async function storeMessages({ messages, updates = [], reactions = [], chats, namesUnknown = false }: PushMessagesInput): Promise<Stored> {
   const latest = new Map(updates.map((pushed) => [pushed.messageGuid, pushed]));
@@ -62,7 +69,18 @@ export async function storeMessages({ messages, updates = [], reactions = [], ch
     batch.set(db.collection('chats').doc(pushed.chatGuid), chatDocument(withLaterLastMessage(named, stored)), { merge: true });
   });
   await batch.commit();
+  await settleSentRequests(settlingMessages(messagesRead));
   return { stored: created.size, ...counts };
+}
+
+/**
+ * What a stored message means for the send request it was sent as: delivered at its delivered time, failed on a send
+ * error (chat.db's error is not 0), else nothing yet; nothing for a message not the owner's.
+ */
+export function sentOutcome({ isFromMe, deliveredAt, error }: Fields): Fields | undefined {
+  if (isFromMe !== true) return undefined;
+  if (deliveredAt instanceof Timestamp) return { status: 'delivered', deliveredAt };
+  return typeof error === 'number' && error !== 0 ? { status: 'failed', reason: 'send_error' } : undefined;
 }
 
 /** system/settings (D03), whose data.syncEpoch every wipe call increments (read by message-reads.ts). */
@@ -85,6 +103,34 @@ export async function wipeCloudCopy(): Promise<Wiped> {
   batch.set(settingsDocument(), { data: { syncEpoch: FieldValue.increment(1) }, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   await batch.commit();
   return { messages: messages.length, chats: chats.length, done: messages.length === 0 && chats.length < WIPE_BATCH_SIZE };
+}
+
+// Each message the call creates, or gives a delivered time, that would settle the send request it was sent as.
+function settlingMessages({ existing, created, changes }: Messages): string[] {
+  const delivered = [...changes].filter(([, fields]) => fields['deliveredAt'] !== undefined);
+  const states: [string, Fields][] = [...created, ...delivered.map(([id, fields]): [string, Fields] => [id, { ...existing.get(id)?.data(), ...fields }])];
+  return states.filter(([, state]) => sentOutcome(state) !== undefined).map(([id]) => id);
+}
+
+// Settles each sent request sent as one of these messages, found IN_FILTER_LIMIT messages at a time (no read when there
+// are none). Runs after the call's write, so a request recorded sent before this query is found here, and one recorded
+// after it read the message as written.
+async function settleSentRequests(ids: string[]): Promise<void> {
+  const chunks = Array.from({ length: Math.ceil(ids.length / IN_FILTER_LIMIT) }, (_, index) => ids.slice(index * IN_FILTER_LIMIT, (index + 1) * IN_FILTER_LIMIT));
+  const sent = db.collection('outbox').where('status', '==', 'sent');
+  const reads = await Promise.all(chunks.map((chunk) => sent.where('sentMessageGuid', 'in', chunk).get()));
+  await Promise.all(reads.flatMap(({ docs }) => docs).map(({ ref }) => settleSentRequest(ref)));
+}
+
+// In one transaction: a request still sent takes its stored message's outcome (sentOutcome), if it has one yet.
+async function settleSentRequest(ref: DocumentReference): Promise<void> {
+  await db.runTransaction(async (transaction) => {
+    const request = await transaction.get(ref);
+    const messageGuid: unknown = request.get('sentMessageGuid');
+    if (request.get('status') !== 'sent' || typeof messageGuid !== 'string') return;
+    const outcome = sentOutcome((await transaction.get(db.collection('messages').doc(messageGuid))).data() ?? {});
+    if (outcome !== undefined) transaction.update(ref, { ...outcome, updatedAt: FieldValue.serverTimestamp() });
+  });
 }
 
 // Up to WIPE_BATCH_SIZE documents of this collection, found by a key-only query (no index).

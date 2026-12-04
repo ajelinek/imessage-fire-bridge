@@ -5,8 +5,8 @@
 // shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
 // (app-status.ts), the options (app-options.ts), the connected apps (F004, connected-apps-section.ts), the sync with its
 // cloud-copy view, rebuild and schedule (F007) and captioning choice (F008, linked-sync.ts), and the one-alert gate they
-// share (alert-gate.ts). The status is a latest-value snapshot with listeners; the link's open send requests and their
-// changes pass through.
+// share (alert-gate.ts), and (F012) the sender of the queued texts (sender.ts). The status is a latest-value snapshot
+// with listeners; the link's open send requests and their changes pass through, and to the sender.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -20,6 +20,7 @@ import { Keychain } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
 import { LinkedSync } from './linked-sync.js';
 import { failureLine } from './logger.js';
+import { Sender } from './sender.js';
 
 // The status and the options live in their own modules; importers keep taking them from here.
 export type { AppStatus } from './app-status.js';
@@ -52,6 +53,8 @@ export class BridgeApp {
   private link: Link | undefined;
   // The message sync while linked, its cloud-copy view (also outside Linked) and the rebuild schedule (linked-sync.ts).
   private readonly messageSync: LinkedSync;
+  // The sender of the queued texts while linked (F012), only with message sync's chat.db.
+  private readonly sender: Sender | undefined;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -76,6 +79,11 @@ export class BridgeApp {
       endRevokedSignIn: () => this.endRevokedSignIn(),
     });
     this.messageSync = new LinkedSync({ ...options, alerts, bridgeUrl: options.bridge.baseUrl, syncCall: (request) => this.syncCall(request) });
+    const { messageSync, send, logger } = options;
+    if (messageSync !== undefined) {
+      const { messagesDir } = messageSync;
+      this.sender = new Sender({ ...send, messagesDir, logger, call: (request) => this.syncCall(request), openRequests: () => this.openSendRequests });
+    }
   }
 
   /** The last status published, or undefined until the first one is published. */
@@ -245,7 +253,7 @@ export class BridgeApp {
     this.running = false;
     clearTimeout(this.refreshTimer);
     await this.refreshing;
-    await this.messageSync.stop();
+    await Promise.all([this.messageSync.stop(), this.sender?.stop()]);
     // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
     this.accessToken = undefined;
     await this.closeLink();
@@ -434,9 +442,10 @@ export class BridgeApp {
     this.options.logger.info('linked');
     this.connectedAppsSection.load();
     this.messageSync.start();
+    this.sender?.start();
   }
 
-  // Each sync call (push or wipe) renews an expired bridge session as the app's other bridge calls do.
+  // Each sync call (push or wipe) and send call (F012) renews an expired bridge session as the app's other bridge calls do.
   private async syncCall<T>(request: (call: BridgeCallOptions) => Promise<T>): Promise<T> {
     const accessToken = this.accessToken;
     if (accessToken === undefined) throw new Error('not linked');
@@ -483,18 +492,21 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
-  // Leaving Linked drops the connected-apps view and the access token kept for it, and stops the message sync.
+  // Leaving Linked drops the connected-apps view and the access token kept for it, and stops the message sync and the
+  // sender.
   private updateStatus(status: AppStatus): void {
     if (status.state !== 'linked') {
       this.connectedAppsSection.clear();
       this.accessToken = undefined;
       void this.messageSync.stop();
+      void this.sender?.stop();
     }
     this.latest = status;
     for (const listener of this.listeners) listener(status);
   }
 
   private publishOutboxChange(change: OutboxChange): void {
+    this.sender?.notice(change);
     for (const listener of this.outboxListeners) listener(change);
   }
 }

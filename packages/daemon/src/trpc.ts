@@ -1,10 +1,12 @@
-// The app's calls to the bridge's tRPC router (/trpc, F005), made as callBridge makes the REST calls: with the app's
-// access token and API version, through the app's fetch. A refusal rejects as callBridge's do (ApiVersionMismatchError
-// for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews a 401 unchanged. The
-// router is imported for its type only, so none of the bridge's code reaches the app.
+// The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
+// calls: with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
+// (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
+// a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
+// the app.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
-import type { AppRouter, PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
+import type { Claimed } from '../../function/src/outbox-store.js';
+import type { AppRouter, PushMessagesInput, PushMessagesResult, RecordAttemptInput, WipeResult } from '../../function/src/router.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
@@ -25,6 +27,24 @@ export function pushMessages(options: BridgeCallOptions, input: PushMessagesInpu
  */
 export function wipeCloudCopy(options: BridgeCallOptions, signal?: AbortSignal): Promise<WipeResult> {
   return mutation(signal, () => bridgeClient(options).sync.wipe.mutate(undefined, { signal }));
+}
+
+/**
+ * outbox.claim (F012): claims this queued send request for the app to send; resolves with its recipient, text and text
+ * hash, or claimed false when the bridge has it in any other state. Cancelled by the signal as pushMessages is.
+ */
+export function claimSend(options: BridgeCallOptions, requestId: string, signal?: AbortSignal): Promise<Claimed> {
+  return mutation(signal, () => bridgeClient(options).outbox.claim.mutate({ requestId }, { signal }));
+}
+
+/** outbox.markSending (F012): marks the claimed request sending; a request not claimed is refused (CONFLICT). */
+export function markSending(options: BridgeCallOptions, requestId: string): Promise<{ status: string }> {
+  return mutation(undefined, () => bridgeClient(options).outbox.markSending.mutate({ requestId }));
+}
+
+/** outbox.recordAttempt (F012): records the sending request's attempt and outcome; resolves with its new status. */
+export function recordAttempt(options: BridgeCallOptions, input: RecordAttemptInput): Promise<{ status: string }> {
+  return mutation(undefined, () => bridgeClient(options).outbox.recordAttempt.mutate(input));
 }
 
 // Makes the call unless the signal is aborted already; a refusal rejects as itself.

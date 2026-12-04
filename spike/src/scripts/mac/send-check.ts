@@ -44,12 +44,12 @@ try {
 
 async function send(method: string, to: string, text: string): Promise<void> {
   if (method === 'chat') {
-    await run('osascript', ['-e', SEND_TO_CHAT, text, resolveChatGuid(to)]);
+    await run('osascript', ['-e', SEND_TO_CHAT, '--', text, resolveChatGuid(to)]);
   } else if (method === 'participant') {
-    await run('osascript', ['-e', SEND_TO_PARTICIPANT, text, to]);
+    await run('osascript', ['-e', SEND_TO_PARTICIPANT, '--', text, to]);
   } else if (method === 'url') {
     await run('open', [`imessage://${encodeURIComponent(to)}?body=${encodeURIComponent(text)}`]);
-    await run('osascript', ['-e', PRESS_RETURN, URL_SEND_DELAY_SECONDS]);
+    await run('osascript', ['-e', PRESS_RETURN, '--', URL_SEND_DELAY_SECONDS]);
   } else {
     throw new Error(`unknown --method ${method}`);
   }
