@@ -5,8 +5,11 @@
 // text hash the Mac app matches its sent chat.db row with (textHash), and the outbox procedures the Mac app calls. F013
 // (API 7) retries: a claim answers which service its attempt goes through (SendService) and its attempt number, and an
 // attempt may be recorded as RCS. F014 (API 8): a claim also answers the method of the request's previous attempt
-// (lastMethod), so the Mac app can open a new conversation for a handle whose participant send failed.
-export const API_VERSION = 8;
+// (lastMethod), so the Mac app can open a new conversation for a handle whose participant send failed. F015 (API 9):
+// crash-safe sending: markSending takes the attempt's method and the Mac app's start time, and the Mac app recovers a
+// claimed or sending request whose lease has ended (outbox.recover) with what it found in chat.db and the status it
+// found it for.
+export const API_VERSION = 9;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -76,6 +79,11 @@ export function textWithCaptions(body: string | null, attachments: readonly { ca
 export const MAX_SEND_TEXT_LENGTH = MAX_TEXT_LENGTH;
 /** Where a send request is (D03 outbox): F012's statuses, and F013's retry_wait (a failed attempt waits to retry). */
 export type OutboxStatus = 'queued' | 'claimed' | 'sending' | 'retry_wait' | 'sent' | 'delivered' | 'failed';
+/**
+ * How long a claimed or sending request is the Mac app's before it may be recovered (F015), in seconds from its claimedAt
+ * or sendingAt, when system/settings sets none: past the Mac app's 60 s wait for a sent row, and some clock skew.
+ */
+export const DEFAULT_CLAIM_LEASE_SECONDS = 120;
 /** The Messages account an attempt sends through (F013): iMessage, or SMS once a phone number's iMessage attempts failed. */
 export type SendService = 'iMessage' | 'SMS';
 /** Who a send goes to: an existing chat by its GUID, a phone number (E.164) or email handle, or no one valid. */

@@ -116,9 +116,11 @@ Note sending_overview {
   with the same textHash. Failure means an AppleScript error, no matching row after a grace window, or message.error != 0.
   A matched row with error = 0 is never sent again.
 
-  Recovery: on restart, a claimed or sending item whose claimedAt lease has expired is checked against chat.db first.
-  Found means sent. A claimed item with no match goes back to queued. A sending item with no match is retried only
-  after the grace window.
+  Recovery (F015, outbox.recover, Mac-app only): once an item's lease has ended by server time (claimed: claimedAt +
+  claimLeaseSeconds; sending: sendingAt + claimLeaseSeconds) and the daemon is not sending it, a claimed item goes back
+  to queued with no attempt (sending is marked before AppleScript runs, so it was never sent). A sending item is
+  checked against chat.db from the Mac's own send-start time: a clean row no other request has taken means sent; an
+  errored row is a send_error attempt; no row is a no_match attempt (the lease is the grace window). Both follow F013.
   '''
 }
 
@@ -140,7 +142,9 @@ Table outbox {
   text string [not null, note: 'Text only in v1. SENSITIVE']
   textHash string [not null, note: 'Hash of text, used to match the sent row in chat.db']
   status outbox_status [not null]
-  claimedAt timestamp [note: 'Lease start for claimed and sending; used for crash recovery']
+  claimedAt timestamp [note: 'Lease start for claimed; used for crash recovery']
+  sendingAt timestamp [note: 'F015: server time markSending committed; lease start for sending. Cleared when the item leaves sending']
+  claimLeaseSeconds int [note: 'F015: copied from settings at create (default 120; above the 60 s confirm grace)']
   sendAt timestamp [note: 'Null means now']
   timezone string [note: 'IANA zone the requester meant, for display']
   maxAttempts int [not null]

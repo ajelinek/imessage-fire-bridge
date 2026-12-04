@@ -4,13 +4,18 @@
 // request is created once per requestId: a retry with the same creator, recipient and text answers the stored request,
 // and anything else under that requestId conflicts. Its limits and backoff are copied from system/settings at creation,
 // and the claim is the one place that decides the service an attempt sends through. A status read never carries the
-// text. Nothing here logs.
-import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
-import { normalizeRecipient, textHash, type OutboxStatus, type Recipient, type SendService } from './api-contract.js';
+// text. F015: a claimed or sending request is the Mac app's for its lease (claimLeaseSeconds from claimedAt, or from
+// sendingAt, which markSending stores with the attempt's method and the Mac app's own start time); once that has ended
+// the Mac app recovers it. A claimed one goes back in the queue (claimed -> queued, no attempt counted): it was never
+// sent, since sending is marked before Messages is asked. A sending one is recovered by what the Mac app found in chat.db:
+// a clean row records it sent (unless another request was sent as that row: then it counts as none), an errored row a
+// send_error attempt, and no row a no_match one. Nothing here logs.
+import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import { DEFAULT_CLAIM_LEASE_SECONDS, normalizeRecipient, textHash, type OutboxStatus, type Recipient, type SendService } from './api-contract.js';
 import { db } from './firebase.js';
 import { isoOf } from './message-reads.js';
 import { sentOutcome, settingsDocument } from './message-store.js';
-import type { CreateSendInput, RecordAttemptInput } from './router.js';
+import type { CreateSendInput, MarkSendingInput, RecordAttemptInput, RecoverInput } from './router.js';
 
 /** What outbox.create answers: the request and its status, and whether it was already stored (no second send). */
 export type Created = { requestId: string; status: OutboxStatus; alreadyExisted?: true };
@@ -39,14 +44,22 @@ export type SendStatus = {
   nextAttemptAt: string | null;
   attempts: Attempt[];
 };
+/**
+ * What outbox.recover answers (F015): the request's new status, or why it was left as it is: its lease has not ended, it
+ * is not claimed or sending, or its status is not the one the Mac app's finding was made for.
+ */
+export type Recovered = { recovered: true; status: OutboxStatus } | { recovered: false; reason: 'not_expired' | 'not_recoverable' | 'status_changed' };
 type StoredAttempt = Omit<Attempt, 'at'> & { at: Timestamp };
+/** An attempt and its outcome, as recordAttempt records it. */
+type AttemptRecord = Omit<RecordAttemptInput, 'requestId'>;
 
-/** A request's limits and backoff (D03), copied from system/settings' data when it is created. */
-type Limits = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number };
+/** A request's limits, backoff and (F015) claim lease (D03), copied from system/settings' data when it is created. */
+type Limits = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number; claimLeaseSeconds: number };
 type Backoff = Pick<Limits, 'backoffBaseSeconds' | 'backoffMaxSeconds'>;
 
-// A request's limits when system/settings' data has none (D01: 15 attempts, 5 as iMessage, 30 s doubling to 1 h).
-const DEFAULT_LIMITS: Limits = { maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30, backoffMaxSeconds: 3_600 };
+// A request's limits when system/settings' data has none (D01: 15 attempts, 5 as iMessage, 30 s doubling to 1 h; F015: a
+// 120 s lease).
+const DEFAULT_LIMITS: Limits = { maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30, backoffMaxSeconds: 3_600, claimLeaseSeconds: DEFAULT_CLAIM_LEASE_SECONDS };
 // Why a request whose last attempt failed ends failed.
 const ATTEMPTS_EXHAUSTED = 'attempts_exhausted';
 
@@ -115,12 +128,17 @@ export function retryDelayMs(failedAttempts: number, { backoffBaseSeconds, backo
   return Math.min(backoffBaseSeconds * 2 ** (failedAttempts - 1), backoffMaxSeconds) * 1_000;
 }
 
-/** Marks a claimed request sending (claimed -> sending): its new status, or undefined when it is not claimed. */
-export function markSending(requestId: string): Promise<OutboxStatus | undefined> {
+/**
+ * Marks a claimed request sending (claimed -> sending), when (sendingAt, server time: its lease starts again;
+ * sendingStartedAt, the Mac app's own time, which its chat.db dates share) and by what method (F015): its new status, or
+ * undefined when it is not claimed.
+ */
+export function markSending({ requestId, method, startedAt }: MarkSendingInput): Promise<OutboxStatus | undefined> {
   return db.runTransaction(async (transaction) => {
     const stored = await transaction.get(outboxDocument(requestId));
     if (stored.get('status') !== 'claimed') return undefined;
-    transaction.update(stored.ref, { status: 'sending', updatedAt: FieldValue.serverTimestamp() });
+    const inFlight = { sendingAt: FieldValue.serverTimestamp(), sendingMethod: method ?? null, sendingStartedAt: startedAt === undefined ? null : Timestamp.fromMillis(startedAt) };
+    transaction.update(stored.ref, { status: 'sending', ...inFlight, updatedAt: FieldValue.serverTimestamp() });
     return 'sending';
   });
 }
@@ -131,24 +149,49 @@ export function markSending(requestId: string): Promise<OutboxStatus | undefined
  * its backoff has passed while it has attempts left, else failed as attempts_exhausted. Its new status, or undefined when
  * it is not sending.
  */
-export function recordAttempt({ requestId, attempt, outcome, sentMessageGuid, reason }: RecordAttemptInput): Promise<OutboxStatus | undefined> {
+export function recordAttempt({ requestId, ...record }: RecordAttemptInput): Promise<OutboxStatus | undefined> {
   return db.runTransaction(async (transaction) => {
-    const messageRefs = outcome === 'sent' && sentMessageGuid !== undefined ? [db.collection('messages').doc(sentMessageGuid)] : [];
-    const [stored, message] = await transaction.getAll(outboxDocument(requestId), ...messageRefs);
+    const [stored, message] = await readRequest(transaction, requestId, record.outcome === 'sent' ? record.sentMessageGuid : undefined);
     if (stored?.get('status') !== 'sending') return undefined;
-    const attempts = storedAttempts(stored);
-    const { at, ...recorded } = attempt;
-    const n = attempts.length + 1;
-    const fields = {
-      attempts: [...attempts, { n, ...recorded, at: Timestamp.fromMillis(at) }],
-      updatedAt: FieldValue.serverTimestamp(),
-      ...(outcome === 'sent'
-        ? { status: 'sent', reason: null, sentMessageGuid, sentAt: FieldValue.serverTimestamp(), ...sentOutcome(message?.data() ?? {}) }
-        : afterFailure(n, reason, limitsOf(stored))),
-    };
-    transaction.update(stored.ref, fields);
-    return fields.status as OutboxStatus;
+    return applyAttempt(transaction, stored, message, record);
   });
+}
+
+/**
+ * Recovers a claimed or sending request whose lease has ended by server time (F015). A claimed one goes back in the
+ * queue, unclaimed, with no attempt counted, whatever the Mac app found: it was never sent, so any row is another send's.
+ * A sending one is recovered by what the Mac app found in chat.db: a clean row records it sent as that row (as
+ * recordAttempt does), unless another request was sent as that row, when it counts as none; an errored row records a
+ * send_error attempt, and no row a no_match one, each failing as recordAttempt's do. Any other request, one whose lease
+ * has not ended, or one whose status is not the one the finding was made for (the Mac app's view of it out of date: a
+ * sending request is never failed by a finding made without looking in chat.db), is left as it is.
+ */
+export async function recoverSend({ requestId, status: madeFor, found }: RecoverInput): Promise<Recovered> {
+  const cleanGuid = found?.error === false ? found.sentMessageGuid : undefined;
+  const others = cleanGuid === undefined ? [] : await othersSentAs(cleanGuid, requestId);
+  return db.runTransaction(async (transaction) => {
+    const [stored, message] = await readRequest(transaction, requestId, cleanGuid);
+    if (stored === undefined) return { recovered: false, reason: 'not_recoverable' };
+    const declined = recoveryDeclined(stored, madeFor);
+    if (declined !== undefined) return { recovered: false, reason: declined };
+    if (madeFor === 'claimed') {
+      transaction.update(stored.ref, { status: 'queued', claimedAt: null, updatedAt: FieldValue.serverTimestamp() });
+      return { recovered: true, status: 'queued' };
+    }
+    const row = cleanGuid !== undefined && (await stillSentAs(transaction, others, cleanGuid)) ? null : found;
+    return { recovered: true, status: applyAttempt(transaction, stored, message, recoveredAttempt(stored, row)) };
+  });
+}
+
+// Why a recovery of the stored request, by a finding made for this status, is declined (F015): it is not claimed or
+// sending, its status is not that one, or its lease has not ended by server time; undefined when it is not.
+function recoveryDeclined(stored: DocumentSnapshot, madeFor: RecoverInput['status']): Extract<Recovered, { recovered: false }>['reason'] | undefined {
+  const status: unknown = stored.get('status');
+  if (status !== 'claimed' && status !== 'sending') return 'not_recoverable';
+  if (status !== madeFor) return 'status_changed';
+  const leaseStart = leaseStartMs(stored);
+  if (leaseStart === undefined || leaseStart + limitsOf(stored).claimLeaseSeconds * 1_000 > Date.now()) return 'not_expired';
+  return undefined;
 }
 
 // outbox/<requestId>.
@@ -156,8 +199,74 @@ function outboxDocument(requestId: string) {
   return db.collection('outbox').doc(requestId);
 }
 
+// The request, and the message it was sent as, when there is one.
+function readRequest(transaction: Transaction, requestId: string, sentMessageGuid: string | undefined) {
+  const messageRefs = sentMessageGuid === undefined ? [] : [db.collection('messages').doc(sentMessageGuid)];
+  return transaction.getAll(outboxDocument(requestId), ...messageRefs);
+}
+
+// Records the attempt on the sending (or recovered) request, numbered after its stored ones, with its outcome, clearing
+// its in-flight fields: its new status.
+function applyAttempt(transaction: Transaction, stored: DocumentSnapshot, message: DocumentSnapshot | undefined, { attempt, outcome, sentMessageGuid, reason }: AttemptRecord): OutboxStatus {
+  const attempts = storedAttempts(stored);
+  const { at, ...recorded } = attempt;
+  const n = attempts.length + 1;
+  const fields = {
+    attempts: [...attempts, { n, ...recorded, at: Timestamp.fromMillis(at) }],
+    ...NOT_IN_FLIGHT,
+    updatedAt: FieldValue.serverTimestamp(),
+    ...(outcome === 'sent'
+      ? { status: 'sent', reason: null, sentMessageGuid, sentAt: FieldValue.serverTimestamp(), ...sentOutcome(message?.data() ?? {}) }
+      : afterFailure(n, reason, limitsOf(stored))),
+  };
+  transaction.update(stored.ref, fields);
+  return fields.status as OutboxStatus;
+}
+
+// A sending request's in-flight fields once it is no longer sending (F015).
+const NOT_IN_FLIGHT = { sendingAt: null, sendingMethod: null, sendingStartedAt: null };
+
+// The requests other than this one sent as the message with this Messages ID (F015), read before the recovery's
+// transaction: the Firestore emulator never answers a query inside one, so stillSentAs reads each again within it. A
+// request sent as that ID between this query and the commit is not seen; that needs a second writer of sentMessageGuid
+// at once, and only the one Mac app writes it, running each recover and recordAttempt one after another.
+async function othersSentAs(sentMessageGuid: string, requestId: string): Promise<DocumentReference[]> {
+  const sent = await db.collection('outbox').where('sentMessageGuid', '==', sentMessageGuid).limit(2).get();
+  return sent.docs.filter(({ id }) => id !== requestId).map(({ ref }) => ref);
+}
+
+// Whether any of these requests is, within the transaction, still sent as that message: then its row is not this one's.
+async function stillSentAs(transaction: Transaction, others: DocumentReference[], sentMessageGuid: string): Promise<boolean> {
+  if (others.length === 0) return false;
+  return (await transaction.getAll(...others)).some((other) => other.get('sentMessageGuid') === sentMessageGuid);
+}
+
+// When the request's lease started, epoch ms: a sending one's sendingAt (its claimedAt when marked before F015), a
+// claimed one's claimedAt; undefined with neither, so its lease never ends.
+function leaseStartMs(stored: DocumentSnapshot): number | undefined {
+  const start: unknown = (stored.get('status') === 'sending' ? stored.get('sendingAt') : undefined) ?? stored.get('claimedAt');
+  return start instanceof Timestamp ? start.toMillis() : undefined;
+}
+
+// The attempt a recovered sending request is recorded with (F015), by the method it was sending by (else, marked before
+// F015, its recipient's usual one): sent as the clean row found, on the row's service; failed as send_error for an
+// errored row; failed as no_match, on the service its claim named, begun when the Mac app began sending, for no row.
+function recoveredAttempt(stored: DocumentSnapshot, found: RecoverInput['found']): AttemptRecord {
+  const to = stored.get('to') as string;
+  const method = (stored.get('sendingMethod') as SendMethod | null | undefined) ?? (normalizeRecipient(to).kind === 'chat' ? 'chat' : 'participant');
+  if (found === null) {
+    const service = serviceOf(to, storedAttempts(stored).length, limitsOf(stored));
+    const startedAt: unknown = stored.get('sendingStartedAt');
+    const at = startedAt instanceof Timestamp ? startedAt.toMillis() : (leaseStartMs(stored) ?? Date.now());
+    return { attempt: { service, method, at, result: 'no_match' }, outcome: 'failed', reason: 'no_match' };
+  }
+  const attempt = { service: found.service, method, at: found.at };
+  if (found.error) return { attempt: { ...attempt, result: 'error' }, outcome: 'failed', reason: 'send_error' };
+  return { attempt: { ...attempt, result: 'sent' }, outcome: 'sent', sentMessageGuid: found.sentMessageGuid };
+}
+
 // The fields a new request starts with, beyond its own (D03): not claimed, to send now, with no attempts yet.
-const NEW_REQUEST = { claimedAt: null, sendAt: null, timezone: null, attempts: [], nextAttemptAt: null, sentMessageGuid: null };
+const NEW_REQUEST = { claimedAt: null, sendAt: null, timezone: null, attempts: [], nextAttemptAt: null, sentMessageGuid: null, ...NOT_IN_FLIGHT };
 
 // The recipient as stored: a chat's GUID, a normalized handle, or, for neither, what was asked for, trimmed.
 function storedRecipient(recipient: Recipient, to: string): string {
@@ -179,11 +288,11 @@ function failureOf(recipient: Recipient, chat: DocumentSnapshot | undefined): st
 // Limits stored under this prefix (system/settings' "data.", or a request's own, ""), each a positive integer, else the
 // default.
 function limitsOf(document: DocumentSnapshot | undefined, prefix = ''): Limits {
-  const limit = (field: keyof Limits) => {
+  const limit = (field: keyof Limits): [keyof Limits, number] => {
     const value: unknown = document?.get(`${prefix}${field}`);
-    return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : DEFAULT_LIMITS[field];
+    return [field, typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : DEFAULT_LIMITS[field]];
   };
-  return { maxAttempts: limit('maxAttempts'), imessageAttemptsBeforeSms: limit('imessageAttemptsBeforeSms'), backoffBaseSeconds: limit('backoffBaseSeconds'), backoffMaxSeconds: limit('backoffMaxSeconds') };
+  return Object.fromEntries((Object.keys(DEFAULT_LIMITS) as (keyof Limits)[]).map(limit)) as Limits;
 }
 
 // The request's attempts, as stored.

@@ -1,12 +1,12 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
-// calls: with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
+// calls (F015 adds recover): with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
 // the app.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
-import type { Claimed } from '../../function/src/outbox-store.js';
-import type { AppRouter, PushMessagesInput, PushMessagesResult, RecordAttemptInput, WipeResult } from '../../function/src/router.js';
+import type { Claimed, Recovered } from '../../function/src/outbox-store.js';
+import type { AppRouter, MarkSendingInput, PushMessagesInput, PushMessagesResult, RecordAttemptInput, RecoverInput, WipeResult } from '../../function/src/router.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
@@ -37,14 +37,25 @@ export function claimSend(options: BridgeCallOptions, requestId: string, signal?
   return mutation(signal, () => bridgeClient(options).outbox.claim.mutate({ requestId }, { signal }));
 }
 
-/** outbox.markSending (F012): marks the claimed request sending; a request not claimed is refused (CONFLICT). */
-export function markSending(options: BridgeCallOptions, requestId: string): Promise<{ status: string }> {
-  return mutation(undefined, () => bridgeClient(options).outbox.markSending.mutate({ requestId }));
+/**
+ * outbox.markSending (F012): marks the claimed request sending, by this method, started at this time by the app's clock
+ * (F015); a request not claimed is refused (CONFLICT).
+ */
+export function markSending(options: BridgeCallOptions, input: MarkSendingInput): Promise<{ status: string }> {
+  return mutation(undefined, () => bridgeClient(options).outbox.markSending.mutate(input));
 }
 
 /** outbox.recordAttempt (F012): records the sending request's attempt and outcome; resolves with its new status. */
 export function recordAttempt(options: BridgeCallOptions, input: RecordAttemptInput): Promise<{ status: string }> {
   return mutation(undefined, () => bridgeClient(options).outbox.recordAttempt.mutate(input));
+}
+
+/**
+ * outbox.recover (F015): recovers the claimed or sending request whose lease has ended by what the app found in chat.db;
+ * resolves with its new status, or why the bridge left it as it is.
+ */
+export function recoverSend(options: BridgeCallOptions, input: RecoverInput): Promise<Recovered> {
+  return mutation(undefined, () => bridgeClient(options).outbox.recover.mutate(input));
 }
 
 // Makes the call unless the signal is aborted already; a refusal rejects as itself.
