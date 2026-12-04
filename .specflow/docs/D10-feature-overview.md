@@ -210,7 +210,7 @@ Failed sends retry with growing delays and switch to SMS for people without iMes
 
 ---
 
-### 🔵 F014 — First Text to a New Recipient
+### 🟢 F014 — First Text to a New Recipient
 
 A send to someone the owner has never texted still goes out.
 

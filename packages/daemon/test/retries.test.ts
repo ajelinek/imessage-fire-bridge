@@ -2,11 +2,12 @@
 // SMS account once the bridge says SMS, on the emulator bridge with a fixture Mac and a Messages stand-in
 // (send-support.ts), so no test runs the real osascript. The bridge's send settings are small (1 s doubling to 2 s, 4
 // attempts, 2 of them as iMessage), so a request goes through all its attempts within seconds; a retry still never
-// starts so soon that the previous attempt's row could confirm it.
+// starts so soon that the previous attempt's row could confirm it. Since F014 an SMS participant attempt that fails is
+// followed by a new conversation (ui).
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, test, vi } from 'vitest';
-import { GRACE_MS, queueSend, sendStatus, sentAsSms, sendArgs, SEND_ERROR, statusReaches, STATUS_WAIT_MS, useSendSettings, withSendingApp } from './send-support.js';
+import { GRACE_MS, osascriptCalls, queueSend, sendStatus, sentAsSms, sendArgs, SEND_ERROR, statusReaches, STATUS_WAIT_MS, useSendSettings, withSendingApp } from './send-support.js';
 import { JANE } from './support.js';
 
 const SMALL = { backoffBaseSeconds: 1, backoffMaxSeconds: 2, maxAttempts: 4, imessageAttemptsBeforeSms: 2 };
@@ -83,19 +84,20 @@ test('a send that fails every attempt ends failed, exhausted, after exactly its 
     // When a client queues a text to Jane's number.
     const request = await queueSend(token, JANE);
 
-    // Then it ends failed after its 4 attempts, 2 as iMessage and 2 as SMS, each with its service, method and result.
+    // Then it ends failed after its 4 attempts, 2 as iMessage and 2 as SMS (the second in a new conversation), each with
+    // its service, method and result.
     const failed = await statusReaches(token, request.requestId, 'failed', ALL_ATTEMPTS_MS);
     expect(failed).toMatchObject({ reason: 'attempts_exhausted', sentMessageGuid: null, nextAttemptAt: null });
     expect(failed.attempts.map(({ n, service, method, result }) => ({ n, service, method, result }))).toEqual([
       { n: 1, service: 'iMessage', method: 'chat', result: 'error' },
       { n: 2, service: 'iMessage', method: 'chat', result: 'error' },
       { n: 3, service: 'SMS', method: 'participant', result: 'error' },
-      { n: 4, service: 'SMS', method: 'participant', result: 'error' },
+      { n: 4, service: 'SMS', method: 'ui', result: 'error' },
     ]);
 
     // And no fifth send is tried.
     await delay(SMALL.backoffMaxSeconds * 1_000);
-    expect(messages.calls).toHaveLength(SMALL.maxAttempts);
+    expect(osascriptCalls(messages)).toHaveLength(SMALL.maxAttempts);
   }),
 );
 

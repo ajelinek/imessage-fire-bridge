@@ -4,9 +4,12 @@
 // answers SMS, whatever service the rows that failed them were on. The Mac app's calls are made here as it makes them (createCaller); no text is ever sent.
 // TS002: the backoff, and a claim before nextAttemptAt. TS003: the SMS switch, never for an email or chat. TS004:
 // exhaustion. TS005: no_match and send_error retry too. TS006: a request keeps the limits it was created with. TS007: an
-// RCS attempt is recorded as RCS.
+// RCS attempt is recorded as RCS. F014 TS006 (tagged @F014-TS006): a claim answers the method of the request's previous
+// attempt (lastMethod), so the Mac app can escalate a new recipient to a new conversation (ui), and a ui attempt's
+// reasons are recorded; API 8.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeEach, expect, test, vi } from 'vitest';
+import { API_VERSION } from '../src/api-contract.js';
 import { retryDelayMs } from '../src/outbox-store.js';
 import { appRouter } from '../src/router.js';
 import { clearCloudCopy, clearOutbox, collectionDocuments, deleteDocuments, outboxDocuments, seedCloudCopy, writeSendSettings } from './support.js';
@@ -22,7 +25,8 @@ const SMALL = { backoffBaseSeconds: 1, backoffMaxSeconds: 2, maxAttempts: 4, ime
 const DUE_WAIT_MS = 5_000;
 
 type Service = 'iMessage' | 'SMS' | 'RCS';
-type Failure = { service?: Service; result?: 'error' | 'no_match'; reason?: string };
+type Method = 'chat' | 'participant' | 'ui';
+type Failure = { service?: Service; method?: Method; result?: 'error' | 'no_match'; reason?: string };
 
 const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
 const agent = appRouter.createCaller({ uid: 'owner', clientId: 'connector', macApp: false });
@@ -164,6 +168,34 @@ test('an attempt confirmed by an RCS message is recorded as RCS @TS007', async (
   expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'sent', reason: null, attempts: [{ n: 1, service: 'RCS', result: 'sent' }] });
 });
 
+test('a claim answers the previous attempt\'s method, none on the first, and a ui attempt\'s reasons wait to retry @F014-TS006', { timeout: 30_000 }, async () => {
+  // Given the bridge speaks API 8, small limits, and a text queued to a phone number.
+  expect(API_VERSION).toBe(8);
+  await writeSendSettings(SMALL);
+  const requestId = await queue(PHONE);
+
+  // When the Mac app claims its first attempt, the claim names no previous method.
+  expect(await mac.outbox.claim({ requestId })).toMatchObject({ claimed: true, attempt: 1, lastMethod: null });
+  await mac.outbox.markSending({ requestId });
+
+  // And each later claim names the method of the attempt before it, whose reason the request waits for.
+  const failures = [
+    { method: 'participant', reason: 'messages_error' },
+    { method: 'ui', reason: 'screen_locked' },
+    { method: 'ui', reason: 'accessibility_denied' },
+  ] as const;
+  for (const [index, { method, reason }] of failures.entries()) {
+    expect(await recordFailure(requestId, { method, reason })).toBe('retry_wait');
+    expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'retry_wait', reason });
+    expect(await claimWhenDue(requestId)).toMatchObject({ claimed: true, attempt: index + 2, lastMethod: method });
+    await mac.outbox.markSending({ requestId });
+  }
+
+  // Then every attempt is recorded with its method.
+  const { attempts } = await agent.outbox.status({ requestId });
+  expect(attempts.map(({ method }) => method)).toEqual(['participant', 'ui', 'ui']);
+});
+
 /** An agent queues a text to this recipient: its requestId. */
 async function queue(to: string): Promise<string> {
   const requestId = randomUUID();
@@ -179,8 +211,8 @@ async function failAttempt(requestId: string, failure: Failure = {}): Promise<st
 }
 
 /** The Mac app records the sending request's failed attempt (osascript failed, unless given): its new status. */
-async function recordFailure(requestId: string, { service = 'iMessage', result = 'error', reason = 'messages_error' }: Failure): Promise<string> {
-  const attempt = { service, method: 'chat', at: Date.now(), result, ...(result === 'error' && { error: 'osascript exit 1 (-1728)' }) } as const;
+async function recordFailure(requestId: string, { service = 'iMessage', method = 'chat', result = 'error', reason = 'messages_error' }: Failure): Promise<string> {
+  const attempt = { service, method, at: Date.now(), result, ...(result === 'error' && { error: 'osascript exit 1 (-1728)' }) } as const;
   return (await mac.outbox.recordAttempt({ requestId, attempt, outcome: 'failed', reason })).status;
 }
 
