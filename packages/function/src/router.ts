@@ -16,7 +16,9 @@
 // one-time codes left out; a cursor from before a rebuild (sync.wipe increments syncEpoch) is stale (message-reads.ts).
 // F012 adds the outbox namespace (outbox-store.ts): any signed-in client queues a text (create) and reads a request's
 // status; only the Mac app claims a request, marks it sending and records its attempt, as only it syncs (macAppOnly).
-// Its logs carry the requestId, status and client, never the recipient or text.
+// Its logs carry the requestId, status and client, never the recipient or text. F013 retries a failed attempt: its record
+// puts the request in retry_wait (or failed, its attempts exhausted), and a later claim answers which service the next
+// attempt sends through; an attempt may be recorded as RCS, the service of the row that confirmed it.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -209,7 +211,7 @@ export const createSendInput = sendRequestInput.extend({
 const recordAttemptInput = sendRequestInput
   .extend({
     attempt: z.object({
-      service: z.enum(['iMessage', 'SMS']),
+      service: z.enum(['iMessage', 'SMS', 'RCS']),
       method: z.enum(['chat', 'participant', 'ui']),
       at: time,
       result: z.enum(['sent', 'error', 'no_match', 'rejected']),

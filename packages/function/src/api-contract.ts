@@ -2,8 +2,10 @@
 // daemon compiles it into its own build, so it must import nothing. The REST calls and /trpc share the check. F008
 // (API 5) adds a message's attachments, with their limits, and the one caption format (textWithCaptions) the bridge
 // stores a captioned message's text in. F012 (API 6) adds the outbox: a send's recipient rule (normalizeRecipient), the
-// text hash the Mac app matches its sent chat.db row with (textHash), and the outbox procedures the Mac app calls.
-export const API_VERSION = 6;
+// text hash the Mac app matches its sent chat.db row with (textHash), and the outbox procedures the Mac app calls. F013
+// (API 7) retries: a claim answers which service its attempt goes through (SendService) and its attempt number, and an
+// attempt may be recorded as RCS.
+export const API_VERSION = 7;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -71,8 +73,10 @@ export function textWithCaptions(body: string | null, attachments: readonly { ca
 
 // The longest text one send carries (F012), in UTF-16 code units: the longest the bridge stores.
 export const MAX_SEND_TEXT_LENGTH = MAX_TEXT_LENGTH;
-/** Where a send request is (D03 outbox): F012's statuses. */
-export type OutboxStatus = 'queued' | 'claimed' | 'sending' | 'sent' | 'delivered' | 'failed';
+/** Where a send request is (D03 outbox): F012's statuses, and F013's retry_wait (a failed attempt waits to retry). */
+export type OutboxStatus = 'queued' | 'claimed' | 'sending' | 'retry_wait' | 'sent' | 'delivered' | 'failed';
+/** The Messages account an attempt sends through (F013): iMessage, or SMS once a phone number's iMessage attempts failed. */
+export type SendService = 'iMessage' | 'SMS';
 /** Who a send goes to: an existing chat by its GUID, a phone number (E.164) or email handle, or no one valid. */
 export type Recipient = { kind: 'chat'; chatGuid: string } | { kind: 'handle'; handle: string } | { kind: 'invalid' };
 

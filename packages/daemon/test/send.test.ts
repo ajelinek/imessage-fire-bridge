@@ -1,143 +1,31 @@
 // F012 TS101-TS106: the linked app sends the bridge's queued texts through Messages, on the emulator bridge with a fixture
-// Mac (sync-support's withMacFixture). Messages is a stand-in: its osascript runner records each call and, as Messages
-// would, writes the owner's row into the fixture chat.db (or fails, writes nothing, or writes a row with a send error),
-// so no test runs the real osascript. Texts are queued and their status read through /trpc with the app's own token.
+// Mac and a Messages stand-in (send-support.ts), so no test runs the real osascript. Texts are queued and their status read
+// through /trpc with the app's own token. Since F013 a failed send waits to retry (retries.test.ts), so TS103 and TS106
+// see it in retry_wait after its first attempt.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
-import { expect, onTestFinished, test, vi } from 'vitest';
-import type { SendStatus } from '../../function/src/outbox-store.js';
-import { deleteOutboxDocument, requestTrpc, writeFirestoreDocument } from '../../function/test/support.js';
-import type { RunProcess } from '../src/keychain.js';
-import { appTestToken } from './sync-call-record.js';
+import { expect, test, vi } from 'vitest';
+import { writeFirestoreDocument } from '../../function/test/support.js';
 import {
-  clearCloudCopy,
-  JANE,
-  linkOwner,
-  setSendRequestStatus,
-  SYNC_BUDGET_MS,
-  syncedWithinBudget,
-  timestamp,
-  withLaunchedApp,
-  withMacFixture,
-  withRestartedApp,
-  type FixtureChat,
-  type LaunchedApp,
-  type MacFixture,
-  type TestKeychain,
-  type WrittenMessage,
-} from './support.js';
+  GRACE_MS,
+  NEW_HANDLE,
+  queueSend,
+  SEND_ERROR,
+  sendArgs,
+  sendStatus,
+  STATUS_WAIT_MS,
+  statusReaches,
+  withSendingApp,
+  type MessagesBehavior,
+  type Sending,
+} from './send-support.js';
+import { JANE, setSendRequestStatus, SYNC_BUDGET_MS, syncedWithinBudget, timestamp, withRestartedApp } from './support.js';
 
-/** What the Messages stand-in does with a send: sends it (writes the owner's row), fails, writes nothing, or writes a row with a send error. */
-type MessagesBehavior = 'sends' | 'fails' | 'writesNothing' | 'sendsWithError';
-/** One osascript call: the command, its argv, and when it started. */
-type OsascriptCall = { command: string; args: string[]; at: number };
-type FakeMessages = { run: RunProcess; calls: OsascriptCall[]; written: WrittenMessage[]; behavior: MessagesBehavior; maxInFlight: number };
-type Queued = { requestId: string; to: string; text: string };
-/** The launch options of a sending app: the fixture Mac's message sync, the Messages stand-in, and the bridge fetch, if any. */
-type SendingOptions = { messageSync: MacFixture['appOptions']['messageSync']; send: { run: RunProcess; confirmGraceMs: number; confirmPollMs: number }; fetch?: FetchLike };
-type Sending = { mac: MacFixture; jane: FixtureChat; messages: FakeMessages; launched: LaunchedApp; keychain: TestKeychain; token: string; options: SendingOptions };
 /** Claims the test holds at the bridge's door, by requestId: each resolves `reached` when the app's claim arrives. */
 type ClaimHolds = { fetch: FetchLike; hold(requestId: string): { reached: Promise<void>; release(): void } };
 
-// How long the app waits for a sent row, and how often it reads chat.db meanwhile (shortened from 60 s and 2 s).
-const GRACE_MS = 2_000;
-const POLL_MS = 100;
-// How long the Messages stand-in takes over a send, so two sends at once would overlap.
-const MESSAGES_DELAY_MS = 200;
-// A queued text reaches its next status within this long.
-const STATUS_WAIT_MS = 10_000;
-// The error column Messages writes on a send that failed after osascript returned.
-const SEND_ERROR = 22;
-const NEW_HANDLE = '+15559876543';
 const CLAIM_PATH = '/trpc/outbox.claim';
-
-function fakeMessages(mac: MacFixture, chats: FixtureChat[]): FakeMessages {
-  let inFlight = 0;
-  const fake: FakeMessages = {
-    calls: [],
-    written: [],
-    behavior: 'sends',
-    maxInFlight: 0,
-    run: async (command, args) => {
-      fake.calls.push({ command, args: [...args], at: Date.now() });
-      fake.maxInFlight = Math.max(fake.maxInFlight, ++inFlight);
-      try {
-        await delay(MESSAGES_DELAY_MS);
-        const [, , , text = '', target = ''] = args;
-        if (fake.behavior === 'fails') return { status: 1, stdout: '', stderr: `execution error: Messages got an error: Can’t send "${text}" to ${target}. (-1728)\n` };
-        if (fake.behavior !== 'writesNothing') fake.written.push(mac.messages.write(chatFor(target), { text, fromMe: true, columns: { error: fake.behavior === 'sendsWithError' ? SEND_ERROR : 0 } }));
-        return { status: 0, stdout: '', stderr: '' };
-      } finally {
-        inFlight -= 1;
-      }
-    },
-  };
-  // The chat a send to this target lands in: that chat, or for a participant send, a new one-to-one chat with it.
-  function chatFor(target: string): FixtureChat {
-    const chat = chats.find(({ guid }) => guid === target) ?? mac.messages.oneToOneChat(target, 'iMessage');
-    if (!chats.includes(chat)) chats.push(chat);
-    return chat;
-  }
-  return fake;
-}
-
-/**
- * Runs the body on a fixture Mac with a one-to-one iMessage chat with Jane and the app launched with the Messages
- * stand-in (and this bridge fetch, if any), linked as the owner.
- */
-async function withSendingApp(body: (sending: Sending) => Promise<void>, { fetch }: { fetch?: FetchLike } = {}): Promise<void> {
-  await clearCloudCopy();
-  await withMacFixture(async (mac) => {
-    const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
-    const messages = fakeMessages(mac, [jane]);
-    const options: SendingOptions = {
-      messageSync: mac.appOptions.messageSync,
-      send: { run: messages.run, confirmGraceMs: GRACE_MS, confirmPollMs: POLL_MS },
-      ...(fetch && { fetch }),
-    };
-    await withLaunchedApp(async (launched, keychain) => {
-      await linkOwner(launched);
-      await body({ mac, jane, messages, launched, keychain, token: await appTestToken(keychain), options });
-    }, options);
-  });
-}
-
-/** A client queues a text through outbox.create (a new requestId and text unless given); the bridge answers queued. */
-async function queueSend(token: string, to: string, { requestId = randomUUID() as string, text = `F012 text ${randomUUID()}` } = {}): Promise<Queued> {
-  onTestFinished(() => deleteOutboxDocument(requestId));
-  const response = await requestTrpc(token, 'outbox.create', { requestId, to, text });
-  expect(response.status).toBe(200);
-  expect(await trpcData(response)).toMatchObject({ requestId, status: 'queued' });
-  return { requestId, to, text };
-}
-
-async function sendStatus(token: string, requestId: string): Promise<SendStatus> {
-  const response = await requestTrpc(token, 'outbox.status', { requestId }, { query: true });
-  expect(response.status).toBe(200);
-  return (await trpcData(response)) as SendStatus;
-}
-
-/** The request's status once it reaches this one (within the wait). */
-function statusReaches(token: string, requestId: string, status: SendStatus['status'], timeout = STATUS_WAIT_MS): Promise<SendStatus> {
-  return vi.waitFor(
-    async () => {
-      const current = await sendStatus(token, requestId);
-      if (current.status !== status) throw new Error(`the request is ${current.status}, not ${status}, after ${timeout} ms`);
-      return current;
-    },
-    { timeout, interval: 100 },
-  );
-}
-
-async function trpcData(response: Response): Promise<unknown> {
-  return ((await response.json()) as { result: { data: unknown } }).result.data;
-}
-
-/** The argv after the script and its "--" (text, target) of each osascript call, in order. */
-function sendArgs({ calls }: FakeMessages): string[][] {
-  return calls.map(({ args }) => args.slice(3));
-}
 
 /** Jane texts the owner and the sync stores her chat in the cloud copy, so a text can be queued to it. */
 async function janeChatSynced({ mac, jane }: Pick<Sending, 'mac' | 'jane'>): Promise<void> {
@@ -218,13 +106,13 @@ const FAILURES: { case: string; behavior: MessagesBehavior; reason: string; atte
   { case: 'the sent row has a send error', behavior: 'sendsWithError', reason: 'send_error', attempt: { result: 'error', error: `Messages error ${SEND_ERROR}` } },
 ];
 
-test('a send that fails is recorded failed with its reason and one attempt @TS103 @errorPath', { timeout: 90_000 }, () =>
+test('a send that fails is recorded with its reason and one attempt, and waits to retry @TS103 @errorPath', { timeout: 90_000 }, () =>
   withSendingApp(async ({ messages, token }) => {
     for (const { behavior, reason, attempt } of FAILURES) {
       messages.behavior = behavior;
       const request = await queueSend(token, JANE);
-      const failed = await statusReaches(token, request.requestId, 'failed', GRACE_MS + STATUS_WAIT_MS);
-      expect(failed, behavior).toMatchObject({ reason, sentMessageGuid: null, attempts: [{ n: 1, method: 'chat', ...attempt }] });
+      const failed = await statusReaches(token, request.requestId, 'retry_wait', GRACE_MS + STATUS_WAIT_MS);
+      expect(failed, behavior).toMatchObject({ reason, sentMessageGuid: null, nextAttemptAt: expect.any(String), attempts: [{ n: 1, method: 'chat', ...attempt }] });
       expect(failed.attempts, behavior).toHaveLength(1);
     }
     expect(messages.calls).toHaveLength(FAILURES.length);
@@ -306,7 +194,7 @@ test('no app log line names a recipient, a text or a chat GUID @TS106', { timeou
     await statusReaches(token, toNew.requestId, 'sent');
     messages.behavior = 'fails';
     const refused = await queueSend(token, JANE);
-    await statusReaches(token, refused.requestId, 'failed');
+    await statusReaches(token, refused.requestId, 'retry_wait');
 
     const secrets = [jane.guid, JANE, NEW_HANDLE, ...[toChat, toNew, refused].map(({ text }) => text)];
     expect(launched.logs.filter((line) => secrets.some((secret) => line.includes(secret)))).toEqual([]);

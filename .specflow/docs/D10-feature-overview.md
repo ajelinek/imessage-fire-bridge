@@ -197,7 +197,7 @@ An agent or the owner asks to send a text, and the Mac delivers it and reports r
 
 ---
 
-### 🔵 F013 — Retries and SMS Fallback
+### 🟢 F013 — Retries and SMS Fallback
 
 Failed sends retry with growing delays and switch to SMS for people without iMessage.
 
