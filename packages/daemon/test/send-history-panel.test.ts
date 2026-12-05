@@ -11,7 +11,7 @@ import { expect, test, vi } from 'vitest';
 import type { SendHistory } from '../../function/src/send-history.js';
 import { deleteClientRecord, requestTrpc } from '../../function/test/support.js';
 import { LOAD_FAILED, SEND_HISTORY_CHANNELS, sendHistoryPanel, type SendHistorySnapshot } from '../src/send-history-panel.js';
-import { popoverStandIn, type PopoverStandIn } from './popover-support.js';
+import { latestSnapshot as latestOn, openedPopover, type PopoverStandIn } from './popover-support.js';
 import { queueSend, statusReaches, useSendSettings, withSendingApp } from './send-support.js';
 import { EMULATOR_TOKEN_LIFETIME_S, JANE, registeredClientId, waitForMenuLines, withLaunchedApp } from './support.js';
 
@@ -104,15 +104,12 @@ test('the popover\'s preload names the Send History panel\'s channels @TS008', (
 
 /** The popover with the Send History panel on this app, opened and its page ready. */
 function openPopover(app: Parameters<typeof sendHistoryPanel>[0]): PopoverStandIn {
-  const stand = popoverStandIn([sendHistoryPanel(app)]);
-  stand.controller.open();
-  stand.windows[0]?.ready();
-  return stand;
+  return openedPopover([sendHistoryPanel(app)]);
 }
 
 /** The last Send History snapshot the popover's open window was sent. */
 function latestSnapshot(stand: PopoverStandIn): SendHistorySnapshot | undefined {
-  return stand.windows.at(-1)?.snapshots(SEND_HISTORY_CHANNELS.snapshot).at(-1) as SendHistorySnapshot | undefined;
+  return latestOn(stand, SEND_HISTORY_CHANNELS.snapshot) as SendHistorySnapshot | undefined;
 }
 
 /** Waits until the latest snapshot is loaded with exactly the bridge's first page of history now, which `holds`: that page. */

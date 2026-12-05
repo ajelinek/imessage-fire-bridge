@@ -261,7 +261,7 @@ The owner and agents see pending and scheduled sends and can change or cancel th
 
 ---
 
-## 🔵 C005 — Agent Guardrails
+## 🟢 C005 — Agent Guardrails
 
 _Keeps agents acting only for the people the owner trusts, and gives the owner a stop switch and a full record._
 
@@ -279,7 +279,7 @@ The owner keeps a list of people agents may auto-respond to and act for, and age
 
 ---
 
-### 🔵 F019 — Pause All Sends
+### 🟢 F019 — Pause All Sends
 
 The owner stops every send with one switch and resumes when ready.
 

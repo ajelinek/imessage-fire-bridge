@@ -17,7 +17,10 @@
 // zone are stored, and a replay matches only the same sendAt. F017: the owner's and agents' side of an open request
 // (listing it, editing it while scheduled or queued, cancelling it while scheduled, queued or in retry_wait) is
 // pending-sends.ts's, built on the helpers this module exports; every other transition is this module's (or
-// message-store.ts's), and a claim never takes a cancelled request. Nothing here logs.
+// message-store.ts's), and a claim never takes a cancelled request. F019: while system/settings pauses every send
+// (send-pause.ts), a claim of a request that is due takes nothing and answers paused, so the first attempt, a retry and a
+// scheduled send come due all wait; an attempt claimed before the pause goes ahead. Everything else is unchanged by a
+// pause. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { DEFAULT_CLAIM_LEASE_SECONDS, normalizeRecipient, textHash, type OutboxStatus, type Recipient, type SendService } from './api-contract.js';
 import { db } from './firebase.js';
@@ -25,6 +28,7 @@ import { canonicalTimeZone, instantOfLocal, localOfInstant } from './local-time.
 import { isoOf } from './message-reads.js';
 import { sentOutcome, settingsDocument } from './message-store.js';
 import type { CreateSendInput, MarkSendingInput, RecordAttemptInput, RecoverInput } from './router.js';
+import { sendsPausedIn } from './send-pause.js';
 import { DEFAULT_OWNER_SETTINGS, ownerSettingsOf, type OwnerSettings } from './settings.js';
 
 /**
@@ -46,9 +50,9 @@ type SendMethod = RecordAttemptInput['attempt']['method'];
 /**
  * What outbox.claim answers: the recipient, text and hash of a request this call claimed, with the attempt's number, the
  * service it sends through and the method of the request's previous (failed) attempt, null on the first; or that it
- * claimed none.
+ * claimed none, and (F019) paused when it was due but every send is paused.
  */
-export type Claimed = { claimed: true; to: string; text: string; textHash: string; attempt: number; service: SendService; lastMethod: SendMethod | null } | { claimed: false };
+export type Claimed = { claimed: true; to: string; text: string; textHash: string; attempt: number; service: SendService; lastMethod: SendMethod | null } | { claimed: false; paused?: true };
 /** One attempt to send a request, as outbox.status gives it. */
 export type Attempt = Omit<RecordAttemptInput['attempt'], 'at'> & { n: number; at: string | null };
 /** What outbox.status answers: where a request is, never its text. Times are ISO; null until reached. */
@@ -156,12 +160,13 @@ export function sendStatusOf(snapshot: DocumentSnapshot): SendStatus {
  * Claims a queued request, one in retry_wait whose nextAttemptAt has come, or (F016) a scheduled one whose sendAt has
  * come, for the Mac app to send (-> claimed): its recipient, text and hash, the attempt's number, its service (SMS for
  * a phone number once its failed attempts reach imessageAttemptsBeforeSms, else iMessage), and its previous attempt's
- * method (F014). None otherwise.
+ * method (F014). None otherwise; none, paused, while system/settings pauses every send (F019).
  */
 export function claimSend(requestId: string): Promise<Claimed> {
   return db.runTransaction(async (transaction) => {
-    const stored = await transaction.get(outboxDocument(requestId));
-    if (!isDue(stored)) return { claimed: false };
+    const [stored, settings] = await transaction.getAll(outboxDocument(requestId), settingsDocument());
+    if (stored === undefined || !isDue(stored)) return { claimed: false };
+    if (sendsPausedIn(settings)) return { claimed: false, paused: true };
     transaction.update(stored.ref, { status: 'claimed', claimedAt: FieldValue.serverTimestamp(), nextAttemptAt: null, updatedAt: FieldValue.serverTimestamp() });
     const to = stored.get('to') as string;
     const attempts = storedAttempts(stored);

@@ -1,7 +1,36 @@
 /* The Pending Sends panel (F017): the Edit sheet's fields and the Cancel alert's detail. Its list of the open sends (a
    grouped inset list, each row with its status mark: a shape and a word, never colour alone) is the shell's shared
    panel- rules (popover.css, F021), as are the dialogs, their lines and the default button (F025), and the alert's width
-   and destructive button (F018). Uses the shell's tokens. */
+   and destructive button (F018). F019 adds the paused notice above the list. Uses the shell's tokens. */
+
+/* The paused notice (F019): an inset group row above the list (the shell's panel-group), a two-bar mark (a shape, never
+   colour alone) and words. */
+.ps-paused {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+
+.ps-paused[hidden] {
+  display: none;
+}
+
+.ps-paused-mark {
+  flex: none;
+  width: 4px;
+  height: 12px;
+  margin: 3px 3px 0;
+  border-right: 4px solid var(--warning);
+  border-left: 4px solid var(--warning);
+}
+
+.ps-paused-title {
+  color: var(--warning);
+  font-weight: 600;
+}
+
 .ps-mono {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
 }

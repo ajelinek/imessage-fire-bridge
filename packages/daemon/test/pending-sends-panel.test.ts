@@ -11,7 +11,7 @@ import { localOfInstant } from '../../function/src/local-time.js';
 import type { PendingSends } from '../../function/src/pending-sends.js';
 import { deleteClientRecord, outboxDocuments, requestTrpc, writeFirestoreDocument } from '../../function/test/support.js';
 import { PENDING_SENDS_CHANNELS, pendingSendsPanel, type PendingSendsSnapshot } from '../src/pending-sends-panel.js';
-import { popoverStandIn, type PopoverStandIn } from './popover-support.js';
+import { latestSnapshot as latestOn, openedPopover, popoverStandIn, type PopoverStandIn } from './popover-support.js';
 import { osascriptCalls, queueSend, sendArgs, sendStatus, statusReaches, STATUS_WAIT_MS, withSendingApp } from './send-support.js';
 import { chooseFromMenu, EMULATOR_TOKEN_LIFETIME_S, JANE, POPOVER_ITEM, registeredClientId, waitForMenuLines } from './support.js';
 
@@ -128,15 +128,12 @@ test('a refusal reaches the owner as the bridge\'s message; another sender chang
 
 /** The popover with the Pending Sends panel on this app, opened and its page ready. */
 function openPopover(app: Parameters<typeof pendingSendsPanel>[0]): PopoverStandIn {
-  const stand = popoverStandIn([pendingSendsPanel(app)]);
-  stand.controller.open();
-  stand.windows[0]?.ready();
-  return stand;
+  return openedPopover([pendingSendsPanel(app)]);
 }
 
 /** The last Pending Sends snapshot the popover's open window was sent. */
 function latestSnapshot(stand: PopoverStandIn): PendingSendsSnapshot | undefined {
-  return stand.windows.at(-1)?.snapshots(PENDING_SENDS_CHANNELS.snapshot).at(-1) as PendingSendsSnapshot | undefined;
+  return latestOn(stand, PENDING_SENDS_CHANNELS.snapshot) as PendingSendsSnapshot | undefined;
 }
 
 /** Waits until the latest snapshot is loaded with this many sends, exactly as the bridge lists them now: that list. */
@@ -146,7 +143,7 @@ function snapshotIsBridgeList(stand: PopoverStandIn, token: string, count: numbe
       const response = await requestTrpc(token, 'outbox.listPending', {}, { query: true });
       const listed = ((await response.json()) as { result: { data: PendingSends } }).result.data;
       expect(listed.sends).toHaveLength(count);
-      expect(latestSnapshot(stand)).toEqual({ state: 'loaded', ...listed });
+      expect(latestSnapshot(stand)).toEqual({ state: 'loaded', paused: false, ...listed });
       return listed;
     },
     { timeout: SNAPSHOT_WAIT_MS, interval: 100 },

@@ -13,8 +13,10 @@
 // result (changed: false, with a reason and a message), not a tool error. F021 adds list_send_history: an agent reads
 // every send request, newest first, with its attempts (no bodies), its text and the app that requested it. F018 adds
 // list_trusted_people, a read tool: the owner's trusted people, which only the Mac app changes (no tool writes the list,
-// and the router refuses any agent's write); every message the read tools return carries senderTrusted. F022 serves the
-// bridge's skills (skills.ts) on every server, and the tools a skill's rule governs state that rule from it.
+// and the router refuses any agent's write); every message the read tools return carries senderTrusted. F019 adds
+// sending_paused: an agent sees whether the owner has paused every send (and since when); no tool changes it, which only
+// the owner's Mac app does. F022 serves the bridge's skills (skills.ts) on every server, and the tools a skill's rule
+// governs state that rule from it.
 import { randomUUID } from 'node:crypto';
 import {
   createMcpHandler,
@@ -61,6 +63,9 @@ const NO_REQUEST = 'No send request with that requestId.';
 const NO_OWNER_TIMEZONE = "The owner's time zone is not known yet. Pass `timezone` (an IANA zone, e.g. America/Chicago) with sendAt.";
 // The pending-send tools change a request in place: safe to repeat, and reaching the owner's Mac.
 const CHANGES_A_SEND: ToolAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true };
+// What send_text and list_pending_sends say of a pause (F019).
+const WHILE_PAUSED =
+  'While the owner has paused sending, requests are still accepted and wait (queued or scheduled), and nothing is sent until the owner resumes; check sending_paused.';
 
 // The read tools (F009-F011): each read-only, calling its read procedure.
 const READ_TOOLS: ((server: McpServer) => void)[] = [
@@ -159,7 +164,7 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
         'sends it at that time, or as soon as it is back online if it was offline then; a sendAt now or past sends now. ' +
         'The answer shows sendAt (UTC), localSendAt and timezone. Check it with send_status. Pass your own `requestId` (a ' +
         'UUID) to make retries safe: the same requestId with the same `to`, `text` and `sendAt` never sends twice ' +
-        `(alreadyExisted: true), and with other content is an error. ${CONFIRM_BEFORE_SEND_RULE}`,
+        `(alreadyExisted: true), and with other content is an error. ${WHILE_PAUSED} ${CONFIRM_BEFORE_SEND_RULE}`,
       inputSchema: createSendFields.partial({ requestId: true }),
     },
     (caller, { requestId = randomUUID(), ...send }) => caller.outbox.create({ requestId, ...send }),
@@ -200,7 +205,7 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
         "one going out soonest first (by sendAt, nextAttemptAt, or else when it was created): each one's requestId, `to`, " +
         'text, status, who created it, attempts count, last reason, nextAttemptAt, its schedule (sendAt in UTC, localSendAt ' +
         'and timezone; all null to send now), and whether edit_send (canEdit) and cancel_send (canCancel) may change it ' +
-        'now. Gives at most `limit` (1-100, default 50); hasMore is true when more are pending.',
+        `now. Gives at most \`limit\` (1-100, default 50); hasMore is true when more are pending. ${WHILE_PAUSED}`,
       inputSchema: listPendingInput,
     },
     (caller, input) => caller.outbox.listPending(input),
@@ -260,6 +265,19 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
       annotations: CHANGES_A_SEND,
       errors: { known: { NOT_FOUND: NO_REQUEST, BAD_REQUEST: INVALID_INPUT }, failed: 'The bridge could not cancel the send. Try again.' },
     },
+  ),
+  toolOf(
+    'sending_paused',
+    {
+      title: 'Sending paused',
+      description:
+        'Gives whether the owner has paused every send (sendsPaused) and since when (pausedAt, ISO in UTC; null while not ' +
+        'paused). While paused, send_text and scheduled sends are still accepted and wait; nothing is sent until the owner ' +
+        'resumes from their Mac. Only the owner can pause or resume; no tool changes it.',
+      inputSchema: z.object({}),
+    },
+    (caller) => caller.settings.sendsPaused(),
+    { errors: { known: {}, failed: 'The bridge could not read whether sending is paused. Try again.' } },
   ),
 ];
 

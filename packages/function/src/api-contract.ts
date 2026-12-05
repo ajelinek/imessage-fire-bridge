@@ -19,7 +19,9 @@
 // F018 (API 14): trusted people: the trusted namespace lists the owner's trusted people to any client and takes adds,
 // updates and removes from the Mac app only; every message a read returns carries senderTrusted, matched by
 // handleMatchKey (a phone number's last 10 digits, an email case-folded).
-export const API_VERSION = 14;
+// F019 (API 15): pause all sends: settings.sendsPaused reads whether every send is paused, settings.setSendsPaused (the
+// Mac app's only) pauses or resumes, and a claim of a due request answers { claimed: false, paused: true } while paused.
+export const API_VERSION = 15;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API

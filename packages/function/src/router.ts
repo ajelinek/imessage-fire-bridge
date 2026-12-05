@@ -34,7 +34,9 @@
 // (settings.ts); a value its rules refuse is a normal answer naming each problem, logged by field name. F018 adds the
 // trusted namespace (trusted-people.ts): any signed-in client lists the owner's trusted people;
 // only the Mac app adds, updates and removes one (macAppProcedure), so no agent ever writes the list, whatever its tools.
-// Its logs carry the entry's id and the client, never a name, phone number or email.
+// Its logs carry the entry's id and the client, never a name, phone number or email. F019: any signed-in client reads
+// whether every send is paused (settings.sendsPaused); only the Mac app pauses or resumes (settings.setSendsPaused,
+// send-pause.ts), and while paused a claim takes nothing and answers paused.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -59,6 +61,7 @@ import { isTimeZone, LOCAL_DATE_TIME, wallClockMs } from './local-time.js';
 import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recoverSend, sendStatus, setOwnerTimezone } from './outbox-store.js';
 import { cancelSend, editSend, listPendingSends } from './pending-sends.js';
 import { sendHistory } from './send-history.js';
+import { sendPause, setSendPause } from './send-pause.js';
 import { getOwnerSettings, updateOwnerSettings } from './settings.js';
 import {
   addTrustedPerson,
@@ -374,7 +377,7 @@ export const appRouter = t.router({
     status: t.procedure.input(sendRequestInput).query(async ({ input }) => (await sendStatus(input.requestId)) ?? notFound()),
     claim: macAppProcedure.input(sendRequestInput).mutation(async ({ input, ctx }) => {
       const claimed = await claimSend(input.requestId);
-      logSend(claimed.claimed ? 'claimed' : 'not claimed', input.requestId, claimed.claimed ? 'claimed' : 'unchanged', ctx);
+      logSend(claimed.claimed ? 'claimed' : `not claimed${claimed.paused ? ' (paused)' : ''}`, input.requestId, claimed.claimed ? 'claimed' : 'unchanged', ctx);
       return claimed;
     }),
     markSending: macAppProcedure.input(markSendingInput).mutation(async ({ input, ctx }) => {
@@ -412,7 +415,8 @@ export const appRouter = t.router({
       return recovered;
     }),
   }),
-  // F016: the owner's time zone, which a sendAt with no zone of its own is read in. F025: the owner's settings.
+  // F016: the owner's time zone, which a sendAt with no zone of its own is read in. F025: the owner's settings. F019:
+  // whether every send is paused.
   settings: t.router({
     setOwnerTimezone: macAppProcedure.input(z.object({ timezone: timeZone })).mutation(async ({ input, ctx }) => {
       const timezone = await setOwnerTimezone(input.timezone);
@@ -427,6 +431,12 @@ export const appRouter = t.router({
       const fields = answer.changed ? Object.keys(input) : answer.problems.map(({ field }) => field);
       console.log(`settings ${answer.changed ? 'updated' : 'refused'}: fields=${fields.join(',')} client=${ctx.clientId}`);
       return answer;
+    }),
+    sendsPaused: t.procedure.query(() => sendPause()),
+    setSendsPaused: macAppProcedure.input(z.object({ paused: z.boolean() })).mutation(async ({ input, ctx }) => {
+      const view = await setSendPause(input.paused);
+      console.log(`settings sends ${input.paused ? 'paused' : 'resumed'}: client=${ctx.clientId}`);
+      return view;
     }),
   }),
   // F018: the owner's trusted people. Any client reads the list; only the Mac app changes it. A phone number that is none

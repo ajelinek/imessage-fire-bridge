@@ -4,7 +4,8 @@
 // how it was answered (its status and body); a test may script how each of the app's next sync calls is answered
 // (answerWith: with an HTTP error, or held: accepted and never answered or passed on), or have the stand-in itself
 // answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through
-// unrecorded. F007 adds each call's procedure (sync.pushMessages or sync.wipe) and when it was answered, and an answer
+// unrecorded, as do the settings.* procedures (F016's owner zone, F019's pause read on Linked): they are not sync calls.
+// F007 adds each call's procedure (sync.pushMessages or sync.wipe) and when it was answered, and an answer
 // the stand-in keeps from the app until the test releases it (holdAnswer, holdNthAnswer), and the failing or held
 // answers from the nth call of a procedure on (answerFromNth). Also TSM004's setup for a scenario that
 // reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart,
@@ -51,6 +52,8 @@ import {
 } from './support.js';
 
 const TRPC_PATH_PREFIX = '/trpc/';
+/** Bridge calls under this prefix are the app's settings calls (F016, F019), never sync calls: passed through unrecorded. */
+const SETTINGS_PATH_PREFIX = `${TRPC_PATH_PREFIX}settings.`;
 /** The app's sync calls' procedures on the bridge's tRPC router: its push calls and (F007) its wipe calls. */
 export const PUSH_PROCEDURE = 'sync.pushMessages';
 export const WIPE_PROCEDURE = 'sync.wipe';
@@ -269,13 +272,18 @@ function savedWatermark(messageSync: MessageSyncPaths): { path: string; saved: {
   return { path, saved: JSON.parse(readFileSync(path, 'utf8')) as { baseUrl: string; rowid: number; changedAt?: number } };
 }
 
+// Whether a bridge call to this path is a sync call: any tRPC call but a settings one.
+function isSyncCallPath(pathname: string): boolean {
+  return pathname.startsWith(TRPC_PATH_PREFIX) && !pathname.startsWith(SETTINGS_PATH_PREFIX);
+}
+
 /** Records each sync call the app makes through this stand-in, in order. */
 function recordSyncCalls(bridge: SwitchableBridge): SyncCallRecord {
   const calls: SyncCall[] = [];
   let script: SyncCallScript = () => undefined;
   let scriptedFrom = 0;
   async function recordingFetch(url: string | URL, init?: RequestInit): Promise<Response> {
-    if (!new URL(url).pathname.startsWith(TRPC_PATH_PREFIX)) return bridge.fetch(url, init);
+    if (!isSyncCallPath(new URL(url).pathname)) return bridge.fetch(url, init);
     const body = String(init?.body ?? '');
     const authorization = new Headers(init?.headers).get('authorization') ?? undefined;
     const procedure = new URL(url).pathname.slice(TRPC_PATH_PREFIX.length);

@@ -4,9 +4,11 @@
 // linked, and on the page's Try Again. The page's edit and cancel are checked here (their shape: a requestId, and an
 // edit's text, recipient and time as strings, the time null to send now), never trusted, sent to the bridge with only the
 // fields given, and answered with "Saved" or "Cancelled", or why not: the bridge's own refusal message, or a fixed one.
-// Every answer refetches the list. Nothing here logs, so no recipient or text reaches a log.
+// Every answer refetches the list. F019: a loaded snapshot also says whether every send is paused (the core's send
+// pause), and every change of that refetches it. Nothing here logs, so no recipient or text reaches a log.
 import type { CancelAnswer, EditAnswer, PendingSends } from '../../function/src/pending-sends.js';
 import type { EditSendInput } from '../../function/src/router.js';
+import type { BridgeApp } from './app.js';
 import { BridgeListFeed, isRecord, isString, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
 import type { BridgeCallOptions } from './link.js';
 import type { PopoverPanel } from './popover-window.js';
@@ -19,12 +21,15 @@ export const PENDING_SENDS_CHANNELS = {
   cancel: 'pending-sends:cancel',
   refresh: 'pending-sends:refresh',
 } as const;
-/** What the panel shows: not linked, the first list loading, a list that couldn't be fetched, or the bridge's list. */
-export type PendingSendsSnapshot = BridgeListSnapshot<PendingSends>;
+/**
+ * What the panel shows: not linked, the first list loading, a list that couldn't be fetched, or the bridge's list, with
+ * whether every send is paused (F019).
+ */
+export type PendingSendsSnapshot = BridgeListSnapshot<PendingSends & { paused: boolean }>;
 /** The answer to an edit or cancel: whether it changed the request, and the line the page shows. */
 export type IntentAnswer = { ok: boolean; message: string };
-/** The core the panel reads its status from and makes its bridge calls through. */
-export type PendingSendsCore = BridgeListCore;
+/** The core the panel reads its status from and makes its bridge calls through, and (F019) its send pause. */
+export type PendingSendsCore = BridgeListCore & Pick<BridgeApp, 'sendPause'>;
 
 const SAVED: IntentAnswer = { ok: true, message: 'Saved' };
 const CANCELLED: IntentAnswer = { ok: true, message: 'Cancelled' };
@@ -45,7 +50,10 @@ const EDIT_FIELDS: Readonly<Record<'to' | 'text' | 'sendAt', (value: unknown) =>
 
 /** The Pending Sends panel on this core, for the popover's controller (popover-window.ts). */
 export function pendingSendsPanel(core: PendingSendsCore): PopoverPanel {
-  const feed = new BridgeListFeed(core, (options) => listPendingSends(options), LOAD_FAILED);
+  // Each list is shown with the pause as the core holds it then (F019), and every change of the pause refetches it.
+  const fetchList = async (options: BridgeCallOptions) => ({ ...(await listPendingSends(options)), paused: core.sendPause.paused === true });
+  const feed = new BridgeListFeed(core, fetchList, LOAD_FAILED);
+  core.sendPause.onChange(() => feed.refresh());
   // An edit or cancel through the feed: this answer when it changed the request, else why not; then a refetch.
   const change = (call: (options: BridgeCallOptions) => Promise<EditAnswer | CancelAnswer>, done: IntentAnswer) =>
     feed.change({ call, answer: (answer) => (answer.changed ? done : { ok: false, message: answer.message }), failed: (message): IntentAnswer => ({ ok: false, message }), refusals: REFUSALS });

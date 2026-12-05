@@ -8,7 +8,8 @@
 // inside the open dialog, which stays open; a change done is announced on the shell's status line. Main checks every
 // intent; untrusted text (recipients, messages, refusals) is only ever set with textContent. The list's frame, states,
 // rows and status chips, the sheet, the alert, a field, the dialog lines and notice are the shell's shared parts
-// (Popover.ui, popover.css's panel- rules).
+// (Popover.ui, popover.css's panel- rules). F019: while every send is paused, a read-only notice between the heading and
+// the list says so (a note, not a control), updated in place.
 (() => {
   const api = window.popover.pendingSends;
   const {
@@ -49,7 +50,9 @@
       emptyDetail: 'Scheduled and queued sends appear here.',
       retry: () => api.refresh(),
     });
-    const panel = { section, shell, view, sends: new Map(), drafts: new Map() };
+    const notice = pausedNotice();
+    view.body.before(notice);
+    const panel = { section, shell, view, notice, sends: new Map(), drafts: new Map() };
     panel.edit = editSheet(panel);
     panel.cancel = cancelAlert(panel);
     api.onSnapshot((snapshot) => showSnapshot(panel, snapshot));
@@ -63,9 +66,25 @@
       panel.sends = new Map(snapshot.sends.map((send) => [send.requestId, send]));
       for (const requestId of [...panel.drafts.keys()].filter((id) => !panel.sends.has(id))) panel.drafts.delete(requestId);
     }
+    // A loading or failed snapshot keeps the last notice; a loaded one says whether sending is paused, and a not-linked
+    // one hides it.
+    if (snapshot.state === 'loaded' || snapshot.state === 'notLinked') panel.notice.hidden = snapshot.paused !== true;
     if (panel.view.show(snapshot)) panel.view.rows(snapshot.sends.map((send) => row(panel, send)));
     panel.edit.refreshed();
     panel.cancel.refreshed();
+  }
+
+  /** The paused notice (F019), hidden until a snapshot says sending is paused: a two-bar mark and its words. */
+  function pausedNotice() {
+    const notice = el('div', 'panel-group ps-paused');
+    notice.setAttribute('role', 'note');
+    notice.hidden = true;
+    const mark = el('span', 'ps-paused-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    const words = el('div', 'panel-details');
+    words.append(el('p', 'ps-paused-title', 'Sending is paused'), el('p', 'panel-muted', 'These requests wait. Nothing is sent until you turn off Pause All Sends in the menu bar menu.'));
+    notice.append(mark, words);
+    return notice;
   }
 
   function row(panel, send) {

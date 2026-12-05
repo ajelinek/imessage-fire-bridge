@@ -13,7 +13,7 @@ import { connectAsOwner, deleteClientRecord, deleteOutboxDocument, readToolAs, r
 import type { BridgeApp } from '../src/app.js';
 import { KeepAwake } from '../src/keep-awake.js';
 import { SETTINGS_CHANNELS, settingsPanel, type SettingsSnapshot } from '../src/settings-panel.js';
-import { popoverStandIn, type PopoverStandIn } from './popover-support.js';
+import { latestSnapshot as latestOn, popoverStandIn, type PopoverStandIn } from './popover-support.js';
 import { queueSend, sendStatus, withSendingApp } from './send-support.js';
 import { chooseFromMenu, EMULATOR_TOKEN_LIFETIME_S, JANE, POPOVER_ITEM, registeredClientId, waitForMenuLines } from './support.js';
 
@@ -190,7 +190,7 @@ async function bridgeSettings(token: string): Promise<OwnerSettings> {
 
 /** The last Settings snapshot the popover's open window was sent. */
 function latestSnapshot(stand: PopoverStandIn): SettingsSnapshot | undefined {
-  return stand.windows.at(-1)?.snapshots(SETTINGS_CHANNELS.snapshot).at(-1) as SettingsSnapshot | undefined;
+  return latestOn(stand, SETTINGS_CHANNELS.snapshot) as SettingsSnapshot | undefined;
 }
 
 /** Waits until the latest snapshot is loaded with the bridge's settings as they are now: those settings. */

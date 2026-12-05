@@ -224,7 +224,8 @@ Table outbox {
 Table system {
   id string [pk, note: '"settings" or "trustedUsers"']
   data json [not null, note: '''
-  settings: { sendsPaused, maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30,
+  settings: { sendsPaused (true = paused; missing = not paused), sendsPausedAt (when the pause began; null while not paused),
+              maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30,
               backoffMaxSeconds: 3600, captioningEnabled, defaultPhoneRegion: "US",
               ownerTimezone (IANA, written by the Mac app with settings.setOwnerTimezone), syncEpoch, keepAwakeWhileSending: false,
               rebuildSchedule (null = on demand only) }
@@ -237,7 +238,10 @@ Table system {
   Two small singleton documents. Each is read in a single get.
   - settings: written by the owner only, except data.syncEpoch, which every sync.wipe call increments in the same
     batch as its deletes (F011; a missing field is epoch 0), and data.ownerTimezone, which the Mac app's
-    settings.setOwnerTimezone (Mac-app only, F016) merges in, keeping the other fields. messages_since cursors are 'v1.<syncEpoch>.<rowid>', and
+    settings.setOwnerTimezone (Mac-app only, F016) merges in, keeping the other fields, and data.sendsPaused and
+    data.sendsPausedAt, which the Mac app's settings.setSendsPaused (Mac-app only, F019) merges in the same way: pausing
+    again keeps the first sendsPausedAt, resuming clears it to null. Any client reads them (settings.sendsPaused; agents
+    through the read-only MCP tool sending_paused), and no MCP tool writes them. messages_since cursors are 'v1.<syncEpoch>.<rowid>', and
     a cursor from another epoch is reported as stale. Schedule tools (send_text with sendAt) read local times in ownerTimezone unless the caller passes a
     zone; sendAt is always stored in UTC. syncEpoch increments on every rebuild, so agents know to reset their cursor.
     F025 (API 13; settings.ts): the owner's settings are read and changed through settings.get and settings.update, Mac-app
@@ -297,8 +301,12 @@ Table oauthClients {
 
 Note business_rules {
   '''
-  1. Send check. Checked by the function when a request is created, and by the daemon before every attempt.
-     settings.sendsPaused must be false (if it is true, requests wait), and the target must be a valid handle or a known chatGuid.
+  1. Send check. The target is checked by the function when a request is created: it must be a valid handle or a known
+     chatGuid. The pause (F019) is checked by the function in outbox.claim, which starts every attempt (the first, a
+     retry_wait one come due, a scheduled one come due): it reads settings in the claim's transaction and, while
+     sendsPaused is true, claims nothing and answers paused, so the request waits (a request not due is declined as
+     before). A create is accepted while paused with its normal status (queued or scheduled), and edit, cancel and lease
+     recovery still run (recovery never sends). An attempt claimed before the pause lands goes ahead (it is in flight).
      There is no recipient or volume restriction (owner decision). An invalid target sets status = failed with a reason.
   2. Security Rules for the owner client (the daemon, signed in with a custom token):
      - Read only: outbox, for the listener.

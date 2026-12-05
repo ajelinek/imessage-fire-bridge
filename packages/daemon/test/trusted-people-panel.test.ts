@@ -11,7 +11,7 @@ import { expect, onTestFinished, test, vi } from 'vitest';
 import type { TrustedPeople } from '../../function/src/trusted-people.js';
 import { deleteClientRecord, deleteDocuments, requestTrpc, systemDocument } from '../../function/test/support.js';
 import { TRUSTED_PEOPLE_CHANNELS, trustedPeoplePanel, type TrustedPeopleSnapshot } from '../src/trusted-people-panel.js';
-import { popoverStandIn, type PopoverStandIn } from './popover-support.js';
+import { latestSnapshot as latestOn, openedPopover, type PopoverStandIn } from './popover-support.js';
 import { withSendingApp } from './send-support.js';
 import { EMULATOR_TOKEN_LIFETIME_S, registeredClientId, waitForMenuLines, withLaunchedApp } from './support.js';
 
@@ -116,15 +116,12 @@ test('refusals and guards reach the owner as clear messages @TS009 @errorPath', 
 
 /** The popover with the Trusted People panel on this app, opened and its page ready. */
 function openPopover(app: Parameters<typeof trustedPeoplePanel>[0]): PopoverStandIn {
-  const stand = popoverStandIn([trustedPeoplePanel(app)]);
-  stand.controller.open();
-  stand.windows[0]?.ready();
-  return stand;
+  return openedPopover([trustedPeoplePanel(app)]);
 }
 
 /** The last Trusted People snapshot the popover's open window was sent. */
 function latestSnapshot(stand: PopoverStandIn): TrustedPeopleSnapshot | undefined {
-  return stand.windows.at(-1)?.snapshots(TRUSTED_PEOPLE_CHANNELS.snapshot).at(-1) as TrustedPeopleSnapshot | undefined;
+  return latestOn(stand, TRUSTED_PEOPLE_CHANNELS.snapshot) as TrustedPeopleSnapshot | undefined;
 }
 
 /** The bridge's trusted list, read as the Mac app reads it. */

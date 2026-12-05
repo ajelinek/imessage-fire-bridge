@@ -4,7 +4,7 @@
 // stores only the changed fields, or refuses with every problem, a fixed message per setting in the owner's words that
 // quotes nothing of the input. The outbox (outbox-store.ts, pending-sends.ts) and the person lookups (message-reads.ts,
 // message-search.ts) read them through ownerSettingsOf. system/settings' other fields (ownerTimezone, syncEpoch, a
-// claim lease) are kept. Nothing here logs.
+// claim lease, F019's send pause, which send-pause.ts owns) are kept. Nothing here logs.
 import { FieldValue, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { isPhoneRegion, type PhoneRegion } from './api-contract.js';
 import { db } from './firebase.js';
