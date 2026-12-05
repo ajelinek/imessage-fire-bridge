@@ -1,0 +1,265 @@
+/* The Pending Sends panel (F017): a grouped inset list of the open sends, each with its status mark (a shape and a word,
+   never colour alone), and the Edit sheet and Cancel alert. Uses the shell's tokens (popover.css). */
+.ps-count {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.ps-group {
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--group-bg);
+}
+
+.ps-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ps-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-left: 12px;
+  padding: 10px 12px 10px 0;
+}
+
+.ps-row + .ps-row {
+  border-top: 1px solid var(--separator);
+}
+
+.ps-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.ps-details p {
+  margin: 0;
+}
+
+.ps-recipient {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.ps-muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ps-meta {
+  margin-top: 2px;
+}
+
+.ps-reason {
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.ps-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* The status marks: a filled dot (scheduled), a hollow ring (queued), a triangle (retrying), a square (sending). */
+.ps-mark {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+}
+
+.ps-mark-scheduled {
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.ps-mark-queued {
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+}
+
+.ps-mark-retrying {
+  width: 0;
+  height: 0;
+  border-right: 4px solid transparent;
+  border-bottom: 7px solid var(--warning);
+  border-left: 4px solid transparent;
+}
+
+.ps-mark-sending {
+  background: var(--success);
+}
+
+.ps-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+}
+
+.ps-button {
+  min-height: 24px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--group-bg);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.ps-button:disabled {
+  opacity: 0.5;
+}
+
+.ps-default {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  .ps-default {
+    color: #10161f;
+  }
+}
+
+.ps-destructive {
+  color: var(--error);
+}
+
+.ps-state {
+  padding: 32px;
+  text-align: center;
+}
+
+.ps-state p {
+  margin: 0 0 4px;
+}
+
+.ps-state-line {
+  font-weight: 600;
+}
+
+.ps-state .ps-button {
+  margin-top: 8px;
+}
+
+.ps-error {
+  color: var(--error);
+}
+
+/* The Edit sheet and the Cancel alert: modal dialogs over a dimmed window. */
+.ps-dialog {
+  box-sizing: border-box;
+  padding: 16px 20px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--group-bg);
+  color: var(--text);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+}
+
+.ps-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.ps-sheet {
+  width: 440px;
+}
+
+.ps-alert {
+  width: 320px;
+}
+
+.ps-dialog-title {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ps-label {
+  display: block;
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+
+.ps-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.ps-mono {
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+textarea.ps-input {
+  resize: vertical;
+}
+
+.ps-counter {
+  margin: 2px 0 0;
+  text-align: right;
+}
+
+.ps-when {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ps-radio {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 2px 0;
+}
+
+.ps-time {
+  width: auto;
+}
+
+.ps-time:disabled {
+  opacity: 0.5;
+}
+
+.ps-notice {
+  margin: 10px 0 0;
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.ps-dialog-error {
+  min-height: 1.4em;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.ps-footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.ps-cancel-detail p {
+  margin: 0 0 4px;
+}

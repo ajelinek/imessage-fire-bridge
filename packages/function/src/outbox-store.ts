@@ -12,7 +12,10 @@
 // send_error attempt, and no row a no_match one. F016: a request created with a sendAt (a local date-time, read in the
 // caller's zone or else the owner's, system/settings' data.ownerTimezone) still ahead is scheduled, and a claim takes it
 // once its sendAt has come by server time (scheduled -> claimed); one now or past is queued. Either way its sendAt and
-// zone are stored, and a replay matches only the same sendAt. Nothing here logs.
+// zone are stored, and a replay matches only the same sendAt. F017: the owner's and agents' side of an open request
+// (listing it, editing it while scheduled or queued, cancelling it while scheduled, queued or in retry_wait) is
+// pending-sends.ts's, built on the helpers this module exports; every other transition is this module's (or
+// message-store.ts's), and a claim never takes a cancelled request. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { DEFAULT_CLAIM_LEASE_SECONDS, normalizeRecipient, textHash, type OutboxStatus, type Recipient, type SendService } from './api-contract.js';
 import { db } from './firebase.js';
@@ -33,6 +36,8 @@ export type ScheduleView = { sendAt: string; localSendAt: string; timezone: stri
 export type Created = { requestId: string; status: OutboxStatus; alreadyExisted?: true } & Partial<ScheduleView>;
 /** What outbox.create answers when a sendAt names no zone and the owner's is not known (F016): nothing is stored. */
 export const NO_TIMEZONE = 'no_timezone';
+/** Why a request to a recipient fails at once: no handle or chat, or a chat that is not stored. */
+export type RecipientFailure = 'invalid_recipient' | 'chat_not_found';
 /** How an attempt was sent (D02): to a chat, to a handle as a participant, or in a new conversation (ui, F014). */
 type SendMethod = RecordAttemptInput['attempt']['method'];
 /**
@@ -71,7 +76,7 @@ type AttemptRecord = Omit<RecordAttemptInput, 'requestId'>;
 type Limits = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number; claimLeaseSeconds: number };
 type Backoff = Pick<Limits, 'backoffBaseSeconds' | 'backoffMaxSeconds'>;
 /** When a request is to be sent (F016), epoch ms, and the zone its sendAt was read in; both null to send now. */
-type Schedule = { sendAtMs: number; timezone: string } | { sendAtMs: null; timezone: null };
+export type Schedule = { sendAtMs: number; timezone: string } | { sendAtMs: null; timezone: null };
 
 // A request's limits when system/settings' data has none (D01: 15 attempts, 5 as iMessage, 30 s doubling to 1 h; F015: a
 // 120 s lease).
@@ -90,8 +95,7 @@ export async function createSend({ requestId, to, text, sendAt, timezone }: Crea
   const fields = { to: storedRecipient(recipient, to), textHash: await textHash(text), createdBy };
   const ref = outboxDocument(requestId);
   return db.runTransaction(async (transaction) => {
-    const chatRefs = recipient.kind === 'chat' ? [db.collection('chats').doc(recipient.chatGuid)] : [];
-    const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs);
+    const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs(recipient));
     const schedule = scheduleOf(sendAt, timezone, settings);
     if (schedule === undefined) return NO_TIMEZONE;
     if (stored?.exists && !sameRequest(stored, fields, schedule)) return undefined;
@@ -130,8 +134,7 @@ export async function sendStatus(requestId: string): Promise<SendStatus | undefi
     sentMessageGuid: get('sentMessageGuid'),
     nextAttemptAt: time('nextAttemptAt'),
     attempts,
-    ...NO_SCHEDULE,
-    ...scheduleView(storedSchedule(snapshot)),
+    ...scheduleShown(snapshot),
   };
 }
 
@@ -225,8 +228,8 @@ function recoveryDeclined(stored: DocumentSnapshot, madeFor: RecoverInput['statu
   return undefined;
 }
 
-// outbox/<requestId>.
-function outboxDocument(requestId: string) {
+/** outbox/<requestId>. */
+export function outboxDocument(requestId: string) {
   return db.collection('outbox').doc(requestId);
 }
 
@@ -298,11 +301,16 @@ function recoveredAttempt(stored: DocumentSnapshot, found: RecoverInput['found']
 
 // A send-now request's schedule, as outbox.status shows it (F016).
 const NO_SCHEDULE = { sendAt: null, localSendAt: null, timezone: null };
+
+/** The stored request's schedule as an answer shows it (F016): all null for a send-now request. */
+export function scheduleShown(stored: DocumentSnapshot): { [Field in keyof ScheduleView]: ScheduleView[Field] | null } {
+  return { ...NO_SCHEDULE, ...scheduleView(storedSchedule(stored)) };
+}
 // The fields a new request starts with, beyond its own (D03): not claimed, to send now, with no attempts yet.
 const NEW_REQUEST = { claimedAt: null, sendAt: null, timezone: null, attempts: [], nextAttemptAt: null, sentMessageGuid: null, ...NOT_IN_FLIGHT };
 
-// The recipient as stored: a chat's GUID, a normalized handle, or, for neither, what was asked for, trimmed.
-function storedRecipient(recipient: Recipient, to: string): string {
+/** The recipient as stored: a chat's GUID, a normalized handle, or, for neither, what was asked for, trimmed. */
+export function storedRecipient(recipient: Recipient, to: string): string {
   if (recipient.kind === 'chat') return recipient.chatGuid;
   return recipient.kind === 'handle' ? recipient.handle : to.trim();
 }
@@ -313,23 +321,25 @@ function sameRequest(stored: DocumentSnapshot, fields: Record<string, string>, {
   return Object.entries(fields).every(([field, value]) => stored.get(field) === value) && storedSchedule(stored).sendAtMs === sendAtMs;
 }
 
-// A new request's status: failed for a reason, scheduled while its sendAt is ahead (F016), else queued to send now.
-function newStatus(reason: string | null, { sendAtMs }: Schedule): OutboxStatus {
+/** A new (or, F017, re-timed) request's status: failed for a reason, scheduled while its sendAt is ahead, else queued. */
+export function newStatus(reason: string | null, { sendAtMs }: Schedule): OutboxStatus {
   if (reason !== null) return 'failed';
   return sendAtMs !== null && sendAtMs > Date.now() ? 'scheduled' : 'queued';
 }
 
-// The schedule a create asks for (F016): its sendAt read in its timezone, else the owner's (system/settings' data); none
-// without a sendAt; undefined when it names no zone and the owner's is not known.
-function scheduleOf(sendAt: string | undefined, timezone: string | undefined, settings: DocumentSnapshot | undefined): Schedule | undefined {
+/**
+ * The schedule a create (or, F017, an edit) asks for (F016): its sendAt read in its timezone, else the owner's
+ * (system/settings' data); none without a sendAt; undefined when it names no zone and the owner's is not known.
+ */
+export function scheduleOf(sendAt: string | undefined, timezone: string | undefined, settings: DocumentSnapshot | undefined): Schedule | undefined {
   if (sendAt === undefined) return { sendAtMs: null, timezone: null };
   const owner: unknown = settings?.get('data.ownerTimezone');
   const zone = canonicalTimeZone(timezone ?? (typeof owner === 'string' ? owner : ''));
   return zone === undefined ? undefined : { sendAtMs: instantOfLocal(sendAt, zone), timezone: zone };
 }
 
-// The stored request's schedule (F016); none for a send-now request.
-function storedSchedule(stored: DocumentSnapshot): Schedule {
+/** The stored request's schedule (F016); none for a send-now request. */
+export function storedSchedule(stored: DocumentSnapshot): Schedule {
   const sendAt: unknown = stored.get('sendAt');
   const timezone: unknown = stored.get('timezone');
   return sendAt instanceof Timestamp && typeof timezone === 'string' ? { sendAtMs: sendAt.toMillis(), timezone } : { sendAtMs: null, timezone: null };
@@ -341,8 +351,13 @@ function scheduleView({ sendAtMs, timezone }: Schedule): ScheduleView | Record<s
   return { sendAt: new Date(sendAtMs).toISOString(), localSendAt: localOfInstant(sendAtMs, timezone), timezone };
 }
 
-// Why a request to this recipient fails at once: no handle or chat, or a chat not stored; null when it can be sent.
-function failureOf(recipient: Recipient, chat: DocumentSnapshot | undefined): string | null {
+/** The stored chat a request to this recipient goes to, to read with the request: none unless it is a chat's GUID. */
+export function chatRefs(recipient: Recipient | undefined): DocumentReference[] {
+  return recipient?.kind === 'chat' ? [db.collection('chats').doc(recipient.chatGuid)] : [];
+}
+
+/** Why a request to this recipient fails at once: no handle or chat, or a chat not stored; null when it can be sent. */
+export function failureOf(recipient: Recipient, chat: DocumentSnapshot | undefined): RecipientFailure | null {
   if (recipient.kind === 'invalid') return 'invalid_recipient';
   return recipient.kind === 'chat' && !chat?.exists ? 'chat_not_found' : null;
 }
@@ -357,8 +372,8 @@ function limitsOf(document: DocumentSnapshot | undefined, prefix = ''): Limits {
   return Object.fromEntries((Object.keys(DEFAULT_LIMITS) as (keyof Limits)[]).map(limit)) as Limits;
 }
 
-// The request's attempts, as stored.
-function storedAttempts(stored: DocumentSnapshot): StoredAttempt[] {
+/** The request's attempts, as stored. */
+export function storedAttempts(stored: DocumentSnapshot): StoredAttempt[] {
   return (stored.get('attempts') as StoredAttempt[] | undefined) ?? [];
 }
 

@@ -1,0 +1,216 @@
+// Pending sends (F017): the owner's and agents' side of an open send request, beside outbox-store.ts (which owns its
+// creation and every transition the Mac app makes) and built on that module's helpers. A list of the open requests
+// (scheduled, queued, claimed, sending, retry_wait), oldest due first, each with its text: it is the owner's own request,
+// and reviewing it is the point (a status read still never carries the text). An edit of a request's text, recipient or
+// time, only while it is scheduled or queued; a cancel (-> cancelled) only while it is scheduled, queued or in retry_wait,
+// never once the Mac app has claimed it. Each runs in a transaction that reads the request first, so a claim and an edit
+// or cancel settle in the order they commit: a claim never takes a cancelled request, and once claimed a request's edit
+// or cancel is refused. Any other change is refused, never thrown: the answer names the request's status, a reason code
+// and a fixed message (composed here only) that quotes nothing of the request or the input. Nothing here logs.
+import { FieldValue, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
+import { normalizeRecipient, textHash, type OutboxStatus, type Recipient } from './api-contract.js';
+import { db } from './firebase.js';
+import { isoOf } from './message-reads.js';
+import { settingsDocument } from './message-store.js';
+import {
+  chatRefs,
+  failureOf,
+  newStatus,
+  NO_TIMEZONE,
+  outboxDocument,
+  scheduleOf,
+  scheduleShown,
+  storedAttempts,
+  storedRecipient,
+  storedSchedule,
+  type RecipientFailure,
+  type Schedule,
+  type ScheduleView,
+} from './outbox-store.js';
+import type { EditSendInput, ListPendingInput } from './router.js';
+
+/** The statuses of a request still open: the Mac may yet send it. */
+export type PendingStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait';
+/**
+ * One open request, as the list (and an edit) answers it: its recipient as stored, its text, status, creator, times (ISO,
+ * null until reached), its last failure's reason, how many attempts it had (a count only), its schedule (all null to
+ * send now), and whether it may be edited or cancelled now.
+ */
+export type PendingSend = {
+  requestId: string;
+  to: string;
+  text: string;
+  status: PendingStatus;
+  createdBy: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+  nextAttemptAt: string | null;
+  reason: string | null;
+  attempts: number;
+  canEdit: boolean;
+  canCancel: boolean;
+} & { [Field in keyof ScheduleView]: ScheduleView[Field] | null };
+/** A page of the open requests, oldest due first, and whether more are open. */
+export type PendingSends = { sends: PendingSend[]; hasMore: boolean };
+/** Why an edit or cancel was refused: the request's status does not allow it, or (an edit's) new recipient cannot be sent to. */
+export type RefusalReason = 'already_sending' | 'waiting_to_retry' | 'already_sent' | 'already_failed' | 'already_cancelled' | RecipientFailure;
+/** A refused edit or cancel: nothing changed. */
+export type Refusal = { changed: false; requestId: string; status: OutboxStatus; reason: RefusalReason; message: string };
+export type EditAnswer = { changed: true; send: PendingSend } | Refusal;
+export type CancelAnswer = { changed: true; requestId: string; status: 'cancelled' } | Refusal;
+
+type Action = 'edit' | 'cancel';
+type ClosedStatus = Exclude<OutboxStatus, 'scheduled' | 'queued'>;
+
+const OPEN_STATUSES: readonly PendingStatus[] = ['scheduled', 'queued', 'claimed', 'sending', 'retry_wait'];
+const EDITABLE: ReadonlySet<unknown> = new Set(['scheduled', 'queued']);
+const CANCELLABLE: ReadonlySet<unknown> = new Set(['scheduled', 'queued', 'retry_wait']);
+// Why a request in this status can no longer be edited (or, but for retry_wait, cancelled).
+const STATUS_REASONS: Readonly<Record<ClosedStatus, RefusalReason>> = {
+  claimed: 'already_sending',
+  sending: 'already_sending',
+  retry_wait: 'waiting_to_retry',
+  sent: 'already_sent',
+  delivered: 'already_sent',
+  failed: 'already_failed',
+  cancelled: 'already_cancelled',
+};
+// Each refusal's message: the action, the cause and, where there is one, what to do instead; never any input.
+const MESSAGES: Readonly<Record<Action, Readonly<Partial<Record<RefusalReason, string>>>>> = {
+  edit: {
+    already_sending: 'This send can’t be edited: the Mac is sending it now.',
+    waiting_to_retry: 'This send can’t be edited while it waits to retry. Cancel it and send a new one instead.',
+    already_sent: 'This send can’t be edited: it was already sent.',
+    already_failed: 'This send can’t be edited: it failed. Send a new one instead.',
+    already_cancelled: 'This send can’t be edited: it was cancelled. Send a new one instead.',
+    invalid_recipient: 'This send wasn’t edited: that recipient isn’t a valid phone number, email or chat.',
+    chat_not_found: 'This send wasn’t edited: that chat isn’t in the cloud copy.',
+  },
+  cancel: {
+    already_sending: 'This send can’t be cancelled: the Mac is sending it now.',
+    already_sent: 'This send can’t be cancelled: it was already sent.',
+    already_failed: 'This send can’t be cancelled: it already failed.',
+    already_cancelled: 'This send can’t be cancelled: it was already cancelled.',
+  },
+};
+// The message of a refusal with no message of its own for its action (none is made).
+const NOT_CHANGED = 'This send wasn’t changed.';
+// What an edit's transaction settled: the request's fields changed, or why not.
+const EDITED = 'edited';
+
+/** The open requests, oldest due first (by sendAt, nextAttemptAt or else createdAt; ties by createdAt, then requestId). */
+export async function listPendingSends({ limit }: ListPendingInput): Promise<PendingSends> {
+  const open = await db.collection('outbox').where('status', 'in', OPEN_STATUSES).get();
+  const sends = open.docs.map((stored) => ({ send: pendingSendOf(stored), due: [dueAtMs(stored), timeMs(stored, 'createdAt')] }));
+  sends.sort((a, b) => (a.due[0] ?? 0) - (b.due[0] ?? 0) || (a.due[1] ?? 0) - (b.due[1] ?? 0) || a.send.requestId.localeCompare(b.send.requestId));
+  return { sends: sends.slice(0, limit).map(({ send }) => send), hasMore: sends.length > limit };
+}
+
+/**
+ * Edits a scheduled or queued request's recipient, text or time, as given: a sendAt of null sends it now; a local
+ * date-time is read in the given zone, else the request's own, else the owner's, and makes it scheduled while ahead,
+ * else queued. Records who edited it and when, and answers it as the list does. Refused for any other status, and for a
+ * recipient that is no handle or stored chat. NO_TIMEZONE when a sendAt has no zone to be read in; undefined when no
+ * request has this requestId.
+ */
+export async function editSend(input: EditSendInput, editedBy: string): Promise<EditAnswer | typeof NO_TIMEZONE | undefined> {
+  const { recipient, fields } = await editedContent(input);
+  const ref = outboxDocument(input.requestId);
+  const settled = await db.runTransaction(async (transaction) => {
+    const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs(recipient));
+    if (!stored?.exists) return undefined;
+    const refused = editRefusal(stored, recipient, chat);
+    if (refused !== undefined) return refused;
+    const timing = retimed(input, stored, settings);
+    if (timing === undefined) return NO_TIMEZONE;
+    transaction.update(ref, { ...fields, ...timing, editedAt: FieldValue.serverTimestamp(), editedBy, updatedAt: FieldValue.serverTimestamp() });
+    return EDITED;
+  });
+  if (settled !== EDITED) return settled;
+  return { changed: true, send: pendingSendOf(await ref.get()) };
+}
+
+/**
+ * Cancels a scheduled, queued or retry_wait request (-> cancelled; a retry's last reason kept), recording who cancelled
+ * it and when. Refused for any other status; undefined when no request has this requestId.
+ */
+export function cancelSend(requestId: string, cancelledBy: string): Promise<CancelAnswer | undefined> {
+  return db.runTransaction(async (transaction: Transaction) => {
+    const stored = await transaction.get(outboxDocument(requestId));
+    if (!stored.exists) return undefined;
+    if (!CANCELLABLE.has(stored.get('status'))) return statusRefusal('cancel', stored);
+    transaction.update(stored.ref, { status: 'cancelled', nextAttemptAt: null, cancelledAt: FieldValue.serverTimestamp(), cancelledBy, updatedAt: FieldValue.serverTimestamp() });
+    return { changed: true, requestId, status: 'cancelled' };
+  });
+}
+
+// An edit's new recipient (normalized, to check before it is stored), and the recipient, text and text hash it stores, as
+// given; the hash is made before the transaction, as a create's is.
+async function editedContent({ to, text }: EditSendInput): Promise<{ recipient: Recipient | undefined; fields: Record<string, string> }> {
+  const recipient = to === undefined ? undefined : normalizeRecipient(to);
+  const recipientField: Record<string, string> = to === undefined || recipient === undefined ? {} : { to: storedRecipient(recipient, to) };
+  const textFields: Record<string, string> = text === undefined ? {} : { text, textHash: await textHash(text) };
+  return { recipient, fields: { ...recipientField, ...textFields } };
+}
+
+// Why the edit of the stored request is refused: its status, or a new recipient that is no handle or stored chat;
+// undefined when it is not.
+function editRefusal(stored: DocumentSnapshot, recipient: Recipient | undefined, chat: DocumentSnapshot | undefined): Refusal | undefined {
+  if (!EDITABLE.has(stored.get('status'))) return statusRefusal('edit', stored);
+  const failure = recipient === undefined ? null : failureOf(recipient, chat);
+  return failure === null ? undefined : refusal('edit', stored, failure);
+}
+
+// The stored request's new time and status for an edit's sendAt: unchanged without one; none (send now) for null; else
+// read in the edit's zone, the request's own or the owner's (undefined with none of them).
+function retimed({ sendAt, timezone }: EditSendInput, stored: DocumentSnapshot, settings: DocumentSnapshot | undefined) {
+  if (sendAt === undefined) return {};
+  const zone = timezone ?? storedSchedule(stored).timezone ?? undefined;
+  const schedule: Schedule | undefined = sendAt === null ? scheduleOf(undefined, undefined, settings) : scheduleOf(sendAt, zone, settings);
+  if (schedule === undefined) return undefined;
+  const at = schedule.sendAtMs === null ? null : Timestamp.fromMillis(schedule.sendAtMs);
+  return { status: newStatus(null, schedule), sendAt: at, timezone: schedule.timezone };
+}
+
+// The refusal of this action on a request whose status does not allow it.
+function statusRefusal(action: Action, stored: DocumentSnapshot): Refusal {
+  return refusal(action, stored, STATUS_REASONS[stored.get('status') as ClosedStatus]);
+}
+
+function refusal(action: Action, stored: DocumentSnapshot, reason: RefusalReason): Refusal {
+  return { changed: false, requestId: stored.id, status: stored.get('status') as OutboxStatus, reason, message: MESSAGES[action][reason] ?? NOT_CHANGED };
+}
+
+// An open request as the list answers it.
+function pendingSendOf(stored: DocumentSnapshot): PendingSend {
+  const status = stored.get('status') as PendingStatus;
+  const time = (field: string) => isoOf(stored.get(field) as Timestamp | null | undefined);
+  return {
+    requestId: stored.id,
+    to: stored.get('to') as string,
+    text: stored.get('text') as string,
+    status,
+    createdBy: stored.get('createdBy') as string,
+    createdAt: time('createdAt'),
+    updatedAt: time('updatedAt'),
+    nextAttemptAt: time('nextAttemptAt'),
+    reason: (stored.get('reason') as string | null | undefined) ?? null,
+    attempts: storedAttempts(stored).length,
+    ...scheduleShown(stored),
+    canEdit: EDITABLE.has(status),
+    canCancel: CANCELLABLE.has(status),
+  };
+}
+
+// When the open request goes out, epoch ms: a scheduled one at its sendAt, a retry at its nextAttemptAt, any other in the
+// order it was created.
+function dueAtMs(stored: DocumentSnapshot): number | undefined {
+  const status: unknown = stored.get('status');
+  if (status === 'scheduled') return timeMs(stored, 'sendAt');
+  return timeMs(stored, status === 'retry_wait' ? 'nextAttemptAt' : 'createdAt');
+}
+
+function timeMs(stored: DocumentSnapshot, field: string): number | undefined {
+  const value: unknown = stored.get(field);
+  return value instanceof Timestamp ? value.toMillis() : undefined;
+}

@@ -1,12 +1,23 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
-// calls (F015 adds recover; F016 setOwnerTimezone): with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
+// calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover):
+// with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
 // the app.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { Claimed, Recovered } from '../../function/src/outbox-store.js';
-import type { AppRouter, MarkSendingInput, PushMessagesInput, PushMessagesResult, RecordAttemptInput, RecoverInput, WipeResult } from '../../function/src/router.js';
+import type { CancelAnswer, EditAnswer, PendingSends } from '../../function/src/pending-sends.js';
+import type {
+  AppRouter,
+  EditSendInput,
+  MarkSendingInput,
+  PushMessagesInput,
+  PushMessagesResult,
+  RecordAttemptInput,
+  RecoverInput,
+  WipeResult,
+} from '../../function/src/router.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
@@ -66,7 +77,25 @@ export function setOwnerTimezone(options: BridgeCallOptions, timezone: string, s
   return mutation(signal, () => bridgeClient(options).settings.setOwnerTimezone.mutate({ timezone }, { signal }));
 }
 
-// Makes the call unless the signal is aborted already; a refusal rejects as itself.
+/** outbox.listPending (F017): the open send requests, oldest due first, with their text; at most `limit` (the bridge's default when omitted). */
+export function listPendingSends(options: BridgeCallOptions, limit?: number): Promise<PendingSends> {
+  return mutation(undefined, () => bridgeClient(options).outbox.listPending.query(limit === undefined ? {} : { limit }));
+}
+
+/**
+ * outbox.edit (F017): changes a scheduled or queued request's recipient, text or time, as given; resolves with the
+ * request as the list shows it, or the bridge's refusal (changed false, a reason and its message).
+ */
+export function editSend(options: BridgeCallOptions, input: EditSendInput): Promise<EditAnswer> {
+  return mutation(undefined, () => bridgeClient(options).outbox.edit.mutate(input));
+}
+
+/** outbox.cancel (F017): cancels a scheduled, queued or retry_wait request; resolves with cancelled, or the bridge's refusal. */
+export function cancelSend(options: BridgeCallOptions, requestId: string): Promise<CancelAnswer> {
+  return mutation(undefined, () => bridgeClient(options).outbox.cancel.mutate({ requestId }));
+}
+
+// Makes the call (a query too) unless the signal is aborted already; a refusal rejects as itself.
 async function mutation<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
   try {
     signal?.throwIfAborted();

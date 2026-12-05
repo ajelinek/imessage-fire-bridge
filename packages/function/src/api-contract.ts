@@ -10,8 +10,10 @@
 // claimed or sending request whose lease has ended (outbox.recover) with what it found in chat.db and the status it
 // found it for. F016 (API 10): scheduled sends: outbox.create takes a sendAt (a local date-time) and timezone, and stores a
 // request still ahead as scheduled, which a claim takes once its sendAt has come; the Mac app keeps the owner's time zone
-// in step (settings.setOwnerTimezone).
-export const API_VERSION = 10;
+// in step (settings.setOwnerTimezone). F017 (API 11): pending sends: outbox.listPending lists the open requests with their
+// text, outbox.edit changes a scheduled or queued request's text, recipient or time, and outbox.cancel cancels a
+// scheduled, queued or retry_wait one (the cancelled status); a change its status does not allow is refused with a reason.
+export const API_VERSION = 11;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -80,10 +82,10 @@ export function textWithCaptions(body: string | null, attachments: readonly { ca
 // The longest text one send carries (F012), in UTF-16 code units: the longest the bridge stores.
 export const MAX_SEND_TEXT_LENGTH = MAX_TEXT_LENGTH;
 /**
- * Where a send request is (D03 outbox): F012's statuses, F013's retry_wait (a failed attempt waits to retry), and F016's
- * scheduled (waiting for its sendAt).
+ * Where a send request is (D03 outbox): F012's statuses, F013's retry_wait (a failed attempt waits to retry), F016's
+ * scheduled (waiting for its sendAt), and F017's cancelled (by the owner or an agent, before the Mac sent it).
  */
-export type OutboxStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait' | 'sent' | 'delivered' | 'failed';
+export type OutboxStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait' | 'sent' | 'delivered' | 'failed' | 'cancelled';
 /**
  * How long a claimed or sending request is the Mac app's before it may be recovered (F015), in seconds from its claimedAt
  * or sendingAt, when system/settings sets none: past the Mac app's 60 s wait for a sent row, and some clock skew.

@@ -1,0 +1,146 @@
+/* The tray popover's shell (F017, "Settings Pane"): a fixed toolbar of panel tabs, the selected panel's body (the only
+   part that scrolls) and a status footer, in the system font, following the system's light or dark mode. The tokens
+   reuse the Captioning window's values (captioning.css) and add the popover's own; panels use them in their own CSS. */
+:root {
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --border: #c7c7cc;
+  --accent: #0a64d6;
+  --focus: var(--accent);
+  --error: #b3261e;
+  --window-bg: #f2f2f7;
+  --group-bg: #ffffff;
+  --separator: #d1d1d6;
+  --tab-selected: rgba(0, 0, 0, 0.07);
+  --warning: #8a5300;
+  --success: #1a7f37;
+  --backdrop: rgba(0, 0, 0, 0.18);
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #f5f5f7;
+    --muted: #a1a1a6;
+    --border: #48484a;
+    --accent: #4c9bff;
+    --error: #ff8a80;
+    --window-bg: #1e1e1e;
+    --group-bg: #2c2c2e;
+    --separator: #3a3a3c;
+    --tab-selected: rgba(255, 255, 255, 0.1);
+    --warning: #ffb340;
+    --success: #4cd964;
+    --backdrop: rgba(0, 0, 0, 0.45);
+  }
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--window-bg);
+  color: var(--text);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+.shell {
+  display: grid;
+  grid-template-rows: 64px 1fr 32px;
+  height: 100%;
+}
+
+/* The toolbar: one tab per panel, at least 52px wide, wrapping only when there are too many to fit. */
+.shell-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  justify-content: center;
+  align-items: center;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--separator);
+  -webkit-app-region: drag;
+}
+
+.shell-tab {
+  display: flex;
+  flex: 0 1 60px;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 52px;
+  padding: 6px 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  -webkit-app-region: no-drag;
+}
+
+.shell-tab svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.shell-tab[aria-selected='true'] {
+  background: var(--tab-selected);
+  color: var(--text);
+}
+
+.shell-tab[aria-selected='true'] svg {
+  color: var(--accent);
+}
+
+.shell-panels {
+  overflow-y: auto;
+}
+
+.shell-panel {
+  padding: 16px 20px;
+}
+
+.shell-panel h1 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.shell-footer {
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  border-top: 1px solid var(--separator);
+}
+
+#status {
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#status.error {
+  color: var(--error);
+}
+
+button {
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The tray popover's page (F017): the shell (a toolbar of panel tabs, the selected panel, a status line). Each panel
+     registers itself from its own script, one line below per panel; the shell builds its tab and section. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<meta name="color-scheme" content="light dark">
+<title>iMessage Fire Bridge</title>
+<link rel="stylesheet" href="popover.css">
+<script src="popover.js" defer></script>
+<script src="panels/pending-sends.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <nav id="tabs" class="shell-tabs" role="tablist" aria-label="Bridge panels"></nav>
+  <main id="panels" class="shell-panels"></main>
+  <footer class="shell-footer"><p id="status" role="status" aria-live="polite"></p></footer>
+</div>
+</body>
+</html>

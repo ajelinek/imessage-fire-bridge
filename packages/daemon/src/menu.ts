@@ -2,8 +2,9 @@
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
 // cloud-copy section (F007, cloud-copy-menu.ts) and then the Connected Apps section (F004 overview "Menu structure")
 // sit before that separator; outside Linked, an unfinished rebuild's line does (F007 TS014). Also the confirmation
-// alerts a revoke and (F007) a rebuild show, and (F008) the intent that opens the Captioning window. Pure, so each
-// state is tested without Electron.
+// alerts a revoke and (F007) a rebuild show, and (F008) the intent that opens the Captioning window. F017: the Linked
+// menu's "Open Bridge Panel…", right after the detail line, opens the tray popover. Pure, so each state is tested
+// without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
@@ -27,6 +28,7 @@ export type MenuIntents = {
   rebuild(): void;
   setRebuildSchedule(schedule: RebuildSchedule): void;
   openCaptioning(): void;
+  openPopover(): void;
 };
 /**
  * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the ids of
@@ -57,11 +59,13 @@ export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
 };
 
 type FixedCopyState = Exclude<AppStatus['state'], 'linked' | 'apiMismatch'>;
-type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke' | 'rebuild' | 'setRebuildSchedule' | 'openCaptioning'>;
+type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke' | 'rebuild' | 'setRebuildSchedule' | 'openCaptioning' | 'openPopover'>;
 /** A state's menu copy and icon; a state without an action offers only Quit. */
 type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
 const APP_TITLE = 'iMessage Fire Bridge';
+// The Linked menu's item that opens the tray popover (F017).
+const POPOVER_LABEL = 'Open Bridge Panel…';
 // The Connected Apps section's copy (F004 overview "New strings").
 const SECTION_LABEL = 'Connected Apps';
 const VIEW_LINES = { loading: 'Loading…', empty: 'No connected apps', failed: 'Couldn’t load connected apps', refreshFailed: 'Couldn’t refresh connected apps' };
@@ -128,7 +132,9 @@ export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?:
       disabledLine(statusLine),
       disabledLine(detailLine),
       ...actions,
-      ...(status.state === 'linked' ? [...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)] : unlinkedCloudCopyItems(cloudCopy)),
+      ...(status.state === 'linked'
+        ? [{ label: POPOVER_LABEL, click: () => intents.openPopover() }, ...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)]
+        : unlinkedCloudCopyItems(cloudCopy)),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },

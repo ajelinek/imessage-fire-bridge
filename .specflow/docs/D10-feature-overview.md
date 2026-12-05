@@ -1,7 +1,7 @@
 # D10 — Feature Overview
 
 **Product**: iMessage Fire Bridge
-**Last updated**: 2026-11-29
+**Last updated**: 2026-12-05
 
 ---
 
@@ -178,7 +178,7 @@ An agent fetches every message since its last check, with no gaps and no duplica
 
 ---
 
-## 🔵 C004 — Sending and Scheduling
+## 🟢 C004 — Sending and Scheduling
 
 _Lets the owner send or schedule a text to anyone from any client, and know exactly what happened to it._
 
@@ -248,7 +248,7 @@ The owner schedules a text for a future time in their own time zone.
 
 ---
 
-### 🔵 F017 — Review, Edit and Cancel Pending Sends
+### 🟢 F017 — Review, Edit and Cancel Pending Sends
 
 The owner and agents see pending and scheduled sends and can change or cancel them before they go out.
 

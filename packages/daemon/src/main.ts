@@ -3,21 +3,46 @@
 // view and the rebuild schedule chosen. F008 adds the app's one window, the Captioning window (captioning-window.ts
 // holds its controller): small, not resizable, centered and brought to the front, its page (renderer/captioning.html)
 // in a sandbox with context isolation and no Node, given only its preload's two functions, kept from navigating or
-// opening other windows; closing it never quits the app or stops sync. The Dock icon is hidden by LSUIElement, set
+// opening other windows; closing it never quits the app or stops sync. F017 adds the tray popover (popover-window.ts
+// holds its controller, each panel its own module): a frameless panel under the tray icon, hidden when it loses focus or
+// its page asks (Escape), shown again by the Linked menu's "Open Bridge Panel…". Both windows share one hardening: a
+// sandboxed page with context isolation and no Node, given only its preload's functions, kept from navigating or opening
+// other windows. A later panel adds one entry to the popover's panels below. The Dock icon is hidden by LSUIElement, set
 // when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, shell, Tray, type NativeImage } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  powerMonitor,
+  screen,
+  shell,
+  Tray,
+  type BrowserWindowConstructorOptions,
+  type NativeImage,
+} from 'electron';
 import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { CaptioningWindow, type CaptioningWindowView } from './captioning-window.js';
 import { consoleLogger, failureLine } from './logger.js';
 import { MENU_ICON_FILES, menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
+import { pendingSendsPanel } from './pending-sends-panel.js';
+import { POPOVER_HIDE_CHANNEL, PopoverWindow, type PopoverWindowView } from './popover-window.js';
 
 let tray: Tray | undefined;
-// The Captioning window's size, in points.
+// The Captioning window's size, and the popover's, in points, and how far below the tray icon the popover sits.
 const CAPTIONING_WINDOW_SIZE = { width: 440, height: 380 };
+const POPOVER_SIZE = { width: 520, height: 580 };
+const POPOVER_GAP = 4;
+// What each window's page may use, and nothing else.
+type WindowPage = { preload: string; page: string; title: string };
+type HardenedWindow = { window: BrowserWindow; bringToFront: () => void; view: Omit<PopoverWindowView, 'show'> };
 
 // The app lives in the menu bar: closing its only window (Captioning) leaves it running and syncing (D10).
 app.on('window-all-closed', () => {});
@@ -42,6 +67,8 @@ async function start(): Promise<void> {
     ownerTimezone: {},
   });
   const captioning = new CaptioningWindow({ setting: () => core.captioning, createWindow: captioningWindow, ipc: ipcMain });
+  // The popover's panels, in order: one entry per panel.
+  const popover = new PopoverWindow({ createWindow: popoverWindow, ipc: ipcMain, panels: [pendingSendsPanel(core)] });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),
     signIn: () => void core.signIn().catch(logFailure('sign in')),
@@ -55,6 +82,7 @@ async function start(): Promise<void> {
       show();
     },
     openCaptioning: () => captioning.open(),
+    openPopover: () => popover.open(),
   };
   const show = () => showMenu(core, intents);
   core.onStatus(show);
@@ -94,19 +122,46 @@ async function confirm(alert: ConfirmAlert): Promise<number> {
   return (await dialog.showMessageBox(alert)).response;
 }
 
-// The Captioning window, as its controller uses it: shown centered and focused once its page is ready to show, its
-// page sandboxed with only its preload, never navigating away or opening another window.
+// The Captioning window, as its controller uses it: small, centered, and focused once its page is ready to show.
 function captioningWindow(): CaptioningWindowView {
+  const { bringToFront, view } = hardenedWindow(
+    { ...CAPTIONING_WINDOW_SIZE, title: 'Attachment Captioning', center: true },
+    { preload: 'captioning-preload.cjs', page: 'captioning.html', title: 'the Captioning window' },
+  );
+  return { ...view, focus: bringToFront };
+}
+
+// The tray popover (F017), as its controller uses it: frameless, under the tray icon, shown and focused once its page
+// is ready to show, hidden when it loses focus or its page asks (Escape); shown again under the icon.
+function popoverWindow(): PopoverWindowView {
+  const { window, bringToFront, view } = hardenedWindow(
+    { ...POPOVER_SIZE, ...popoverPosition(), title: 'iMessage Fire Bridge', frame: false, roundedCorners: true, skipTaskbar: true },
+    { preload: 'popover-preload.cjs', page: 'popover.html', title: 'the popover' },
+  );
+  window.on('blur', () => window.hide());
+  window.webContents.ipc.on(POPOVER_HIDE_CHANNEL, () => window.hide());
+  return {
+    ...view,
+    show: () => {
+      const { x, y } = popoverPosition();
+      window.setPosition(x, y);
+      bringToFront();
+    },
+  };
+}
+
+// A window whose page (renderer/<page>) runs in a sandbox with context isolation and no Node, given only its preload's
+// functions, never navigating away or opening another window, brought to the front once ready to show; and the view of
+// it a controller uses.
+function hardenedWindow(options: BrowserWindowConstructorOptions, { preload, page, title }: WindowPage): HardenedWindow {
   const window = new BrowserWindow({
-    ...CAPTIONING_WINDOW_SIZE,
-    title: 'Attachment Captioning',
+    ...options,
     resizable: false,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    center: true,
     show: false,
-    webPreferences: { preload: join(import.meta.dirname, 'captioning-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { preload: join(import.meta.dirname, preload), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   const { webContents } = window;
   webContents.on('will-navigate', (event) => event.preventDefault());
@@ -117,14 +172,23 @@ function captioningWindow(): CaptioningWindowView {
     window.focus();
   };
   window.once('ready-to-show', bringToFront);
-  void window.loadFile(join(app.getAppPath(), 'renderer', 'captioning.html')).catch(logFailure('opening the Captioning window'));
-  return {
-    send: (channel, snapshot) => webContents.send(channel, snapshot),
-    focus: bringToFront,
-    isFrom: (sender) => sender === webContents,
-    onReady: (listener) => webContents.on('did-finish-load', listener),
-    onClosed: (listener) => window.on('closed', listener),
+  void window.loadFile(join(app.getAppPath(), 'renderer', page)).catch(logFailure(`opening ${title}`));
+  const view = {
+    send: (channel: string, snapshot: unknown) => webContents.send(channel, snapshot),
+    isFrom: (sender: unknown) => sender === webContents,
+    onReady: (listener: () => void) => void webContents.on('did-finish-load', listener),
+    onClosed: (listener: () => void) => void window.on('closed', listener),
   };
+  return { window, bringToFront, view };
+}
+
+// Where the popover goes: centered under the tray icon, kept within the work area of the icon's display.
+function popoverPosition(): { x: number; y: number } {
+  const icon = tray?.getBounds() ?? { ...screen.getCursorScreenPoint(), width: 0, height: 0 };
+  const area = screen.getDisplayNearestPoint(icon).workArea;
+  const x = Math.round(icon.x + icon.width / 2 - POPOVER_SIZE.width / 2);
+  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+  return { x: clamp(x, area.x, area.x + area.width - POPOVER_SIZE.width), y: clamp(icon.y + icon.height + POPOVER_GAP, area.y, area.y + area.height - POPOVER_SIZE.height) };
 }
 
 // The icons ship in the package's assets folder, Electron's app path both unpackaged and inside the .app.

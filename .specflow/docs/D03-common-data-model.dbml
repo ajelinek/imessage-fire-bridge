@@ -127,6 +127,23 @@ Note sending_overview {
   to queued with no attempt (sending is marked before AppleScript runs, so it was never sent). A sending item is
   checked against chat.db from the Mac's own send-start time: a clean row no other request has taken means sent; an
   errored row is a send_error attempt; no row is a no_match attempt (the lease is the grace window). Both follow F013.
+
+  Pending sends (F017, API 11; pending-sends.ts): any signed-in client (MCP agents, the Mac app's tray popover) lists the
+  open requests with their text (outbox.listPending / list_pending_sends: status in scheduled, queued, claimed, sending,
+  retry_wait; oldest due first by sendAt, nextAttemptAt or createdAt; limit 1-100, default 50, with hasMore; a
+  single-field status-in query sorted in memory, no composite index), edits a
+  request (outbox.edit / edit_send: to, text and sendAt, each only when given; sendAt null sends it now; a local sendAt
+  is read in the edit's timezone, else the request's own, else settings.ownerTimezone, and makes it scheduled while
+  ahead, else queued), and cancels one (outbox.cancel / cancel_send). Edits are allowed only while scheduled or queued;
+  cancels while scheduled, queued or retry_wait, never once claimed. Any other change is refused, not thrown: the answer
+  is { changed: false, requestId, status, reason, message }, with reason already_sending (claimed, sending),
+  waiting_to_retry (retry_wait, edit only), already_sent (sent, delivered), already_failed, already_cancelled,
+  invalid_recipient or chat_not_found (an edit's new to), and a fixed message that names the action and the cause and
+  quotes no input. A claim and an edit or cancel settle in the order their transactions commit: a claim never takes a
+  cancelled request (and recover answers not_recoverable), and once claimed an edit or cancel is refused; the claim
+  answer carries the text and recipient stored at claim time. A create replayed under the same requestId after an edit
+  compares against the edited to and textHash, so a replay of the original content answers CONFLICT (never a second
+  send).
   '''
 }
 
@@ -139,7 +156,7 @@ Enum outbox_status {
   sent [note: 'A matching is_from_me row with error = 0 is in chat.db']
   delivered
   failed [note: 'Attempts exhausted, or the target is invalid']
-  cancelled
+  cancelled [note: 'F017: cancelled by the owner or an agent while scheduled, queued or retry_wait; never claimed again']
 }
 
 Table outbox {
@@ -166,9 +183,13 @@ Table outbox {
   createdBy string [not null, note: 'oauthClients.clientId. The menu-bar app is a registered client too']
   createdAt timestamp [not null]
   updatedAt timestamp [not null]
+  editedAt timestamp [note: 'F017: server time of the last edit (outbox.edit)']
+  editedBy string [note: 'F017: oauthClients.clientId of the last edit']
+  cancelledAt timestamp [note: 'F017: server time of the cancel (outbox.cancel)']
+  cancelledBy string [note: 'F017: oauthClients.clientId that cancelled it']
 
   Indexes {
-    (status, sendAt) [note: 'Daemon listener and the scheduled view']
+    (status, sendAt) [note: 'Daemon listener (F016 scheduled claims)']
     createdAt [note: 'Send history; this collection is the send audit trail']
   }
   Note: '''
@@ -179,7 +200,9 @@ Table outbox {
   - sending -> sent, retry_wait, or failed
   - retry_wait -> claimed or cancelled
   - sent -> delivered or failed
-  Edits are allowed only while scheduled or queued. SMS fallback applies only when to is a phone handle.
+  Edits are allowed only while scheduled or queued (F017: an edit of the time moves it between scheduled and queued; it
+  never touches attempts, limits, createdBy or createdAt). A cancel (F017) keeps a retry's last reason and clears
+  nextAttemptAt. SMS fallback applies only when to is a phone handle.
   '''
 }
 
