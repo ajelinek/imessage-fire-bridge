@@ -6,7 +6,12 @@
 // order already taken is skipped with a console warning. Keyboard: the tablist is one tab stop (arrows, Home and End
 // move between tabs), Cmd+1 to Cmd+8 select a tab, and Escape hides the window, both only while no dialog is open (an
 // open dialog takes Escape itself). The selected tab is kept while the window is hidden. Main checks every intent; nothing here is
-// trusted, and text is only ever set with textContent.
+// trusted, and text is only ever set with textContent. F021: Popover.ui holds the parts every list panel shares (moved
+// here from the Pending Sends panel, so no panel copies another's): element builders, a recipient's label, a row's
+// recipient and message lines, time
+// formatting, the open statuses' words and marks, a status chip, and a list view (the heading with its count, the
+// grouped box, its loading, not-linked, failed and empty states with Try Again, and its rows, focus kept by
+// data-focus-key). Their CSS is popover.css's panel- rules.
 (() => {
   const tabs = document.getElementById('tabs');
   const panels = document.getElementById('panels');
@@ -109,5 +114,121 @@
     }
   });
 
-  window.Popover = Object.freeze({ addPanel });
+  const LOADING_DELAY_MS = 300;
+  const GROUP_PREFIX = /^(?:iMessage|SMS|RCS|any);[+-];/;
+  /** How much of a message a row shows. */
+  const TEXT_PREVIEW = 300;
+  // Each open status's word and its mark's class, the mark's shape (never colour alone); a panel adds the others it shows.
+  const OPEN_STATUSES = Object.freeze({
+    scheduled: ['Scheduled', 'panel-mark-scheduled'],
+    queued: ['Queued', 'panel-mark-queued'],
+    retry_wait: ['Retrying', 'panel-mark-retrying'],
+    claimed: ['Sending', 'panel-mark-sending'],
+    sending: ['Sending', 'panel-mark-sending'],
+  });
+
+  /** A new element with this class (and text, set as text). */
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function button(label, className, onClick) {
+    const node = el('button', className, label);
+    node.type = 'button';
+    if (onClick) node.addEventListener('click', onClick);
+    return node;
+  }
+
+  /** How a recipient reads: a group chat's GUID by its last characters (the whole GUID kept for its title). */
+  function recipientLabel(to) {
+    return GROUP_PREFIX.test(to) ? `Group chat · ${to.slice(-6)}` : to;
+  }
+
+  /** A row's recipient line: its label, the whole recipient in its title. */
+  function recipientLine(to) {
+    const line = el('p', 'panel-recipient', recipientLabel(to));
+    line.title = to;
+    return line;
+  }
+
+  /** A row's message line: the message's first TEXT_PREVIEW characters, each run of whitespace one space. */
+  function textLine(text) {
+    return el('p', 'panel-text', text.slice(0, TEXT_PREVIEW).replace(/\s+/g, ' '));
+  }
+
+  /** A time in this zone (the system's when none), with the zone's short name. */
+  function formatTime(iso, timeZone) {
+    const options = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
+    return new Intl.DateTimeFormat(undefined, timeZone ? { ...options, timeZone } : options).format(new Date(iso));
+  }
+
+  /** A status chip: its mark (by its class), then its word. */
+  function chip([word, markClass]) {
+    const node = el('span', 'panel-chip');
+    node.append(el('span', `panel-mark ${markClass}`), el('span', undefined, word));
+    return node;
+  }
+
+  /** A state's lines for a snapshot that shows no rows: [line, muted line, failed]; undefined for a list with rows. */
+  function stateLines(snapshot, { failedLine, emptyLine, emptyDetail }) {
+    if (snapshot.state === 'notLinked') return ['This Mac isn’t linked to a bridge', 'Link it from the menu bar menu.'];
+    if (snapshot.state === 'failed') return [failedLine, snapshot.message, true];
+    return snapshot.sends.length === 0 ? [emptyLine, emptyDetail] : undefined;
+  }
+
+  /**
+   * A list panel's frame in its section: a heading (focusable, to return focus to) with a muted count, and the grouped
+   * box. show(snapshot) shows the count and, but for a loaded list with sends, the snapshot's state in the box ("Loading…"
+   * only after 300 ms; Try Again, calling `retry`, after a failed load), and answers whether the panel should show rows;
+   * rows(items) shows them as a list, the button that had focus keeping it when its row is still there.
+   */
+  function listView(section, texts) {
+    const heading = el('h1', 'panel-heading', texts.title);
+    heading.tabIndex = -1;
+    const count = el('span', 'panel-count');
+    heading.append(' ', count);
+    const body = el('div', 'panel-group');
+    section.append(heading, body);
+    let loadingTimer;
+
+    function showState([line, detail, failed = false]) {
+      const state = el('div', 'panel-state');
+      state.append(el('p', failed ? 'panel-state-line panel-error' : 'panel-state-line', line));
+      if (detail) state.append(el('p', 'panel-muted', detail));
+      if (failed) state.append(button('Try Again', 'panel-button', texts.retry));
+      body.replaceChildren(state);
+    }
+
+    return {
+      heading,
+      count,
+      body,
+      show(snapshot) {
+        clearTimeout(loadingTimer);
+        count.textContent = snapshot.state === 'loaded' ? `${snapshot.sends.length}${snapshot.hasMore ? '+' : ''}` : '';
+        if (snapshot.state === 'loading') {
+          loadingTimer = setTimeout(() => showState(['Loading…']), LOADING_DELAY_MS);
+          return false;
+        }
+        const lines = stateLines(snapshot, texts);
+        if (lines) showState(lines);
+        return lines === undefined;
+      },
+      rows(items) {
+        const focused = document.activeElement?.dataset?.focusKey;
+        const list = el('ul', 'panel-list');
+        list.append(...items);
+        body.replaceChildren(list);
+        const again = focused && list.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
+        if (again) again.focus();
+      },
+    };
+  }
+
+  const ui = Object.freeze({ el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView });
+
+  window.Popover = Object.freeze({ addPanel, ui });
 })();

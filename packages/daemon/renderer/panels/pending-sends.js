@@ -6,43 +6,14 @@
 // request until it is saved or the request leaves the list, whatever closes the sheet; a live update never re-renders or
 // closes an open dialog, and disables its action, with a notice, once its request can no longer be changed. Refusals show
 // inside the open dialog, which stays open; a change done is announced on the shell's status line. Main checks every
-// intent; untrusted text (recipients, messages, refusals) is only ever set with textContent.
+// intent; untrusted text (recipients, messages, refusals) is only ever set with textContent. The list's frame, states,
+// rows and status chips are the shell's shared parts (Popover.ui, popover.css's panel- rules).
 (() => {
   const api = window.popover.pendingSends;
-  const LOADING_DELAY_MS = 300;
-  const TEXT_PREVIEW = 300;
+  const { el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView } = Popover.ui;
   const CONFIRM_PREVIEW = 80;
   const MAX_TEXT = 100000;
-  const GROUP_PREFIX = /^(?:iMessage|SMS|RCS|any);[+-];/;
-  // Each status's word and the shape of its mark (never colour alone).
-  const STATUS = { scheduled: ['Scheduled', 'scheduled'], queued: ['Queued', 'queued'], retry_wait: ['Retrying', 'retrying'], claimed: ['Sending', 'sending'], sending: ['Sending', 'sending'] };
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M3 4.5h14v9H8l-4 3v-3H3z"/><path d="M10 7v3l2 1"/></svg>';
-
-  /** A new element with this class (and text, set as text). */
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-
-  function button(label, className, onClick) {
-    const node = el('button', className, label);
-    node.type = 'button';
-    if (onClick) node.addEventListener('click', onClick);
-    return node;
-  }
-
-  /** How a recipient reads: a group chat's GUID by its last characters (the whole GUID kept for its title). */
-  function recipientLabel(to) {
-    return GROUP_PREFIX.test(to) ? `Group chat · ${to.slice(-6)}` : to;
-  }
-
-  /** A time in this zone (the system's when none), with the zone's short name. */
-  function formatTime(iso, timeZone) {
-    const options = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
-    return new Intl.DateTimeFormat(undefined, timeZone ? { ...options, timeZone } : options).format(new Date(iso));
-  }
 
   /** When the send goes, as its row says it. */
   function whenLine(send) {
@@ -67,20 +38,20 @@
   });
 
   function renderPanel(section, shell) {
-    const heading = el('h1', 'ps-heading', 'Pending Sends');
-    heading.tabIndex = -1;
-    const count = el('span', 'ps-count');
-    heading.append(' ', count);
-    const body = el('div', 'ps-group');
-    section.append(heading, body);
-    const panel = { section, shell, heading, count, body, sends: new Map(), drafts: new Map(), loadingTimer: undefined };
+    const view = listView(section, {
+      title: 'Pending Sends',
+      failedLine: 'Couldn’t load pending sends',
+      emptyLine: 'No pending sends',
+      emptyDetail: 'Scheduled and queued sends appear here.',
+      retry: () => api.refresh(),
+    });
+    const panel = { section, shell, view, sends: new Map(), drafts: new Map() };
     panel.edit = editSheet(panel);
     panel.cancel = cancelAlert(panel);
     api.onSnapshot((snapshot) => showSnapshot(panel, snapshot));
   }
 
   function showSnapshot(panel, snapshot) {
-    clearTimeout(panel.loadingTimer);
     panel.state = snapshot.state;
     // Only a loaded list replaces the sends and drops the drafts of requests that left it (A1); a failed, loading or
     // not-linked snapshot keeps both, so a blip never throws away an unsaved edit.
@@ -88,65 +59,28 @@
       panel.sends = new Map(snapshot.sends.map((send) => [send.requestId, send]));
       for (const requestId of [...panel.drafts.keys()].filter((id) => !panel.sends.has(id))) panel.drafts.delete(requestId);
     }
-    panel.count.textContent = snapshot.state === 'loaded' ? `${snapshot.sends.length}${snapshot.hasMore ? '+' : ''}` : '';
-    showBody(panel, snapshot);
+    if (panel.view.show(snapshot)) panel.view.rows(snapshot.sends.map((send) => row(panel, send)));
     panel.edit.refreshed();
     panel.cancel.refreshed();
   }
 
-  function showBody(panel, snapshot) {
-    if (snapshot.state === 'loading') {
-      panel.loadingTimer = setTimeout(() => showState(panel, 'Loading…'), LOADING_DELAY_MS);
-      return;
-    }
-    if (snapshot.state === 'notLinked') return showState(panel, 'This Mac isn’t linked to a bridge', 'Link it from the menu bar menu.');
-    if (snapshot.state === 'failed') return showState(panel, 'Couldn’t load pending sends', snapshot.message, true);
-    if (snapshot.sends.length === 0) return showState(panel, 'No pending sends', 'Scheduled and queued sends appear here.');
-    return showRows(panel, snapshot.sends);
-  }
-
-  /** A state inside the group box: its line, a muted line, and Try Again after a failed load. */
-  function showState(panel, line, detail, failed = false) {
-    const state = el('div', 'ps-state');
-    state.append(el('p', failed ? 'ps-state-line ps-error' : 'ps-state-line', line));
-    if (detail) state.append(el('p', 'ps-muted', detail));
-    if (failed) state.append(button('Try Again', 'ps-button', () => api.refresh()));
-    panel.body.replaceChildren(state);
-  }
-
-  // The rows, replaced by requestId; the button that had focus keeps it when its row is still there.
-  function showRows(panel, sends) {
-    const focused = document.activeElement?.dataset?.focusKey;
-    const list = el('ul', 'ps-list');
-    list.append(...sends.map((send) => row(panel, send)));
-    panel.body.replaceChildren(list);
-    const again = focused && list.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
-    if (again) again.focus();
-  }
-
   function row(panel, send) {
-    const item = el('li', 'ps-row');
-    const recipient = el('p', 'ps-recipient', recipientLabel(send.to));
-    recipient.title = send.to;
-    const text = el('p', 'ps-text', send.text.slice(0, TEXT_PREVIEW).replace(/\s+/g, ' '));
-    const [word, mark] = STATUS[send.status] ?? STATUS.sending;
-    const meta = el('p', 'ps-muted ps-meta');
-    const chip = el('span', 'ps-chip');
-    chip.append(el('span', `ps-mark ps-mark-${mark}`), el('span', undefined, word));
-    meta.append(chip, ` · ${whenLine(send)} · by ${send.createdBy}`);
+    const item = el('li', 'panel-row');
+    const meta = el('p', 'panel-muted panel-meta');
+    meta.append(chip(OPEN_STATUSES[send.status] ?? OPEN_STATUSES.sending), ` · ${whenLine(send)} · by ${send.createdBy}`);
     if (send.status === 'scheduled' && send.timezone) meta.title = send.timezone;
-    const details = el('div', 'ps-details');
-    details.append(recipient, text, meta);
-    if (send.status === 'retry_wait' && send.reason) details.append(el('p', 'ps-reason', `Last try: ${send.reason}`));
+    const details = el('div', 'panel-details');
+    details.append(recipientLine(send.to), textLine(send.text), meta);
+    if (send.status === 'retry_wait' && send.reason) details.append(el('p', 'panel-reason', `Last try: ${send.reason}`));
     item.append(details, actions(panel, send));
     return item;
   }
 
   function actions(panel, send) {
-    const box = el('div', 'ps-actions');
-    if (send.canEdit) box.append(keyed(button('Edit…', 'ps-button', (event) => panel.edit.open(send.requestId, event.currentTarget)), send, 'edit'));
-    if (send.canCancel) box.append(keyed(button('Cancel Send…', 'ps-button', (event) => panel.cancel.open(send.requestId, event.currentTarget)), send, 'cancel'));
-    if (!send.canEdit && !send.canCancel) box.append(el('span', 'ps-muted', 'Can’t be changed while sending'));
+    const box = el('div', 'panel-actions');
+    if (send.canEdit) box.append(keyed(button('Edit…', 'panel-button', (event) => panel.edit.open(send.requestId, event.currentTarget)), send, 'edit'));
+    if (send.canCancel) box.append(keyed(button('Cancel Send…', 'panel-button', (event) => panel.cancel.open(send.requestId, event.currentTarget)), send, 'cancel'));
+    if (!send.canEdit && !send.canCancel) box.append(el('span', 'panel-muted', 'Can’t be changed while sending'));
     return box;
   }
 
@@ -158,15 +92,15 @@
   /** Focus goes back to the button that opened the dialog, or to the heading when its row is gone. */
   function returnFocus(panel, opener) {
     const key = opener?.dataset.focusKey;
-    const again = key && panel.body.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
-    (again || panel.heading).focus();
+    const again = key && panel.view.body.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+    (again || panel.view.heading).focus();
   }
 
   /** A dialog's notice and error lines, and the action a live update can disable. */
   function dialogLines(dialog) {
     const notice = el('p', 'ps-notice');
     notice.hidden = true;
-    const error = el('p', 'ps-error ps-dialog-error');
+    const error = el('p', 'panel-error ps-dialog-error');
     error.setAttribute('role', 'alert');
     dialog.append(notice, error);
     return { notice, error };
@@ -201,15 +135,15 @@
     const text = field(form, 'ps-edit-text', 'Message', el('textarea', 'ps-input'));
     text.rows = 6;
     text.maxLength = MAX_TEXT;
-    const counter = el('p', 'ps-muted ps-counter');
+    const counter = el('p', 'panel-muted ps-counter');
     counter.id = 'ps-edit-counter';
     text.setAttribute('aria-describedby', counter.id);
     form.append(counter);
     const when = whenFields(form);
     const lines = dialogLines(form);
     const footer = el('div', 'ps-footer');
-    const close = button('Close', 'ps-button', () => dialog.requestClose ? dialog.requestClose() : dialog.close());
-    const save = el('button', 'ps-button ps-default', 'Save Changes');
+    const close = button('Close', 'panel-button', () => dialog.requestClose ? dialog.requestClose() : dialog.close());
+    const save = el('button', 'panel-button ps-default', 'Save Changes');
     save.type = 'submit';
     footer.append(close, save);
     form.prepend(title);
@@ -268,7 +202,7 @@
     time.type = 'datetime-local';
     time.step = 1;
     time.setAttribute('aria-label', 'Send at');
-    const zone = el('span', 'ps-muted ps-zone');
+    const zone = el('span', 'panel-muted ps-zone');
     time.setAttribute('aria-describedby', 'ps-edit-zone');
     zone.id = 'ps-edit-zone';
     at.parentElement.append(time, zone);
@@ -361,15 +295,15 @@
     title.id = 'ps-cancel-title';
     const detail = el('div', 'ps-cancel-detail');
     detail.id = 'ps-cancel-detail';
-    const recipient = el('p', 'ps-recipient');
-    const preview = el('p', 'ps-muted');
+    const recipient = el('p', 'panel-recipient');
+    const preview = el('p', 'panel-muted');
     detail.append(recipient, preview);
     dialog.append(title, detail);
     const lines = dialogLines(dialog);
     const footer = el('div', 'ps-footer');
-    const keep = button('Keep Send', 'ps-button ps-default', () => dialog.close());
+    const keep = button('Keep Send', 'panel-button ps-default', () => dialog.close());
     keep.autofocus = true;
-    const cancel = button('Cancel Send', 'ps-button ps-destructive');
+    const cancel = button('Cancel Send', 'panel-button ps-destructive');
     footer.append(keep, cancel);
     dialog.append(footer);
     panel.section.append(dialog);

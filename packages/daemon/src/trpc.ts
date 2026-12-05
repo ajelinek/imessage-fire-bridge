@@ -1,5 +1,6 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
-// calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover):
+// calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover;
+// F021 the send history, for its panel):
 // with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
@@ -8,6 +9,7 @@ import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { Claimed, Recovered } from '../../function/src/outbox-store.js';
 import type { CancelAnswer, EditAnswer, PendingSends } from '../../function/src/pending-sends.js';
+import type { SendHistory } from '../../function/src/send-history.js';
 import type {
   AppRouter,
   EditSendInput,
@@ -80,6 +82,14 @@ export function setOwnerTimezone(options: BridgeCallOptions, timezone: string, s
 /** outbox.listPending (F017): the open send requests, oldest due first, with their text; at most `limit` (the bridge's default when omitted). */
 export function listPendingSends(options: BridgeCallOptions, limit?: number): Promise<PendingSends> {
   return mutation(undefined, () => bridgeClient(options).outbox.listPending.query(limit === undefined ? {} : { limit }));
+}
+
+/**
+ * outbox.history (F021): the send history, newest first, with each request's attempts, text and requesting app; at most
+ * `limit` (the bridge's default when omitted), after the request `before`.
+ */
+export function listSendHistory(options: BridgeCallOptions, input: { limit?: number; before?: string } = {}): Promise<SendHistory> {
+  return mutation(undefined, () => bridgeClient(options).outbox.history.query(input));
 }
 
 /**
