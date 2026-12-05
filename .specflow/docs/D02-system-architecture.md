@@ -47,7 +47,7 @@
   - **Daemon → function**: All mutations, and all reads that aren't event-driven, go through tRPC. Until the router lands (F005/F012), the F004 connected-apps list and revoke are two small REST calls behind the same bearer and API-version check as `/firebase-token` (D04 §2), folded into tRPC later.
     - Batch procedures insert new messages and chats, and update changed ones, keyed by GUID.
     - It writes send status and attempt records, settings, and the trusted list.
-  - **Daemon → Firestore**: Used only where an event is needed. The daemon holds a read-only `onSnapshot` listener on open outbox items (`scheduled`, `queued`, `retry_wait`, `claimed`, `sending`), so a send request arrives immediately with no polling. A query can't compare against "now", so the listener receives all scheduled items and the daemon fires each one with a local timer when it comes due.
+  - **Daemon → Firestore**: Used only where an event is needed. The daemon holds a read-only `onSnapshot` listener on open outbox items (`scheduled`, `queued`, `retry_wait`, `claimed`, `sending`), so a send request arrives immediately with no polling. A query can't compare against "now", so the listener receives all scheduled items and the daemon fires each one with a local timer when it comes due (F016: each timer waits at most a minute before checking again, so a far `sendAt` never overflows Node's timer and a send due while the Mac slept goes out within a minute of waking; the bridge's claim decides due-ness by server time).
   - **Realtime "new message" feeds**: Any TypeScript client signed in as the owner, such as the menu-bar app or a future web view, can `onSnapshot` a query like "messages after cursor X" to get new texts as events. MCP clients cannot hold a listener over MCP, so they use a `messages_since(cursor)` tool instead.
   - **Daemon → Apple**:
     - It reads `chat.db` read-only. SQLite emits no cross-process change events, so changes are detected by watching `chat.db-wal` with FSEvents. Each event triggers a query for rows with `ROWID` greater than the last one seen, plus rows whose `date_edited`, `date_retracted`, `date_delivered` or `date_read` is later than the last scan. Tapback rows update their target message.
@@ -84,6 +84,7 @@
   - Contact names on messages.
   - Insert and update sync, plus the rebuild (wipe and reload).
   - The outbox listener and local scheduler for `sendAt`.
+  - Keeping the owner's time zone in step (F016): the Mac's zone, read fresh from `/etc/localtime`, is sent with `settings.setOwnerTimezone` each time the link opens and again whenever a periodic check finds it changed.
   - AppleScript send with retries, backoff, SMS fallback, and the new-recipient fallback.
   - Send confirmation and crash recovery.
   - Optional attachment captioning through a configured command. A message with attachments waits for its caption (up to 2 minutes) before it is inserted.

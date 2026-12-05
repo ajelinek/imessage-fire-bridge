@@ -112,6 +112,12 @@ Note sending_overview {
   are copied from settings when the request is created (D01: 15 attempts, 5 as iMessage, then SMS; backoff 30s doubling
   to a 1h cap). Sends never expire: late scheduled sends go out when the Mac returns.
 
+  Scheduling (F016): outbox.create (send_text) takes an optional sendAt, a local date-time with no offset
+  (YYYY-MM-DDTHH:mm[:ss]), read in the caller's timezone (IANA) or else settings.ownerTimezone (PRECONDITION_FAILED when
+  neither exists). A local time in a DST gap moves forward by the gap; one in an overlap takes the earlier instant. A
+  sendAt still ahead is stored scheduled; one now or past is queued. No horizon and no expiry. A replay under the same
+  requestId matches only the same sendAt instant.
+
   Confirming a send: the daemon looks in chat.db for an is_from_me row with the same to, inside the attempt's time window,
   with the same textHash. Failure means an AppleScript error, no matching row after a grace window, or message.error != 0.
   A matched row with error = 0 is never sent again.
@@ -145,8 +151,8 @@ Table outbox {
   claimedAt timestamp [note: 'Lease start for claimed; used for crash recovery']
   sendingAt timestamp [note: 'F015: server time markSending committed; lease start for sending. Cleared when the item leaves sending']
   claimLeaseSeconds int [note: 'F015: copied from settings at create (default 120; above the 60 s confirm grace)']
-  sendAt timestamp [note: 'Null means now']
-  timezone string [note: 'IANA zone the requester meant, for display']
+  sendAt timestamp [note: 'Null means now. F016: the instant (UTC) the local sendAt named in timezone; kept when it was past at create (queued)']
+  timezone string [note: 'IANA zone the requester meant, for display (F016: the canonical name; the caller\'s, else settings.ownerTimezone; null for send-now). Answers show localSendAt, the stored instant in this zone']
   maxAttempts int [not null]
   imessageAttemptsBeforeSms int [not null, note: 'F013: once this many attempts have failed, a phone-handle send uses SMS for the rest (decided by the bridge at claim; one-way). Emails and chatGuids never switch']
   backoffBaseSeconds int [note: 'F013: copied from settings at create (default 30). Delay before attempt n+1 = min(base * 2^(n-1), backoffMaxSeconds)']
@@ -167,7 +173,7 @@ Table outbox {
   }
   Note: '''
   One text to send. Legal transitions:
-  - scheduled -> queued or cancelled
+  - scheduled -> claimed once sendAt has come by server time (F016), or cancelled
   - queued -> claimed or cancelled
   - claimed -> sending, or queued (lease expired before sending)
   - sending -> sent, retry_wait, or failed
@@ -186,7 +192,7 @@ Table system {
   data json [not null, note: '''
   settings: { sendsPaused, maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30,
               backoffMaxSeconds: 3600, captioningEnabled, defaultPhoneRegion: "US",
-              ownerTimezone (IANA, written by the Mac app), syncEpoch, keepAwakeWhileSending: false,
+              ownerTimezone (IANA, written by the Mac app with settings.setOwnerTimezone), syncEpoch, keepAwakeWhileSending: false,
               rebuildSchedule (null = on demand only) }
   trustedUsers: { entries: [{ id, fullName, email?, phone?, addedAt }] }. At least one of email or phone. phone is E.164,
                   email is lowercase. SENSITIVE
@@ -196,8 +202,9 @@ Table system {
   Note: '''
   Two small singleton documents. Each is read in a single get.
   - settings: written by the owner only, except data.syncEpoch, which every sync.wipe call increments in the same
-    batch as its deletes (F011; a missing field is epoch 0). messages_since cursors are 'v1.<syncEpoch>.<rowid>', and
-    a cursor from another epoch is reported as stale. Schedule tools read local times in ownerTimezone unless the caller passes a
+    batch as its deletes (F011; a missing field is epoch 0), and data.ownerTimezone, which the Mac app's
+    settings.setOwnerTimezone (Mac-app only, F016) merges in, keeping the other fields. messages_since cursors are 'v1.<syncEpoch>.<rowid>', and
+    a cursor from another epoch is reported as stale. Schedule tools (send_text with sendAt) read local times in ownerTimezone unless the caller passes a
     zone; sendAt is always stored in UTC. syncEpoch increments on every rebuild, so agents know to reset their cursor.
   - trustedUsers: an AI guard, NOT a send allowlist. It lists the people (full name, email, phone) the AI may
     auto-respond to and do work for. A message sender is trusted when its handle matches an entry's email or phone. The function marks each message it returns with senderTrusted, computed when it reads the message,

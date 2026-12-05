@@ -18,8 +18,12 @@
 // lagging), so it is always looked for in chat.db. A recovery the bridge declines as not yet due waits a little more, and
 // one it declines because the request's status is not the one the finding was made for (the link's view out of date),
 // or one that fails (the bridge down, chat.db unreadable), longer, and is then made again from the link's fresh view; one
-// the bridge puts back in the queue or in retry_wait is then sent as any other. Lines name only the requestId, status, attempt, service, method, result and reason: never the
-// recipient, text, chat GUID, handle or URL.
+// the bridge puts back in the queue or in retry_wait is then sent as any other. F016: a scheduled request waits on its own
+// timer until its sendAt (the bridge decides by its own clock, so a claim it declines as not yet due waits a little more),
+// then is sent as a queued one; one whose sendAt passed while the app was not running is due at once. No timer waits
+// longer than MAX_TIMER_WAIT_MS: one not yet due then is armed again, so a far sendAt never overflows Node's timer, and a
+// timer that slept with the Mac fires within that long of its waking. Lines name only the requestId, status, attempt,
+// service, method, result and reason: never the recipient, text, chat GUID, handle or URL.
 import { join } from 'node:path';
 import { Timestamp } from 'firebase/firestore';
 import { DEFAULT_CLAIM_LEASE_SECONDS } from '../../function/src/api-contract.js';
@@ -61,11 +65,16 @@ const RECOVERY_RECHECK_MS = 5_000;
 // in chat.db: its claimedAt is the bridge's time, so the window allows for that much clock skew between the two. It may
 // reach an earlier send's row, which the bridge refuses when another request was sent as it.
 const LEGACY_SKEW_ALLOWANCE_MS = 5 * 60_000;
+// The longest a timer waits before it checks again whether its request is due (F016): well inside Node's limit (2^31-1
+// ms, about 24.8 days, past which a timer fires at once), and how late a send due while the Mac slept may go out.
+const MAX_TIMER_WAIT_MS = 60_000;
 const RETRY_WAIT = 'retry_wait';
+const SCHEDULED = 'scheduled';
 // The statuses of a request some app claimed, recovered once its lease ends unless this sender is sending it (F015).
 const LEASED: ReadonlySet<unknown> = new Set(['claimed', 'sending']);
-// The statuses that wait on a timer: a retry until its nextAttemptAt, a leased request until its lease ends.
-const TIMED: ReadonlySet<unknown> = new Set([RETRY_WAIT, ...LEASED]);
+// The statuses that wait on a timer: a retry until its nextAttemptAt, a leased request until its lease ends, and (F016) a
+// scheduled one until its sendAt.
+const TIMED: ReadonlySet<unknown> = new Set([RETRY_WAIT, SCHEDULED, ...LEASED]);
 
 export class Sender {
   // The requests this sender claimed and is sending, so none is started twice; one leaves once the link drops it, the
@@ -134,7 +143,7 @@ export class Sender {
     const dueAt = this.dueAtMs(requestId, fields);
     if (dueAt === Number.POSITIVE_INFINITY) return;
     const waitMs = Math.max(dueAt, notBefore) - Date.now();
-    this.timers.set(requestId, setTimeout(() => this.timerDue(requestId), Math.max(waitMs, 0)));
+    this.timers.set(requestId, setTimeout(() => this.timerDue(requestId), Math.min(Math.max(waitMs, 0), MAX_TIMER_WAIT_MS)));
   }
 
   // A request's timer fired: the sender wakes once the request is due by this clock (a timer may fire a moment early).
@@ -149,10 +158,11 @@ export class Sender {
   // confirmWindowClearAt the end of this sender's previous attempt at (or recovery of) it, so the retry's confirmation can
   // never match a row that attempt could have seen (an errored row would record a sent retry as failed, and send it
   // again), however short the backoff; a claimed or sending one this sender is not sending once its lease ends (F015);
-  // any other never.
+  // a scheduled one at its sendAt (F016); any other never.
   private dueAtMs(requestId: string, fields: SendRequestFields): number {
     const status = fields['status'];
     if (status === 'queued') return 0;
+    if (status === SCHEDULED) return timeMs(fields['sendAt']) ?? Number.POSITIVE_INFINITY;
     if (LEASED.has(status)) return this.started.has(requestId) ? Number.POSITIVE_INFINITY : leaseEndMs(fields, this.sendingSince.get(requestId));
     if (status !== RETRY_WAIT) return Number.POSITIVE_INFINITY;
     const ended = this.attemptEnds.get(requestId);

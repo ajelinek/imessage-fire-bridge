@@ -9,16 +9,30 @@
 // the Mac app recovers it. A claimed one goes back in the queue (claimed -> queued, no attempt counted): it was never
 // sent, since sending is marked before Messages is asked. A sending one is recovered by what the Mac app found in chat.db:
 // a clean row records it sent (unless another request was sent as that row: then it counts as none), an errored row a
-// send_error attempt, and no row a no_match one. Nothing here logs.
+// send_error attempt, and no row a no_match one. F016: a request created with a sendAt (a local date-time, read in the
+// caller's zone or else the owner's, system/settings' data.ownerTimezone) still ahead is scheduled, and a claim takes it
+// once its sendAt has come by server time (scheduled -> claimed); one now or past is queued. Either way its sendAt and
+// zone are stored, and a replay matches only the same sendAt. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { DEFAULT_CLAIM_LEASE_SECONDS, normalizeRecipient, textHash, type OutboxStatus, type Recipient, type SendService } from './api-contract.js';
 import { db } from './firebase.js';
+import { canonicalTimeZone, instantOfLocal, localOfInstant } from './local-time.js';
 import { isoOf } from './message-reads.js';
 import { sentOutcome, settingsDocument } from './message-store.js';
 import type { CreateSendInput, MarkSendingInput, RecordAttemptInput, RecoverInput } from './router.js';
 
-/** What outbox.create answers: the request and its status, and whether it was already stored (no second send). */
-export type Created = { requestId: string; status: OutboxStatus; alreadyExisted?: true };
+/**
+ * A request's schedule as an answer shows it (F016): its sendAt (ISO, UTC), the local time that is in its zone (a time a
+ * DST gap skipped shows the time it moved to), and the zone.
+ */
+export type ScheduleView = { sendAt: string; localSendAt: string; timezone: string };
+/**
+ * What outbox.create answers: the request and its status, whether it was already stored (no second send), and (F016) its
+ * schedule, only for a request created with a sendAt.
+ */
+export type Created = { requestId: string; status: OutboxStatus; alreadyExisted?: true } & Partial<ScheduleView>;
+/** What outbox.create answers when a sendAt names no zone and the owner's is not known (F016): nothing is stored. */
+export const NO_TIMEZONE = 'no_timezone';
 /** How an attempt was sent (D02): to a chat, to a handle as a participant, or in a new conversation (ui, F014). */
 type SendMethod = RecordAttemptInput['attempt']['method'];
 /**
@@ -43,7 +57,7 @@ export type SendStatus = {
   /** When a request in retry_wait is due to be claimed again. */
   nextAttemptAt: string | null;
   attempts: Attempt[];
-};
+} & { [Field in keyof ScheduleView]: ScheduleView[Field] | null };
 /**
  * What outbox.recover answers (F015): the request's new status, or why it was left as it is: its lease has not ended, it
  * is not claimed or sending, or its status is not the one the Mac app's finding was made for.
@@ -56,6 +70,8 @@ type AttemptRecord = Omit<RecordAttemptInput, 'requestId'>;
 /** A request's limits, backoff and (F015) claim lease (D03), copied from system/settings' data when it is created. */
 type Limits = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number; claimLeaseSeconds: number };
 type Backoff = Pick<Limits, 'backoffBaseSeconds' | 'backoffMaxSeconds'>;
+/** When a request is to be sent (F016), epoch ms, and the zone its sendAt was read in; both null to send now. */
+type Schedule = { sendAtMs: number; timezone: string } | { sendAtMs: null; timezone: null };
 
 // A request's limits when system/settings' data has none (D01: 15 attempts, 5 as iMessage, 30 s doubling to 1 h; F015: a
 // 120 s lease).
@@ -65,22 +81,34 @@ const ATTEMPTS_EXHAUSTED = 'attempts_exhausted';
 
 /**
  * Creates the request, unless its requestId is stored: then the stored request when it is this creator's, to the same
- * recipient with the same text, else undefined (a conflict). A recipient that is no handle or chat, or a chat that is
- * not stored, makes it failed at once; any other is queued. Its limits are system/settings' at creation.
+ * recipient with the same text and sendAt, else undefined (a conflict). A recipient that is no handle or chat, or a chat
+ * that is not stored, makes it failed at once; any other is scheduled while its sendAt is ahead (F016), else queued. Its
+ * limits are system/settings' at creation. NO_TIMEZONE when its sendAt names no zone and the owner's is not known.
  */
-export async function createSend({ requestId, to, text }: CreateSendInput, createdBy: string): Promise<Created | undefined> {
+export async function createSend({ requestId, to, text, sendAt, timezone }: CreateSendInput, createdBy: string): Promise<Created | typeof NO_TIMEZONE | undefined> {
   const recipient = normalizeRecipient(to);
   const fields = { to: storedRecipient(recipient, to), textHash: await textHash(text), createdBy };
   const ref = outboxDocument(requestId);
   return db.runTransaction(async (transaction) => {
     const chatRefs = recipient.kind === 'chat' ? [db.collection('chats').doc(recipient.chatGuid)] : [];
     const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs);
-    if (stored?.exists) return sameRequest(stored, fields) ? { requestId, status: stored.get('status') as OutboxStatus, alreadyExisted: true } : undefined;
+    const schedule = scheduleOf(sendAt, timezone, settings);
+    if (schedule === undefined) return NO_TIMEZONE;
+    if (stored?.exists && !sameRequest(stored, fields, schedule)) return undefined;
+    if (stored?.exists) return { requestId, status: stored.get('status') as OutboxStatus, ...scheduleView(storedSchedule(stored)), alreadyExisted: true };
     const reason = failureOf(recipient, chat);
-    const status: OutboxStatus = reason === null ? 'queued' : 'failed';
-    transaction.create(ref, { ...fields, text, status, reason, ...limitsOf(settings, 'data.'), ...NEW_REQUEST, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-    return { requestId, status };
+    const status = newStatus(reason, schedule);
+    const when = schedule.sendAtMs === null ? {} : { sendAt: Timestamp.fromMillis(schedule.sendAtMs), timezone: schedule.timezone };
+    transaction.create(ref, { ...fields, text, status, reason, ...limitsOf(settings, 'data.'), ...NEW_REQUEST, ...when, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    return { requestId, status, ...scheduleView(schedule) };
   });
+}
+
+/** Makes the owner's time zone (F016) this one, by its canonical name, in system/settings' data, its other fields kept. */
+export async function setOwnerTimezone(timezone: string): Promise<string> {
+  const canonical = canonicalTimeZone(timezone) ?? timezone;
+  await settingsDocument().set({ data: { ownerTimezone: canonical }, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  return canonical;
 }
 
 /** Where the request is, or undefined when no request has this requestId. */
@@ -102,13 +130,16 @@ export async function sendStatus(requestId: string): Promise<SendStatus | undefi
     sentMessageGuid: get('sentMessageGuid'),
     nextAttemptAt: time('nextAttemptAt'),
     attempts,
+    ...NO_SCHEDULE,
+    ...scheduleView(storedSchedule(snapshot)),
   };
 }
 
 /**
- * Claims a queued request, or one in retry_wait whose nextAttemptAt has come, for the Mac app to send (-> claimed): its
- * recipient, text and hash, the attempt's number, its service (SMS for a phone number once its failed attempts reach
- * imessageAttemptsBeforeSms, else iMessage), and its previous attempt's method (F014). None otherwise.
+ * Claims a queued request, one in retry_wait whose nextAttemptAt has come, or (F016) a scheduled one whose sendAt has
+ * come, for the Mac app to send (-> claimed): its recipient, text and hash, the attempt's number, its service (SMS for
+ * a phone number once its failed attempts reach imessageAttemptsBeforeSms, else iMessage), and its previous attempt's
+ * method (F014). None otherwise.
  */
 export function claimSend(requestId: string): Promise<Claimed> {
   return db.runTransaction(async (transaction) => {
@@ -265,6 +296,8 @@ function recoveredAttempt(stored: DocumentSnapshot, found: RecoverInput['found']
   return { attempt: { ...attempt, result: 'sent' }, outcome: 'sent', sentMessageGuid: found.sentMessageGuid };
 }
 
+// A send-now request's schedule, as outbox.status shows it (F016).
+const NO_SCHEDULE = { sendAt: null, localSendAt: null, timezone: null };
 // The fields a new request starts with, beyond its own (D03): not claimed, to send now, with no attempts yet.
 const NEW_REQUEST = { claimedAt: null, sendAt: null, timezone: null, attempts: [], nextAttemptAt: null, sentMessageGuid: null, ...NOT_IN_FLIGHT };
 
@@ -274,9 +307,38 @@ function storedRecipient(recipient: Recipient, to: string): string {
   return recipient.kind === 'handle' ? recipient.handle : to.trim();
 }
 
-// Whether the stored request is the one asked for again: the same creator, recipient and text.
-function sameRequest(stored: DocumentSnapshot, fields: Record<string, string>): boolean {
-  return Object.entries(fields).every(([field, value]) => stored.get(field) === value);
+// Whether the stored request is the one asked for again: the same creator, recipient and text, and (F016) the same sendAt
+// instant (none for both, to send now).
+function sameRequest(stored: DocumentSnapshot, fields: Record<string, string>, { sendAtMs }: Schedule): boolean {
+  return Object.entries(fields).every(([field, value]) => stored.get(field) === value) && storedSchedule(stored).sendAtMs === sendAtMs;
+}
+
+// A new request's status: failed for a reason, scheduled while its sendAt is ahead (F016), else queued to send now.
+function newStatus(reason: string | null, { sendAtMs }: Schedule): OutboxStatus {
+  if (reason !== null) return 'failed';
+  return sendAtMs !== null && sendAtMs > Date.now() ? 'scheduled' : 'queued';
+}
+
+// The schedule a create asks for (F016): its sendAt read in its timezone, else the owner's (system/settings' data); none
+// without a sendAt; undefined when it names no zone and the owner's is not known.
+function scheduleOf(sendAt: string | undefined, timezone: string | undefined, settings: DocumentSnapshot | undefined): Schedule | undefined {
+  if (sendAt === undefined) return { sendAtMs: null, timezone: null };
+  const owner: unknown = settings?.get('data.ownerTimezone');
+  const zone = canonicalTimeZone(timezone ?? (typeof owner === 'string' ? owner : ''));
+  return zone === undefined ? undefined : { sendAtMs: instantOfLocal(sendAt, zone), timezone: zone };
+}
+
+// The stored request's schedule (F016); none for a send-now request.
+function storedSchedule(stored: DocumentSnapshot): Schedule {
+  const sendAt: unknown = stored.get('sendAt');
+  const timezone: unknown = stored.get('timezone');
+  return sendAt instanceof Timestamp && typeof timezone === 'string' ? { sendAtMs: sendAt.toMillis(), timezone } : { sendAtMs: null, timezone: null };
+}
+
+// A schedule as an answer shows it; nothing for none.
+function scheduleView({ sendAtMs, timezone }: Schedule): ScheduleView | Record<string, never> {
+  if (sendAtMs === null) return {};
+  return { sendAt: new Date(sendAtMs).toISOString(), localSendAt: localOfInstant(sendAtMs, timezone), timezone };
 }
 
 // Why a request to this recipient fails at once: no handle or chat, or a chat not stored; null when it can be sent.
@@ -300,12 +362,18 @@ function storedAttempts(stored: DocumentSnapshot): StoredAttempt[] {
   return (stored.get('attempts') as StoredAttempt[] | undefined) ?? [];
 }
 
-// Whether a claim may take the request now: queued, or in retry_wait with its nextAttemptAt come.
+// Whether a claim may take the request now: queued, in retry_wait with its nextAttemptAt come, or (F016) scheduled with
+// its sendAt come, by server time.
 function isDue(stored: DocumentSnapshot): boolean {
   const status: unknown = stored.get('status');
-  const nextAttemptAt = stored.get('nextAttemptAt') as Timestamp | null | undefined;
-  return status === 'queued' || (status === 'retry_wait' && nextAttemptAt instanceof Timestamp && nextAttemptAt.toMillis() <= Date.now());
+  if (status === 'queued') return true;
+  const field = typeof status === 'string' ? DUE_AT[status] : undefined;
+  const dueAt: unknown = field === undefined ? undefined : stored.get(field);
+  return dueAt instanceof Timestamp && dueAt.toMillis() <= Date.now();
 }
+
+// The field that says when a request waiting in this status may be claimed.
+const DUE_AT: Partial<Record<string, string>> = { retry_wait: 'nextAttemptAt', scheduled: 'sendAt' };
 
 // The service an attempt to `to` sends through: SMS for a phone number (E.164) once imessageAttemptsBeforeSms attempts
 // have failed; iMessage for any other, emails and chats included. Every stored attempt of a claimable request failed,

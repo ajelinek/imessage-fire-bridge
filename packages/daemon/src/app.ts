@@ -5,8 +5,9 @@
 // shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
 // (app-status.ts), the options (app-options.ts), the connected apps (F004, connected-apps-section.ts), the sync with its
 // cloud-copy view, rebuild and schedule (F007) and captioning choice (F008, linked-sync.ts), and the one-alert gate they
-// share (alert-gate.ts), and (F012) the sender of the queued texts (sender.ts). The status is a latest-value snapshot
-// with listeners; the link's open send requests and their changes pass through, and to the sender.
+// share (alert-gate.ts), (F012) the sender of the queued texts (sender.ts), and (F016) the owner's time zone kept in step
+// with the bridge (owner-timezone.ts). The status is a latest-value snapshot with listeners; the link's open send requests
+// and their changes pass through, and to the sender.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -20,6 +21,7 @@ import { Keychain } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
 import { LinkedSync } from './linked-sync.js';
 import { failureLine } from './logger.js';
+import { OwnerTimezoneSync } from './owner-timezone.js';
 import { Sender } from './sender.js';
 
 // The status and the options live in their own modules; importers keep taking them from here.
@@ -55,6 +57,8 @@ export class BridgeApp {
   private readonly messageSync: LinkedSync;
   // The sender of the queued texts while linked (F012), only with message sync's chat.db.
   private readonly sender: Sender | undefined;
+  // The owner's time zone kept in step with the bridge's while linked (F016), when the options ask for it.
+  private readonly ownerTimezone: OwnerTimezoneSync | undefined;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -84,6 +88,7 @@ export class BridgeApp {
       const { messagesDir } = messageSync;
       this.sender = new Sender({ ...send, messagesDir, logger, call: (request) => this.syncCall(request), openRequests: () => this.openSendRequests });
     }
+    if (options.ownerTimezone !== undefined) this.ownerTimezone = new OwnerTimezoneSync({ ...options.ownerTimezone, logger, call: (request) => this.syncCall(request) });
   }
 
   /** The last status published, or undefined until the first one is published. */
@@ -253,6 +258,7 @@ export class BridgeApp {
     this.running = false;
     clearTimeout(this.refreshTimer);
     await this.refreshing;
+    this.ownerTimezone?.stop();
     await Promise.all([this.messageSync.stop(), this.sender?.stop()]);
     // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
     this.accessToken = undefined;
@@ -443,6 +449,7 @@ export class BridgeApp {
     this.connectedAppsSection.load();
     this.messageSync.start();
     this.sender?.start();
+    this.ownerTimezone?.start();
   }
 
   // Each sync call (push or wipe) and send call (F012) renews an expired bridge session as the app's other bridge calls do.
@@ -492,14 +499,15 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
-  // Leaving Linked drops the connected-apps view and the access token kept for it, and stops the message sync and the
-  // sender.
+  // Leaving Linked drops the connected-apps view and the access token kept for it, and stops the message sync, the
+  // sender and the owner's time zone sync.
   private updateStatus(status: AppStatus): void {
     if (status.state !== 'linked') {
       this.connectedAppsSection.clear();
       this.accessToken = undefined;
       void this.messageSync.stop();
       void this.sender?.stop();
+      this.ownerTimezone?.stop();
     }
     this.latest = status;
     for (const listener of this.listeners) listener(status);

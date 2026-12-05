@@ -6,7 +6,8 @@
 // input or a procedure's refusal is a tool error (isError) that quotes none of the input. F010 adds the search tools,
 // search_messages and search_chats, the same way. F011 adds messages_since: the messages stored since an opaque cursor.
 // F012 adds send_text and send_status: an agent queues a text (the Mac app sends it) and checks it, through the outbox
-// procedures; nothing here claims or finishes a send, which only the Mac app does.
+// procedures; nothing here claims or finishes a send, which only the Mac app does. F016: send_text schedules a text with
+// an optional sendAt (a local time, in the owner's zone unless it names one), and send_status shows when it goes.
 import { randomUUID } from 'node:crypto';
 import {
   createMcpHandler,
@@ -22,7 +23,7 @@ import { TRPCError } from '@trpc/server';
 import {
   appRouter,
   contextOf,
-  createSendInput,
+  createSendFields,
   listChatsInput,
   messagesSinceInput,
   readThreadInput,
@@ -124,16 +125,24 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
         "Queues a text from the owner's iMessage to `to`: any phone number or email (in any common form), or the chatGuid of " +
         'an existing chat, groups included (from list_chats or search_chats). Returns at once with the requestId and ' +
         "status (queued; failed with a reason when the recipient is not valid or the chat doesn't exist); the owner's Mac " +
-        'sends it when it is online. Check it with send_status. Pass your own `requestId` (a UUID) to make retries safe: ' +
-        'the same requestId with the same `to` and `text` never sends twice (alreadyExisted: true), and with other content ' +
-        'is an error.',
-      inputSchema: createSendInput.partial({ requestId: true }),
+        'sends it when it is online. To schedule it, pass `sendAt`, a local date and time with no offset ' +
+        '(YYYY-MM-DDTHH:mm, or with :ss), read in the owner\'s time zone unless you pass `timezone` (an IANA zone, e.g. ' +
+        'America/Chicago, only with sendAt): the request is then scheduled, with no limit on how far ahead, and the Mac ' +
+        'sends it at that time, or as soon as it is back online if it was offline then; a sendAt now or past sends now. ' +
+        'The answer shows sendAt (UTC), localSendAt and timezone. Check it with send_status. Pass your own `requestId` (a ' +
+        'UUID) to make retries safe: the same requestId with the same `to`, `text` and `sendAt` never sends twice ' +
+        '(alreadyExisted: true), and with other content is an error.',
+      inputSchema: createSendFields.partial({ requestId: true }),
     },
     (caller, { requestId = randomUUID(), ...send }) => caller.outbox.create({ requestId, ...send }),
     {
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       errors: {
-        known: { CONFLICT: 'A send request with that requestId already exists with another recipient or text. Use a new requestId.', BAD_REQUEST: INVALID_INPUT },
+        known: {
+          CONFLICT: 'A send request with that requestId already exists with another recipient, text or sendAt. Use a new requestId.',
+          BAD_REQUEST: INVALID_INPUT,
+          PRECONDITION_FAILED: "The owner's time zone is not known yet. Pass `timezone` (an IANA zone, e.g. America/Chicago) with sendAt.",
+        },
         failed: 'The bridge could not queue your text. Try again.',
       },
     },
@@ -143,9 +152,10 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
     {
       title: 'Send status',
       description:
-        'Gives where a send_text request is: queued, claimed or sending (the Mac has it), retry_wait (an attempt failed, ' +
-        'for a reason; it is tried again at nextAttemptAt), sent, delivered, or failed with a reason; its sent and ' +
-        'delivered times, and each attempt to send it (its service, method and result). Never its text.',
+        'Gives where a send_text request is: scheduled (waiting for its sendAt), queued, claimed or sending (the Mac has ' +
+        'it), retry_wait (an attempt failed, for a reason; it is tried again at nextAttemptAt), sent, delivered, or failed ' +
+        'with a reason; when it is scheduled for (sendAt in UTC, localSendAt in its timezone, all null when it was sent ' +
+        'at once), its sent and delivered times, and each attempt to send it (its service, method and result). Never its text.',
       inputSchema: sendRequestInput,
     },
     (caller, input) => caller.outbox.status(input),

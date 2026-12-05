@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.json",
-  // The bridge's two dependency-free leaf modules (web config, API contract) compile into this output,
-  // so the app and the bridge share one source with no runtime dependency on packages/function.
+  // The bridge's three dependency-free leaf modules (web config, API contract, local-time (time zones)) compile into
+  // this output, so the app and the bridge share one source with no runtime dependency on packages/function.
   "compilerOptions": {
     "noEmit": false,
     "rootDir": "..",

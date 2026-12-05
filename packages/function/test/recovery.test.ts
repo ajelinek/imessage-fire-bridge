@@ -32,8 +32,8 @@ const agent = appRouter.createCaller({ uid: 'owner', clientId: 'connector', macA
 beforeEach(clearAll);
 afterAll(clearAll);
 
-test('the bridge speaks API 9, and a request copies claimLeaseSeconds at create: 120 by default, else the settings\' @TS006', async () => {
-  expect(API_VERSION).toBe(9);
+test('the bridge speaks API 9 or later, and a request copies claimLeaseSeconds at create: 120 by default, else the settings\' @TS006', async () => {
+  expect(API_VERSION).toBeGreaterThanOrEqual(9);
   const byDefault = await queue();
   await writeSendSettings({ claimLeaseSeconds: 300 });
   const configured = await queue();

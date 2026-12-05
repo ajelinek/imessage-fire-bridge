@@ -22,7 +22,9 @@
 // answers the previous attempt's method, and a ui attempt (a new conversation) fails for its own reasons (screen_locked,
 // accessibility_denied), short codes like any other. F015: markSending takes the attempt's method and the Mac app's
 // start time, and the Mac app recovers a claimed or sending request whose lease has ended (recover) with the row it found
-// in chat.db, if any.
+// in chat.db, if any. F016: create takes an optional sendAt (a local date-time with no offset) and timezone (an IANA zone,
+// only with a sendAt); a sendAt with no zone and none known for the owner is a PRECONDITION_FAILED. The settings
+// namespace's setOwnerTimezone, the Mac app's only, keeps the owner's zone in step with the Mac's.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -43,7 +45,8 @@ import {
 import { CURSOR_PATTERN, listChats, messagesSince, readThread } from './message-reads.js';
 import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
-import { claimSend, createSend, markSending, recordAttempt, recoverSend, sendStatus } from './outbox-store.js';
+import { isTimeZone, LOCAL_DATE_TIME, wallClockMs } from './local-time.js';
+import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recoverSend, sendStatus, setOwnerTimezone } from './outbox-store.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client, and whether that client is the Mac app. */
 export type Context = { uid: string; clientId: string; macApp: boolean };
@@ -209,10 +212,23 @@ const MAX_RECIPIENT_LENGTH = 1_000;
 const MAX_REASON_LENGTH = 200;
 export const sendRequestInput = z.object({ requestId: z.uuid() });
 const note = utf16Max(MAX_REASON_LENGTH).refine((value) => value.length > 0);
-export const createSendInput = sendRequestInput.extend({
+// F016: when to send, as a local date-time with no offset naming a real date and time, and an IANA zone (at most this
+// many characters) to read it in.
+const MAX_TIMEZONE_LENGTH = 100;
+const timeZone = utf16Max(MAX_TIMEZONE_LENGTH).refine(isTimeZone);
+// A send's fields; the MCP tool takes them with its requestId optional (zod refuses .partial() once refined).
+export const createSendFields = sendRequestInput.extend({
   to: utf16Max(MAX_RECIPIENT_LENGTH).refine((to) => to.trim().length > 0),
   text: utf16Max(MAX_SEND_TEXT_LENGTH).refine((body) => body.trim().length > 0),
+  sendAt: z
+    .string()
+    .regex(LOCAL_DATE_TIME)
+    .refine((sendAt) => wallClockMs(sendAt) !== undefined)
+    .optional(),
+  timezone: timeZone.optional(),
 });
+// A zone is only ever given with a sendAt.
+export const createSendInput = createSendFields.refine(({ sendAt, timezone }) => timezone === undefined || sendAt !== undefined);
 // The service an attempt went through (the row that confirmed it may be on RCS), and how it was sent.
 const attemptService = z.enum(['iMessage', 'SMS', 'RCS']);
 const sendMethod = z.enum(['chat', 'participant', 'ui']);
@@ -282,6 +298,7 @@ export const appRouter = t.router({
   outbox: t.router({
     create: t.procedure.input(createSendInput).mutation(async ({ input, ctx }) => {
       const created = (await createSend(input, ctx.clientId)) ?? conflict();
+      if (created === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });
       logSend(created.alreadyExisted ? 'create replayed' : 'created', input.requestId, created.status, ctx);
       return created;
     }),
@@ -308,6 +325,14 @@ export const appRouter = t.router({
       if (recovered.recovered) logSend('recovered', input.requestId, recovered.status, ctx);
       else logSend(`not recovered (${recovered.reason})`, input.requestId, 'unchanged', ctx);
       return recovered;
+    }),
+  }),
+  // F016: the owner's time zone, which a sendAt with no zone of its own is read in.
+  settings: t.router({
+    setOwnerTimezone: macAppProcedure.input(z.object({ timezone: timeZone })).mutation(async ({ input, ctx }) => {
+      const timezone = await setOwnerTimezone(input.timezone);
+      console.log(`settings owner timezone set: client=${ctx.clientId}`);
+      return { timezone };
     }),
   }),
 });

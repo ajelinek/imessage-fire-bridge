@@ -234,7 +234,7 @@ A send is never lost and never sent twice, even if the Mac app crashes mid-send.
 
 ---
 
-### 🔵 F016 — Scheduled Sends
+### 🟢 F016 — Scheduled Sends
 
 The owner schedules a text for a future time in their own time zone.
 

@@ -38,6 +38,8 @@ async function start(): Promise<void> {
       userDataDir: app.getPath('userData'),
       power: powerMonitor,
     },
+    // F016: the owner's time zone on the bridge follows the Mac's.
+    ownerTimezone: {},
   });
   const captioning = new CaptioningWindow({ setting: () => core.captioning, createWindow: captioningWindow, ipc: ipcMain });
   const intents: MenuIntents = {

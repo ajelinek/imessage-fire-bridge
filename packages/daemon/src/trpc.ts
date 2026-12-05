@@ -1,5 +1,5 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
-// calls (F015 adds recover): with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
+// calls (F015 adds recover; F016 setOwnerTimezone): with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
 // the app.
@@ -56,6 +56,14 @@ export function recordAttempt(options: BridgeCallOptions, input: RecordAttemptIn
  */
 export function recoverSend(options: BridgeCallOptions, input: RecoverInput): Promise<Recovered> {
   return mutation(undefined, () => bridgeClient(options).outbox.recover.mutate(input));
+}
+
+/**
+ * settings.setOwnerTimezone (F016): makes this IANA zone the owner's on the bridge, which a scheduled send naming no zone
+ * is read in; resolves with its canonical name. Cancelled by the signal as pushMessages is.
+ */
+export function setOwnerTimezone(options: BridgeCallOptions, timezone: string, signal?: AbortSignal): Promise<{ timezone: string }> {
+  return mutation(signal, () => bridgeClient(options).settings.setOwnerTimezone.mutate({ timezone }, { signal }));
 }
 
 // Makes the call unless the signal is aborted already; a refusal rejects as itself.

@@ -4,7 +4,8 @@
 // osascript; texts queued and their status read through /trpc with the app's own token; and (F013) the bridge's send
 // settings, set for a test. F014: the stand-in also answers ioreg (the screen locked or not), records the new
 // conversation open would show, and sends it when the press-return script runs (or fails it, or denies Accessibility),
-// so no test runs the real ioreg, open or System Events.
+// so no test runs the real ioreg, open or System Events. F016: a text may be queued with a sendAt (scheduled), and the
+// app launched with a stand-in for the Mac's time zone.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
@@ -12,6 +13,7 @@ import { expect, onTestFinished, vi } from 'vitest';
 import type { SendStatus } from '../../function/src/outbox-store.js';
 import { deleteOutboxDocument, requestTrpc, writeSendSettings } from '../../function/test/support.js';
 import type { RunProcess } from '../src/keychain.js';
+import type { OwnerTimezoneOptions } from '../src/owner-timezone.js';
 import { appTestToken } from './sync-call-record.js';
 import { clearCloudCopy, JANE, linkOwner, withLaunchedApp, withMacFixture, type FixtureChat, type LaunchedApp, type MacFixture, type TestKeychain, type WrittenMessage } from './support.js';
 
@@ -40,8 +42,16 @@ export type FakeMessages = {
 export type Queued = { requestId: string; to: string; text: string };
 /** A send Messages is asked to make: the text, its target (a chat GUID or a handle) and the service it goes on. */
 type MessagesSend = { target: string; text: string; service: string };
-/** The launch options of a sending app: the fixture Mac's message sync, the Messages stand-in, and the bridge fetch, if any. */
-export type SendingOptions = { messageSync: MacFixture['appOptions']['messageSync']; send: { run: RunProcess; confirmGraceMs: number; confirmPollMs: number }; fetch?: FetchLike };
+/**
+ * The launch options of a sending app: the fixture Mac's message sync, the Messages stand-in, and the bridge fetch and
+ * (F016) the owner's time zone seam, if any.
+ */
+export type SendingOptions = {
+  messageSync: MacFixture['appOptions']['messageSync'];
+  send: { run: RunProcess; confirmGraceMs: number; confirmPollMs: number };
+  fetch?: FetchLike;
+  ownerTimezone?: OwnerTimezoneOptions;
+};
 export type Sending = { mac: MacFixture; jane: FixtureChat; messages: FakeMessages; launched: LaunchedApp; keychain: TestKeychain; token: string; options: SendingOptions };
 /** The bridge's send settings (D03 system/settings data), as a test sets them; F015's claim lease too, when given. */
 export type SendSettings = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number; claimLeaseSeconds?: number };
@@ -140,9 +150,9 @@ function shownBy(url: string): MessagesSend | undefined {
 
 /**
  * Runs the body on a fixture Mac with a one-to-one iMessage chat with Jane and the app launched with the Messages
- * stand-in (and this bridge fetch, if any), linked as the owner.
+ * stand-in (and this bridge fetch, and owner's time zone seam, if any), linked as the owner.
  */
-export async function withSendingApp(body: (sending: Sending) => Promise<void>, { fetch }: { fetch?: FetchLike } = {}): Promise<void> {
+export async function withSendingApp(body: (sending: Sending) => Promise<void>, { fetch, ownerTimezone }: Pick<SendingOptions, 'fetch' | 'ownerTimezone'> = {}): Promise<void> {
   await clearCloudCopy();
   await withMacFixture(async (mac) => {
     const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
@@ -151,6 +161,7 @@ export async function withSendingApp(body: (sending: Sending) => Promise<void>, 
       messageSync: mac.appOptions.messageSync,
       send: { run: messages.run, confirmGraceMs: GRACE_MS, confirmPollMs: POLL_MS },
       ...(fetch && { fetch }),
+      ...(ownerTimezone && { ownerTimezone }),
     };
     await withLaunchedApp(async (launched, keychain) => {
       await linkOwner(launched);
@@ -159,12 +170,19 @@ export async function withSendingApp(body: (sending: Sending) => Promise<void>, 
   });
 }
 
-/** A client queues a text through outbox.create (a new requestId and text unless given); the bridge answers queued. */
-export async function queueSend(token: string, to: string, { requestId = randomUUID() as string, text = `F012 text ${randomUUID()}` } = {}): Promise<Queued> {
+/**
+ * A client queues a text through outbox.create (a new requestId and text unless given); the bridge answers queued, or
+ * (F016) scheduled when it is given a sendAt (a local date-time, in its timezone when given).
+ */
+export async function queueSend(
+  token: string,
+  to: string,
+  { requestId = randomUUID() as string, text = `F012 text ${randomUUID()}`, sendAt, timezone }: { requestId?: string; text?: string; sendAt?: string; timezone?: string } = {},
+): Promise<Queued> {
   onTestFinished(() => deleteOutboxDocument(requestId));
-  const response = await requestTrpc(token, 'outbox.create', { requestId, to, text });
+  const response = await requestTrpc(token, 'outbox.create', { requestId, to, text, ...(sendAt !== undefined && { sendAt }), ...(timezone !== undefined && { timezone }) });
   expect(response.status).toBe(200);
-  expect(await trpcData(response)).toMatchObject({ requestId, status: 'queued' });
+  expect(await trpcData(response)).toMatchObject({ requestId, status: sendAt === undefined ? 'queued' : 'scheduled' });
   return { requestId, to, text };
 }
 

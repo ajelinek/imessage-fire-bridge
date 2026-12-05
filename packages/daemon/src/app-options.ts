@@ -4,6 +4,7 @@ import type { BridgeTarget } from './bridge.js';
 import type { KeychainOptions } from './keychain.js';
 import type { Logger } from './logger.js';
 import type { ConfirmAlert } from './menu.js';
+import type { OwnerTimezoneOptions } from './owner-timezone.js';
 import type { SendOptions } from './sender.js';
 import type { MessageSyncPaths } from './sync.js';
 
@@ -54,6 +55,12 @@ export type AppOptions = {
    * one when omitted) and the confirmation's grace and poll timings; tests pass a stand-in for Messages and shorten them.
    */
   send?: SendOptions;
+  /**
+   * Keeps the owner's time zone on the bridge in step with the Mac's while linked (F016, owner-timezone.ts): where the
+   * Mac's zone is read (the system's when omitted) and how often it is checked; not kept when omitted. Production passes
+   * {}; tests pass a stand-in zone and a short check, or omit it so the app makes no such call.
+   */
+  ownerTimezone?: OwnerTimezoneOptions;
 };
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;
