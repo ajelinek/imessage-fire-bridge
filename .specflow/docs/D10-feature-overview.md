@@ -292,7 +292,7 @@ The owner stops every send with one switch and resumes when ready.
 
 ---
 
-### 🔵 F021 — Send History
+### 🟢 F021 — Send History
 
 The owner and agents can review every send and who asked for it.
 

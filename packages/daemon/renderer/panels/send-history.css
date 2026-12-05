@@ -1,0 +1,104 @@
+/* The Send History panel (F021, "Ledger Rows with Inline Trace"): only what is history's own. Its list, rows, open-status
+   marks, muted and reason lines, actions, button and states are the shell's shared panel- rules (popover.css). Here: the
+   finished statuses' marks (a shape each, never colour alone), a failed or retrying row's scan cue and reason line, the
+   requesting app, the hasMore note and the Details trace. Uses the shell's tokens. */
+.sh-row {
+  flex-wrap: wrap;
+  margin-left: 4px;
+  padding-left: 8px;
+}
+
+.sh-row-failed {
+  box-shadow: inset 3px 0 0 var(--error);
+}
+
+.sh-row-retrying {
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+
+.sh-text {
+  -webkit-line-clamp: 1;
+}
+
+.sh-app {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.sh-chip-failed {
+  font-weight: 600;
+}
+
+.sh-reason-failed {
+  color: var(--error);
+}
+
+/* The finished statuses' marks: a ring (sent), a filled dot (delivered), a cross (failed), a dash (cancelled). */
+.sh-mark-sent {
+  border: 1.5px solid var(--success);
+  border-radius: 50%;
+}
+
+.sh-mark-delivered {
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.sh-mark-failed {
+  width: 7px;
+  height: 7px;
+  background:
+    linear-gradient(45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%),
+    linear-gradient(-45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%);
+}
+
+.sh-mark-cancelled {
+  width: 7px;
+  height: 2px;
+  background: var(--muted);
+}
+
+.sh-more {
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--separator);
+}
+
+/* The Details trace, below the row's lines: its times and app, then its attempts. */
+.sh-trace {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+
+.sh-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.sh-facts dt {
+  color: var(--muted);
+}
+
+.sh-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.sh-id {
+  display: block;
+  font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+  user-select: text;
+}
+
+.sh-attempts {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sh-no-attempts {
+  margin: 6px 0 0;
+}
