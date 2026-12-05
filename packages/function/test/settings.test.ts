@@ -42,8 +42,8 @@ beforeEach(clearAll);
 afterAll(clearAll);
 
 test('the owner reads the settings: the defaults when none are stored, else the stored ones and the defaults for the rest @TS001 @happyPath', async () => {
-  // Given the bridge speaks API 12, and no settings are stored, the owner reads the defaults.
-  expect(API_VERSION).toBe(12);
+  // Given the bridge speaks API 13, and no settings are stored, the owner reads the defaults.
+  expect(API_VERSION).toBe(13);
   expect(await mac.settings.get()).toEqual(DEFAULTS);
 
   // When some are stored, beside the owner's zone and the sync epoch.

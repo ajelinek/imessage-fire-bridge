@@ -1,6 +1,8 @@
 /* The Settings panel (F025): three grouped boxes of values (General's region select and keep-awake switch, saved in
-   place; Sending Attempts and Retry Waits, each edited in a sheet), each with its footnote, and the Edit sheets. Uses
-   the shell's tokens (popover.css) and adds none; follows the Pending Sends panel's group box, buttons and sheet. */
+   place; Sending Attempts and Retry Waits, each edited in a sheet), each with its footnote. The group box, rows, muted
+   and error lines, buttons, state block and sheets are the shell's shared panel- rules (popover.css); this adds only
+   the Settings panel's own: its group titles, row layouts, the switch, the select, and the number field with its unit.
+   Uses the shell's tokens and adds none. */
 .st-section + .st-section {
   margin-top: 20px;
 }
@@ -18,34 +20,21 @@
   font-weight: 600;
 }
 
-.st-group {
-  overflow: hidden;
-  border-radius: 10px;
-  background: var(--group-bg);
-}
-
 .st-footnote,
-.st-helper,
-.st-muted {
+.st-helper {
   margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .st-values {
   margin: 0;
 }
 
-.st-row {
-  margin-left: 12px;
-  padding: 10px 12px 10px 0;
+/* A General row stacks its line, helper and reason; a sheet group's row puts its value at the end. */
+.st-row-control {
+  display: block;
 }
 
-.st-row + .st-row {
-  border-top: 1px solid var(--separator);
-}
-
-.st-values .st-row,
+.st-value-row,
 .st-row-line {
   display: flex;
   gap: 12px;
@@ -78,7 +67,6 @@
 
 .st-reason {
   margin: 2px 0 0;
-  color: var(--error);
   font-size: 12px;
 }
 
@@ -132,81 +120,6 @@
   }
 }
 
-.st-button {
-  min-height: 24px;
-  padding: 2px 10px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--group-bg);
-  color: var(--text);
-  white-space: nowrap;
-}
-
-.st-button:disabled {
-  opacity: 0.5;
-}
-
-.st-default {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-@media (prefers-color-scheme: dark) {
-  .st-default {
-    color: #10161f;
-  }
-}
-
-.st-state {
-  padding: 32px;
-  text-align: center;
-}
-
-.st-state p {
-  margin: 0 0 4px;
-}
-
-.st-state-line {
-  font-weight: 600;
-}
-
-.st-state .st-button {
-  margin-top: 8px;
-}
-
-.st-error {
-  color: var(--error);
-}
-
-/* The Edit sheets: modal dialogs over a dimmed window. */
-.st-dialog {
-  box-sizing: border-box;
-  width: 440px;
-  padding: 16px 20px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--group-bg);
-  color: var(--text);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
-}
-
-.st-dialog::backdrop {
-  background: var(--backdrop);
-}
-
-.st-dialog-title {
-  margin: 0 0 12px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.st-label {
-  display: block;
-  margin: 10px 0 4px;
-  font-weight: 600;
-}
-
 .st-field-line {
   display: flex;
   gap: 8px;
@@ -214,14 +127,7 @@
 }
 
 .st-number {
-  box-sizing: border-box;
   width: 88px;
-  padding: 5px 7px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -232,23 +138,4 @@
 
 .st-words {
   color: var(--muted);
-}
-
-.st-notice {
-  margin: 10px 0 0;
-  color: var(--warning);
-  font-size: 12px;
-}
-
-.st-dialog-error {
-  min-height: 1.4em;
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-
-.st-footer {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 14px;
 }

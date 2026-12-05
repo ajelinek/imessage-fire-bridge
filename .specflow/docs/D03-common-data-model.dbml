@@ -145,6 +145,16 @@ Note sending_overview {
   answer carries the text and recipient stored at claim time. A create replayed under the same requestId after an edit
   compares against the edited to and textHash, so a replay of the original content answers CONFLICT (never a second
   send).
+
+  Send history (F021, API 12; send-history.ts): any signed-in client (MCP agents, the Mac app's tray popover) reads the
+  history (outbox.history / list_send_history): the outbox itself, ordered by createdAt desc on the existing createdAt
+  index (no new collection, index or write), limit 1-100, default 50, with hasMore; `before` (the previous page's last
+  requestId, a UUID) pages on from that request, and one that names no request is NOT_FOUND. Each entry is the request
+  as outbox.status shows it (status, reason, times, sentMessageGuid, nextAttemptAt, schedule, attempts with n, service,
+  method, at, result and error only: no bodies) plus its own text (decision Q1: the only text in history, never a synced
+  message's) and requestedBy { id, name, revoked }: the oauthClients record of createdBy, read in one getAll per page
+  (id = the record id the Connected Apps list and revoke use; name = clientName or null; revoked = revokedAt set; no
+  record: that id, null, false). The raw client_id (createdBy) never leaves the bridge in history.
   '''
 }
 
@@ -230,7 +240,7 @@ Table system {
     settings.setOwnerTimezone (Mac-app only, F016) merges in, keeping the other fields. messages_since cursors are 'v1.<syncEpoch>.<rowid>', and
     a cursor from another epoch is reported as stale. Schedule tools (send_text with sendAt) read local times in ownerTimezone unless the caller passes a
     zone; sendAt is always stored in UTC. syncEpoch increments on every rebuild, so agents know to reset their cursor.
-    F025 (API 12; settings.ts): the owner's settings are read and changed through settings.get and settings.update, Mac-app
+    F025 (API 13; settings.ts): the owner's settings are read and changed through settings.get and settings.update, Mac-app
     only (macAppProcedure; no MCP tool, so an agent can neither read nor change them). settings.get answers each stored
     value that keeps its rule, else its default; a stored crossed pair (only possible by a direct write) is read as
     lower := upper (imessageAttemptsBeforeSms as maxAttempts, backoffBaseSeconds as backoffMaxSeconds). settings.update stores only the fields it names, merged (the other
@@ -291,7 +301,8 @@ Note business_rules {
      chats and reloads them from chat.db. The rebuild never touches outbox, oauthClients or oauthMeta, and in system it only
      increments settings.data.syncEpoch.
   7. Audit. outbox (with embedded attempts and reason) is the send history. There is no separate audit
-     log in v1.
+     log in v1. F021 reads it as such (outbox.history / list_send_history, newest first by createdAt, paged by
+     `before`), naming each request's app from oauthClients by createdBy.
   8. One-time codes. Messages with isOtp = true are omitted from MCP results by default.
   '''
 }

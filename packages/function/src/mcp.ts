@@ -10,7 +10,8 @@
 // an optional sendAt (a local time, in the owner's zone unless it names one), and send_status shows when it goes. F017
 // adds list_pending_sends, edit_send and cancel_send: an agent reviews the open requests (with their text), edits one
 // while it is scheduled or queued, and cancels one while it is scheduled, queued or retry_wait; a refusal is a normal
-// result (changed: false, with a reason and a message), not a tool error.
+// result (changed: false, with a reason and a message), not a tool error. F021 adds list_send_history: an agent reads
+// every send request, newest first, with its attempts (no bodies), its text and the app that requested it.
 import { randomUUID } from 'node:crypto';
 import {
   createMcpHandler,
@@ -34,6 +35,7 @@ import {
   readThreadInput,
   searchChatsInput,
   searchMessagesInput,
+  sendHistoryInput,
   sendRequestInput,
 } from './router.js';
 
@@ -187,6 +189,23 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
     },
     (caller, input) => caller.outbox.listPending(input),
     { errors: { known: { BAD_REQUEST: INVALID_INPUT }, failed: 'The bridge could not list the pending sends. Try again.' } },
+  ),
+  toolOf(
+    'list_send_history',
+    {
+      title: 'List send history',
+      description:
+        "Lists the owner's send requests, newest first by creation, in any status (scheduled, queued, claimed, sending, " +
+        "retry_wait, sent, delivered, failed, cancelled): each one's requestId, `to`, text, status, reason, createdAt, " +
+        'updatedAt, sentAt, deliveredAt, sentMessageGuid, nextAttemptAt, its schedule (sendAt in UTC, localSendAt and ' +
+        'timezone; all null to send now), requestedBy (the app that created it: id, the same id as in the Connected apps ' +
+        'list, its name, and whether it is revoked), and each attempt (n, service, method, at, result and error code; never ' +
+        "a message body). Gives at most `limit` (1-100, default 50); hasMore is true when older ones follow: pass the last " +
+        'requestId as `before` for them.',
+      inputSchema: sendHistoryInput,
+    },
+    (caller, input) => caller.outbox.history(input),
+    { errors: { known: { NOT_FOUND: NO_REQUEST, BAD_REQUEST: INVALID_INPUT }, failed: 'The bridge could not list the send history. Try again.' } },
   ),
   toolOf(
     'edit_send',

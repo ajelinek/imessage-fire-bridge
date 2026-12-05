@@ -7,29 +7,16 @@
 // saved; a live snapshot never overwrites or closes an open sheet, and outside Linked disables its Save with a notice.
 // A refusal shows by its field (the bridge's reason under it, the field marked invalid and focused) or in the sheet's
 // alert line; an in-place refusal reverts the control and shows its reason under the row and on the shell's status
-// line. Main checks every intent; text is only ever set with textContent.
+// line. Main checks every intent; text is only ever set with textContent. Its frame and states, group boxes, rows,
+// buttons and sheets are the shell's shared parts (Popover.ui, popover.css's panel- rules).
 (() => {
   const api = window.popover.settings;
-  const LOADING_DELAY_MS = 300;
+  const { el, button, stateView, sheet: modalSheet } = Popover.ui;
   const WHOLE_NUMBER = /^\d+$/;
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg>';
   const NOT_LINKED_NOTICE = 'This Mac isn’t linked to a bridge, so settings can’t be saved now.';
   const FAILED = 'That didn’t work. Try again.';
   const DURATION_UNITS = [['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
-  /** A new element with this class (and text, set as text). */
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-
-  function button(label, className, onClick) {
-    const node = el('button', className, label);
-    node.type = 'button';
-    if (onClick) node.addEventListener('click', onClick);
-    return node;
-  }
 
   /** A whole number of seconds in plain words ("1 hour 30 minutes"); '' under a minute. */
   function durationWords(seconds) {
@@ -61,51 +48,27 @@
   Popover.addPanel({ id: 'settings', label: 'Settings', icon: ICON, order: 90, css: 'panels/settings.css', render: renderPanel });
 
   function renderPanel(section, shell) {
-    const heading = el('h1', 'st-heading', 'Settings');
-    heading.tabIndex = -1;
-    const stateBox = el('div', 'st-group');
+    // The state view's box shows any state but loaded; the settings' groups show below it once loaded.
+    const frame = stateView(section, { title: 'Settings', failedLine: 'Couldn’t load settings', retry: () => api.refresh() });
     const view = el('div', 'st-view');
-    section.append(heading, stateBox, view);
-    const panel = { section, shell, heading, stateBox, view, state: undefined, settings: undefined, regions: [], loadingTimer: undefined };
+    section.append(view);
+    const panel = { section, shell, frame, heading: frame.heading, view, state: undefined, settings: undefined, regions: [] };
     panel.general = generalGroup(panel);
     panel.sheets = sheetSpecs().map((spec) => sheetGroup(panel, spec));
     api.onSnapshot((snapshot) => showSnapshot(panel, snapshot));
   }
 
   function showSnapshot(panel, snapshot) {
-    clearTimeout(panel.loadingTimer);
     panel.state = snapshot.state;
-    const loaded = snapshot.state === 'loaded';
+    const loaded = panel.frame.show(snapshot);
     if (loaded) Object.assign(panel, { settings: snapshot.settings, regions: snapshot.regions });
     panel.view.hidden = !loaded;
-    panel.stateBox.hidden = loaded;
+    panel.frame.body.hidden = loaded;
     if (loaded) {
       panel.general.fill();
-      panel.sheets.forEach((sheet) => sheet.fill());
-    } else {
-      showState(panel, snapshot);
+      panel.sheets.forEach((group) => group.fill());
     }
-    panel.sheets.forEach((sheet) => sheet.refreshed());
-  }
-
-  function showState(panel, snapshot) {
-    panel.stateBox.replaceChildren();
-    if (snapshot.state === 'loading') {
-      panel.loadingTimer = setTimeout(() => stateLines(panel, 'Loading…'), LOADING_DELAY_MS);
-    } else if (snapshot.state === 'notLinked') {
-      stateLines(panel, 'This Mac isn’t linked to a bridge', 'Link it from the menu bar menu.');
-    } else {
-      stateLines(panel, 'Couldn’t load settings', snapshot.message, true);
-    }
-  }
-
-  /** A state inside the group box: its line, a muted line, and Try Again after a failed load. */
-  function stateLines(panel, line, detail, failed = false) {
-    const state = el('div', 'st-state');
-    state.append(el('p', failed ? 'st-state-line st-error' : 'st-state-line', line));
-    if (detail) state.append(el('p', 'st-muted', detail));
-    if (failed) state.append(button('Try Again', 'st-button', () => api.refresh()));
-    panel.stateBox.replaceChildren(state);
+    panel.sheets.forEach((group) => group.refreshed());
   }
 
   /** A group: its title row (and a button beside the title), its box, and its footnote. */
@@ -116,9 +79,9 @@
     heading.id = `st-${id}-title`;
     wrapper.setAttribute('aria-labelledby', heading.id);
     titleRow.append(heading);
-    const box = el('div', 'st-group');
+    const box = el('div', 'panel-group');
     wrapper.append(titleRow, box);
-    if (footnote) wrapper.append(el('p', 'st-footnote', footnote));
+    if (footnote) wrapper.append(el('p', 'panel-muted st-footnote', footnote));
     panel.view.append(wrapper);
     return { titleRow, heading, box };
   }
@@ -160,12 +123,12 @@
 
   /** A row of the General box: its label, control, helper and reason line (the control described by both). */
   function inPlaceRow(box, id, label, helper) {
-    const row = el('div', 'st-row st-row-control');
+    const row = el('div', 'panel-row st-row-control');
     const labelNode = el('label', 'st-row-label', label);
     labelNode.htmlFor = id;
-    const helperNode = el('p', 'st-helper', helper);
+    const helperNode = el('p', 'panel-muted st-helper', helper);
     helperNode.id = `${id}-helper`;
-    const reason = el('p', 'st-reason');
+    const reason = el('p', 'panel-error st-reason');
     reason.id = `${id}-reason`;
     box.append(row);
     return {
@@ -241,7 +204,7 @@
     const { titleRow, heading, box } = group(panel, spec.id, spec.title, spec.footnote);
     const values = el('dl', 'st-values');
     const shown = spec.fields.map((field) => {
-      const row = el('div', 'st-row');
+      const row = el('div', 'panel-row st-value-row');
       const value = el('dd', 'st-value');
       row.append(el('dt', 'st-row-label', field.label), value);
       values.append(row);
@@ -249,7 +212,7 @@
     });
     box.append(values);
     const sheet = editSheet(panel, spec);
-    const edit = button('Edit…', 'st-button', () => sheet.open(edit));
+    const edit = button('Edit…', 'panel-button', () => sheet.open(edit));
     edit.setAttribute('aria-describedby', heading.id);
     titleRow.append(edit);
     return {
@@ -263,26 +226,12 @@
   }
 
   function editSheet(panel, spec) {
-    const dialog = el('dialog', 'st-dialog');
-    dialog.setAttribute('aria-labelledby', `st-${spec.id}-sheet-title`);
-    const form = el('form', 'st-form');
-    form.noValidate = true;
-    const title = el('h2', 'st-dialog-title', spec.title);
-    title.id = `st-${spec.id}-sheet-title`;
-    form.append(title);
-    const inputs = spec.fields.map((field) => numberField(form, spec, field));
-    const notice = el('p', 'st-notice');
-    notice.hidden = true;
-    const alertLine = el('p', 'st-error st-dialog-error');
-    alertLine.setAttribute('role', 'alert');
-    const footer = el('div', 'st-footer');
-    const close = button('Close', 'st-button', () => (dialog.requestClose ? dialog.requestClose() : dialog.close()));
-    const save = el('button', 'st-button st-default', 'Save Changes');
-    save.type = 'submit';
-    footer.append(close, save);
-    form.append(notice, alertLine, footer);
-    dialog.append(form);
-    panel.section.append(dialog);
+    const { dialog, form, fields: inputs, lines, save } = modalSheet(panel.section, {
+      id: `st-${spec.id}-sheet`,
+      title: spec.title,
+      addFields: (into) => spec.fields.map((field) => numberField(into, spec, field)),
+    });
+    const { notice, error: alertLine } = lines;
     const sheet = { panel, spec, dialog, form, inputs, notice, alertLine, save, opener: undefined, draft: undefined, busy: false };
 
     // Editing either field clears both fields' reasons (they are checked against each other) and the alert line.
@@ -322,17 +271,17 @@
   /** A whole-number field of a sheet: its label, input, unit (and live plain words), helper and reason line. */
   function numberField(form, spec, field) {
     const id = `st-${spec.id}-${field.key}`;
-    const label = el('label', 'st-label', field.label);
+    const label = el('label', 'panel-label', field.label);
     label.htmlFor = id;
-    const input = el('input', 'st-number');
+    const input = el('input', 'panel-input st-number');
     Object.assign(input, { id, type: 'number', step: '1', min: '1', inputMode: 'numeric' });
     const unit = el('span', 'st-unit', field.unit);
     unit.id = `${id}-unit`;
     const words = el('span', 'st-words');
     unit.append(' ', words);
-    const helper = el('p', 'st-helper', field.helper);
+    const helper = el('p', 'panel-muted st-helper', field.helper);
     helper.id = `${id}-helper`;
-    const reason = el('p', 'st-reason');
+    const reason = el('p', 'panel-error st-reason');
     reason.id = `${id}-reason`;
     input.setAttribute('aria-describedby', `${unit.id} ${helper.id} ${reason.id}`);
     // The wheel never changes a focused number.

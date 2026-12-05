@@ -13,9 +13,10 @@
 // in step (settings.setOwnerTimezone). F017 (API 11): pending sends: outbox.listPending lists the open requests with their
 // text, outbox.edit changes a scheduled or queued request's text, recipient or time, and outbox.cancel cancels a
 // scheduled, queued or retry_wait one (the cancelled status); a change its status does not allow is refused with a reason.
-// F025 (API 12): the owner's settings (settings.get and settings.update, the Mac app's only), and the recipient rule reads
+// F021 (API 12): outbox.history: the send history, newest first, with each request's requesting app and attempts.
+// F025 (API 13): the owner's settings (settings.get and settings.update, the Mac app's only), and the recipient rule reads
 // a phone number typed without a country code in the owner's default phone region (PHONE_REGIONS).
-export const API_VERSION = 12;
+export const API_VERSION = 13;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API

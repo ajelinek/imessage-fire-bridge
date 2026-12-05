@@ -128,12 +128,16 @@ export async function setOwnerTimezone(timezone: string): Promise<string> {
 /** Where the request is, or undefined when no request has this requestId. */
 export async function sendStatus(requestId: string): Promise<SendStatus | undefined> {
   const snapshot = await outboxDocument(requestId).get();
-  if (!snapshot.exists) return undefined;
+  return snapshot.exists ? sendStatusOf(snapshot) : undefined;
+}
+
+/** A stored request as outbox.status (and, F021, the send history) shows it: never its text. */
+export function sendStatusOf(snapshot: DocumentSnapshot): SendStatus {
   const get = (field: string) => snapshot.get(field) ?? null;
   const time = (field: string) => isoOf(snapshot.get(field) as Timestamp | null | undefined);
   const attempts = storedAttempts(snapshot).map(({ at, ...attempt }) => ({ ...attempt, at: isoOf(at) }));
   return {
-    requestId,
+    requestId: snapshot.id,
     to: snapshot.get('to') as string,
     status: snapshot.get('status') as OutboxStatus,
     reason: get('reason'),

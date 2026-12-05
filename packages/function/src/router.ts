@@ -28,8 +28,10 @@
 // client (agents and the Mac app's popover) lists the open requests with their text (listPending), edits a scheduled or
 // queued one's text, recipient or time (edit), and cancels a scheduled, queued or retry_wait one (cancel), through
 // pending-sends.ts; a change its status does not allow is a normal answer (changed: false, with a reason), logged by its
-// reason only. F025: the settings namespace's get and update, the Mac app's only (no MCP tool), read and change the
-// owner's settings (settings.ts); a value its rules refuse is a normal answer naming each problem, logged by field name.
+// reason only. F021: any signed-in client reads the send history (history): every request, newest first, with its
+// attempts, its text and the app that requested it (send-history.ts), a page at a time; a read, so it logs nothing.
+// F025: the settings namespace's get and update, the Mac app's only (no MCP tool), read and change the owner's settings
+// (settings.ts); a value its rules refuse is a normal answer naming each problem, logged by field name.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -53,6 +55,7 @@ import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 import { isTimeZone, LOCAL_DATE_TIME, wallClockMs } from './local-time.js';
 import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recoverSend, sendStatus, setOwnerTimezone } from './outbox-store.js';
 import { cancelSend, editSend, listPendingSends } from './pending-sends.js';
+import { sendHistory } from './send-history.js';
 import { getOwnerSettings, updateOwnerSettings } from './settings.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client, and whether that client is the Mac app. */
@@ -74,6 +77,7 @@ export type MarkSendingInput = z.infer<typeof markSendingInput>;
 export type RecoverInput = z.infer<typeof recoverInput>;
 export type ListPendingInput = z.infer<typeof listPendingInput>;
 export type EditSendInput = z.infer<typeof editSendInput>;
+export type SendHistoryInput = z.infer<typeof sendHistoryInput>;
 export type SettingsPatchInput = z.infer<typeof settingsPatchInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
@@ -241,6 +245,11 @@ export const createSendInput = createSendFields.refine(({ sendAt, timezone }) =>
 const MAX_PENDING_PER_PAGE = 100;
 const PENDING_PER_PAGE = 50;
 export const listPendingInput = z.object({ limit: pageSize(MAX_PENDING_PER_PAGE, PENDING_PER_PAGE) });
+// F021: the send history, newest first: at most this many, this many unless the call asks for fewer; the page after the
+// request `before` (the previous page's last requestId).
+const MAX_HISTORY_PER_PAGE = 100;
+const HISTORY_PER_PAGE = 50;
+export const sendHistoryInput = z.object({ limit: pageSize(MAX_HISTORY_PER_PAGE, HISTORY_PER_PAGE), before: sendRequestInput.shape.requestId.optional() });
 // An edit's fields (F017): a new recipient, text or time, each only when changed; a sendAt of null sends it now. The MCP
 // tool takes them as they are, and the procedure refines them: at least one change, and a zone only with a local sendAt.
 export const editSendFields = sendRequestInput.extend({ to: recipient.optional(), text: sendText.optional(), sendAt: localDateTime.nullable().optional(), timezone: timeZone.optional() });
@@ -351,6 +360,8 @@ export const appRouter = t.router({
     }),
     // F017: any client lists the open requests, and edits or cancels one; a refusal is an answer, not an error.
     listPending: t.procedure.input(listPendingInput).query(({ input }) => listPendingSends(input)),
+    // F021: any client reads the send history; a `before` that names no request is NOT_FOUND.
+    history: t.procedure.input(sendHistoryInput).query(async ({ input }) => (await sendHistory(input)) ?? notFound()),
     edit: t.procedure.input(editSendInput).mutation(async ({ input, ctx }) => {
       const edited = (await editSend(input, ctx.clientId)) ?? notFound();
       if (edited === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });

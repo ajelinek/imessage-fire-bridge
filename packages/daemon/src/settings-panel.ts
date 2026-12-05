@@ -1,8 +1,8 @@
 // The tray popover's Settings panel, main side (F025): the owner reads and changes the bridge's settings (the retry limit,
 // the SMS switch, the retry waits, the default phone region and keep-awake). Its snapshot is the bridge's own settings
 // (settings.get, through the core's bridge calls), with the supported phone regions (api-contract.ts's PHONE_REGIONS,
-// the one list), fetched on becoming linked, when the popover opens, on the page's Try Again and after every save
-// (panel-support.ts's BridgeView, shared with the Pending Sends panel). Each loaded snapshot turns keep-awake on or off
+// the one list), fetched on becoming linked, when the popover opens, on the page's Try Again and after every save, but
+// not on changes to the open send requests (bridge-list-feed.ts, shared with the other panels). Each loaded snapshot turns keep-awake on or off
 // as the bridge's setting says, so it follows the bridge from link time whether or not the popover ever opens. The page's
 // save is checked here (a record of only the six settings, numbers for the four numeric ones, a string region, a
 // boolean keep-awake, at least one), never trusted, sent with only the fields given, and answered "Saved" or with the
@@ -12,7 +12,7 @@ import type { SettingsPatchInput } from '../../function/src/router.js';
 import type { OwnerSettings, SettingsAnswer, SettingsProblem } from '../../function/src/settings.js';
 import type { KeepAwake } from './keep-awake.js';
 import type { BridgeCallOptions } from './link.js';
-import { BridgeView, isRecord, isString, type PanelCore, type UnloadedSnapshot } from './panel-support.js';
+import { BridgeListFeed, isRecord, isString, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
 import type { PopoverPanel } from './popover-window.js';
 import { getSettings, updateSettings } from './trpc.js';
 
@@ -25,7 +25,7 @@ export const SETTINGS_CHANNELS = {
 /** A supported phone region, as the page lists it (it names each region itself). */
 export type RegionOption = { code: string; callingCode: string };
 /** What the panel shows: not linked, the settings loading, settings that couldn't be fetched, or the bridge's settings. */
-export type SettingsSnapshot = UnloadedSnapshot | { state: 'loaded'; settings: OwnerSettings; regions: RegionOption[] };
+export type SettingsSnapshot = BridgeListSnapshot<{ settings: OwnerSettings; regions: RegionOption[] }>;
 /** The answer to a save: saved, or why not, with the bridge's problem for each refused setting (none for any other failure). */
 export type SaveAnswer = { ok: true; message: string } | { ok: false; message: string; problems: SettingsProblem[] };
 
@@ -47,27 +47,21 @@ const SETTING_TYPES: Readonly<Record<keyof OwnerSettings, (value: unknown) => bo
 };
 
 /** The Settings panel on this core, turning this keep-awake on or off, for the popover's controller (popover-window.ts). */
-export function settingsPanel(core: PanelCore, keepAwake: Pick<KeepAwake, 'setEnabled'>): PopoverPanel {
-  const view = new BridgeView(core, {
-    fetch: (options: BridgeCallOptions) => getSettings(options),
-    loaded: (settings: OwnerSettings): SettingsSnapshot => {
-      keepAwake.setEnabled(settings.keepAwakeWhileSending);
-      return { state: 'loaded', settings, regions: [...REGIONS] };
+export function settingsPanel(core: BridgeListCore, keepAwake: Pick<KeepAwake, 'setEnabled'>): PopoverPanel {
+  // Each fetch turns keep-awake on or off as the bridge's setting says (keep-awake holds nothing outside Linked).
+  const fetchSettings = async (options: BridgeCallOptions) => {
+    const settings = await getSettings(options);
+    keepAwake.setEnabled(settings.keepAwakeWhileSending);
+    return { settings, regions: [...REGIONS] };
+  };
+  const feed = new BridgeListFeed(core, fetchSettings, LOAD_FAILED, { refetchOnOutboxChange: false });
+  return feed.panel(SETTINGS_CHANNELS, {
+    [SETTINGS_CHANNELS.save]: (input) => {
+      const patch = patchOf(input);
+      if (patch === undefined) return notSaved(CHECK_INPUT);
+      return feed.change({ call: (options) => updateSettings(options, patch), answer: answerOf, failed: notSaved, refusals: REFUSALS });
     },
   });
-  return {
-    snapshotChannel: SETTINGS_CHANNELS.snapshot,
-    intents: {
-      [SETTINGS_CHANNELS.save]: (input) => {
-        const patch = patchOf(input);
-        if (patch === undefined) return notSaved(CHECK_INPUT);
-        return view.change({ call: (options) => updateSettings(options, patch), answer: answerOf, failed: notSaved, refusals: REFUSALS });
-      },
-      [SETTINGS_CHANNELS.refresh]: () => view.refresh(),
-    },
-    start: (publish) => view.start(publish),
-    opened: () => view.refresh(),
-  };
 }
 
 // The bridge's answer as the page's: saved, or its first problem's message with every problem.
