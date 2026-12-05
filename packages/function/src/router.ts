@@ -30,6 +30,8 @@
 // pending-sends.ts; a change its status does not allow is a normal answer (changed: false, with a reason), logged by its
 // reason only. F021: any signed-in client reads the send history (history): every request, newest first, with its
 // attempts, its text and the app that requested it (send-history.ts), a page at a time; a read, so it logs nothing.
+// F025: the settings namespace's get and update, the Mac app's only (no MCP tool), read and change the owner's settings
+// (settings.ts); a value its rules refuse is a normal answer naming each problem, logged by field name.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -54,6 +56,7 @@ import { isTimeZone, LOCAL_DATE_TIME, wallClockMs } from './local-time.js';
 import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recoverSend, sendStatus, setOwnerTimezone } from './outbox-store.js';
 import { cancelSend, editSend, listPendingSends } from './pending-sends.js';
 import { sendHistory } from './send-history.js';
+import { getOwnerSettings, updateOwnerSettings } from './settings.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client, and whether that client is the Mac app. */
 export type Context = { uid: string; clientId: string; macApp: boolean };
@@ -75,6 +78,7 @@ export type RecoverInput = z.infer<typeof recoverInput>;
 export type ListPendingInput = z.infer<typeof listPendingInput>;
 export type EditSendInput = z.infer<typeof editSendInput>;
 export type SendHistoryInput = z.infer<typeof sendHistoryInput>;
+export type SettingsPatchInput = z.infer<typeof settingsPatchInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -280,6 +284,19 @@ const recoverInput = sendRequestInput.extend({
   status: z.enum(['claimed', 'sending']),
   found: z.object({ sentMessageGuid: documentId, service: attemptService, at: time, error: z.boolean() }).nullable(),
 });
+// F025: a change of the owner's settings, at least one of them; only their JS types are checked here (a wrong type
+// is only a broken client's), their ranges and rules are settings.ts's.
+const settingValue = z.number().optional();
+const settingsPatchInput = z
+  .strictObject({
+    maxAttempts: settingValue,
+    imessageAttemptsBeforeSms: settingValue,
+    backoffBaseSeconds: settingValue,
+    backoffMaxSeconds: settingValue,
+    defaultPhoneRegion: z.string().max(16).optional(),
+    keepAwakeWhileSending: z.boolean().optional(),
+  })
+  .refine((patch) => Object.values(patch).some((value) => value !== undefined));
 
 const t = initTRPC.context<Context>().create({
   // Only the code leaves the bridge: a zod issue or a Firestore error can quote the input (text, handles, GUIDs).
@@ -366,12 +383,21 @@ export const appRouter = t.router({
       return recovered;
     }),
   }),
-  // F016: the owner's time zone, which a sendAt with no zone of its own is read in.
+  // F016: the owner's time zone, which a sendAt with no zone of its own is read in. F025: the owner's settings.
   settings: t.router({
     setOwnerTimezone: macAppProcedure.input(z.object({ timezone: timeZone })).mutation(async ({ input, ctx }) => {
       const timezone = await setOwnerTimezone(input.timezone);
       console.log(`settings owner timezone set: client=${ctx.clientId}`);
       return { timezone };
+    }),
+    // F025: the owner's settings; a refused change is an answer, logged by the names of the fields it refused (never a
+    // value).
+    get: macAppProcedure.query(() => getOwnerSettings()),
+    update: macAppProcedure.input(settingsPatchInput).mutation(async ({ input, ctx }) => {
+      const answer = await updateOwnerSettings(input);
+      const fields = answer.changed ? Object.keys(input) : answer.problems.map(({ field }) => field);
+      console.log(`settings ${answer.changed ? 'updated' : 'refused'}: fields=${fields.join(',')} client=${ctx.clientId}`);
+      return answer;
     }),
   }),
 });

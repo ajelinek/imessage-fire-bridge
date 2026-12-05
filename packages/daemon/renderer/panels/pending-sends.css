@@ -1,73 +1,20 @@
-/* The Pending Sends panel (F017): the Edit sheet and Cancel alert, and its default and destructive buttons. Its list of
+/* The Pending Sends panel (F017): the Edit sheet's fields and the Cancel alert, and its destructive button. Its list of
    the open sends (a grouped inset list, each row with its status mark: a shape and a word, never colour alone) is the
-   shell's shared panel- rules (popover.css, F021). Uses the shell's tokens. */
-.ps-default {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-@media (prefers-color-scheme: dark) {
-  .ps-default {
-    color: #10161f;
-  }
-}
-
+   shell's shared panel- rules (popover.css, F021), as are the dialogs, their lines and the default button (F025). Uses
+   the shell's tokens. */
 .ps-destructive {
   color: var(--error);
-}
-
-/* The Edit sheet and the Cancel alert: modal dialogs over a dimmed window. */
-.ps-dialog {
-  box-sizing: border-box;
-  padding: 16px 20px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--group-bg);
-  color: var(--text);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
-}
-
-.ps-dialog::backdrop {
-  background: var(--backdrop);
-}
-
-.ps-sheet {
-  width: 440px;
 }
 
 .ps-alert {
   width: 320px;
 }
 
-.ps-dialog-title {
-  margin: 0 0 12px;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ps-label {
-  display: block;
-  margin: 8px 0 4px;
-  font-weight: 600;
-}
-
-.ps-input {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 5px 7px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
 .ps-mono {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-textarea.ps-input {
+textarea.panel-input {
   resize: vertical;
 }
 
@@ -96,25 +43,6 @@ textarea.ps-input {
 
 .ps-time:disabled {
   opacity: 0.5;
-}
-
-.ps-notice {
-  margin: 10px 0 0;
-  color: var(--warning);
-  font-size: 12px;
-}
-
-.ps-dialog-error {
-  min-height: 1.4em;
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-
-.ps-footer {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 14px;
 }
 
 .ps-cancel-detail p {

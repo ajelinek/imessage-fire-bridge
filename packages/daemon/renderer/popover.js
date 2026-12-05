@@ -11,7 +11,9 @@
 // recipient and message lines, time
 // formatting, the open statuses' words and marks, a status chip, and a list view (the heading with its count, the
 // grouped box, its loading, not-linked, failed and empty states with Try Again, and its rows, focus kept by
-// data-focus-key). Their CSS is popover.css's panel- rules.
+// data-focus-key). F025 adds what the Settings panel shares with them: the state view the list view is built on (the
+// heading and grouped box with the loading, not-linked and failed states), and the sheet (a modal form with its title,
+// notice and alert lines, Close and Save Changes) with its dialog lines. Their CSS is popover.css's panel- rules.
 (() => {
   const tabs = document.getElementById('tabs');
   const panels = document.getElementById('panels');
@@ -172,24 +174,14 @@
     return node;
   }
 
-  /** A state's lines for a snapshot that shows no rows: [line, muted line, failed]; undefined for a list with rows. */
-  function stateLines(snapshot, { failedLine, emptyLine, emptyDetail }) {
-    if (snapshot.state === 'notLinked') return ['This Mac isn’t linked to a bridge', 'Link it from the menu bar menu.'];
-    if (snapshot.state === 'failed') return [failedLine, snapshot.message, true];
-    return snapshot.sends.length === 0 ? [emptyLine, emptyDetail] : undefined;
-  }
-
   /**
-   * A list panel's frame in its section: a heading (focusable, to return focus to) with a muted count, and the grouped
-   * box. show(snapshot) shows the count and, but for a loaded list with sends, the snapshot's state in the box ("Loading…"
-   * only after 300 ms; Try Again, calling `retry`, after a failed load), and answers whether the panel should show rows;
-   * rows(items) shows them as a list, the button that had focus keeping it when its row is still there.
+   * A panel's frame in its section: a heading (focusable, to return focus to) and the grouped box. show(snapshot) shows,
+   * but for a loaded snapshot, its state in the box ("Loading…" only after 300 ms; Try Again, calling `retry`, after a
+   * failed load) and answers whether it is loaded; showState([line, muted line, failed]) shows any other state there.
    */
-  function listView(section, texts) {
-    const heading = el('h1', 'panel-heading', texts.title);
+  function stateView(section, { title, failedLine, retry }) {
+    const heading = el('h1', 'panel-heading', title);
     heading.tabIndex = -1;
-    const count = el('span', 'panel-count');
-    heading.append(' ', count);
     const body = el('div', 'panel-group');
     section.append(heading, body);
     let loadingTimer;
@@ -198,24 +190,45 @@
       const state = el('div', 'panel-state');
       state.append(el('p', failed ? 'panel-state-line panel-error' : 'panel-state-line', line));
       if (detail) state.append(el('p', 'panel-muted', detail));
-      if (failed) state.append(button('Try Again', 'panel-button', texts.retry));
+      if (failed) state.append(button('Try Again', 'panel-button', retry));
       body.replaceChildren(state);
     }
+
+    return {
+      heading,
+      body,
+      showState,
+      show(snapshot) {
+        clearTimeout(loadingTimer);
+        if (snapshot.state === 'loading') loadingTimer = setTimeout(() => showState(['Loading…']), LOADING_DELAY_MS);
+        else if (snapshot.state === 'notLinked') showState(['This Mac isn’t linked to a bridge', 'Link it from the menu bar menu.']);
+        else if (snapshot.state === 'failed') showState([failedLine, snapshot.message, true]);
+        return snapshot.state === 'loaded';
+      },
+    };
+  }
+
+  /**
+   * A list panel's frame: the state view with a muted count in its heading. show(snapshot) shows the count and, but for
+   * a loaded list with sends, the snapshot's state (or the empty lines) in the box, and answers whether the panel should
+   * show rows; rows(items) shows them as a list, the button that had focus keeping it when its row is still there.
+   */
+  function listView(section, texts) {
+    const view = stateView(section, texts);
+    const { heading, body } = view;
+    const count = el('span', 'panel-count');
+    heading.append(' ', count);
 
     return {
       heading,
       count,
       body,
       show(snapshot) {
-        clearTimeout(loadingTimer);
         count.textContent = snapshot.state === 'loaded' ? `${snapshot.sends.length}${snapshot.hasMore ? '+' : ''}` : '';
-        if (snapshot.state === 'loading') {
-          loadingTimer = setTimeout(() => showState(['Loading…']), LOADING_DELAY_MS);
-          return false;
-        }
-        const lines = stateLines(snapshot, texts);
-        if (lines) showState(lines);
-        return lines === undefined;
+        if (!view.show(snapshot)) return false;
+        if (snapshot.sends.length > 0) return true;
+        view.showState([texts.emptyLine, texts.emptyDetail]);
+        return false;
       },
       rows(items) {
         const focused = document.activeElement?.dataset?.focusKey;
@@ -228,7 +241,43 @@
     };
   }
 
-  const ui = Object.freeze({ el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView });
+  /** A dialog's notice (hidden until set) and alert lines, appended to it. */
+  function dialogLines(dialog) {
+    const notice = el('p', 'panel-notice');
+    notice.hidden = true;
+    const error = el('p', 'panel-error panel-dialog-error');
+    error.setAttribute('role', 'alert');
+    dialog.append(notice, error);
+    return { notice, error };
+  }
+
+  /**
+   * A sheet in this section: a modal <dialog> holding a form with its title (id `${id}-title`), the fields
+   * addFields(form) appends (its answer is the sheet's fields), the dialog lines, and Close and Save Changes (the
+   * form's submit).
+   */
+  function sheet(section, { id, title, addFields }) {
+    const dialog = el('dialog', 'panel-dialog panel-sheet');
+    dialog.setAttribute('aria-labelledby', `${id}-title`);
+    const form = el('form');
+    form.noValidate = true;
+    const heading = el('h2', 'panel-dialog-title', title);
+    heading.id = `${id}-title`;
+    form.append(heading);
+    const fields = addFields(form);
+    const lines = dialogLines(form);
+    const footer = el('div', 'panel-footer');
+    const close = button('Close', 'panel-button', () => (dialog.requestClose ? dialog.requestClose() : dialog.close()));
+    const save = el('button', 'panel-button panel-default', 'Save Changes');
+    save.type = 'submit';
+    footer.append(close, save);
+    form.append(footer);
+    dialog.append(form);
+    section.append(dialog);
+    return { dialog, form, fields, lines, save };
+  }
+
+  const ui = Object.freeze({ el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, stateView, listView, dialogLines, sheet });
 
   window.Popover = Object.freeze({ addPanel, ui });
 })();

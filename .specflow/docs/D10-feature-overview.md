@@ -349,7 +349,7 @@ The owner checks the Mac's permissions from the menu bar and is guided to fix an
 
 ---
 
-### 🔵 F025 — Settings
+### 🟢 F025 — Settings
 
 The owner adjusts how the bridge behaves from the menu bar.
 

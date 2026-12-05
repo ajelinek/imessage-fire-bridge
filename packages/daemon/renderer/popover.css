@@ -3,7 +3,10 @@
    reuse the Captioning window's values (captioning.css) and add the popover's own; panels use them in their own CSS.
    F021: the panel- rules are the parts every list panel shares (Popover.ui builds them): the grouped inset list, its
    rows, the status chip and the open statuses' marks (a shape and a word, never colour alone), the muted and reason
-   lines, the row's actions, the small button, the state block and the error line. A panel's own CSS adds only its own. */
+   lines, the row's actions, the small button, the state block and the error line. F025: also the dialog parts the
+   Pending Sends and Settings panels share (moved from the Pending Sends panel): the default button, the modal dialog
+   and its sheet width, its title, a field's label and input, the notice and alert lines, and the footer. A panel's own
+   CSS adds only its own. */
 :root {
   --text: #1d1d1f;
   --muted: #6e6e73;
@@ -291,4 +294,77 @@ button {
 
 .panel-error {
   color: var(--error);
+}
+
+.panel-default {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  .panel-default {
+    color: #10161f;
+  }
+}
+
+/* The panels' sheets and alerts: modal dialogs over a dimmed window. */
+.panel-dialog {
+  box-sizing: border-box;
+  padding: 16px 20px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--group-bg);
+  color: var(--text);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+}
+
+.panel-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.panel-sheet {
+  width: 440px;
+}
+
+.panel-dialog-title {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.panel-label {
+  display: block;
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+
+.panel-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.panel-notice {
+  margin: 10px 0 0;
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.panel-dialog-error {
+  min-height: 1.4em;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.panel-footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
 }

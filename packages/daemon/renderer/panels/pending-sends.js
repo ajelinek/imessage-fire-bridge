@@ -7,10 +7,11 @@
 // closes an open dialog, and disables its action, with a notice, once its request can no longer be changed. Refusals show
 // inside the open dialog, which stays open; a change done is announced on the shell's status line. Main checks every
 // intent; untrusted text (recipients, messages, refusals) is only ever set with textContent. The list's frame, states,
-// rows and status chips are the shell's shared parts (Popover.ui, popover.css's panel- rules).
+// rows and status chips, and the sheet and dialog lines, are the shell's shared parts (Popover.ui, popover.css's panel-
+// rules).
 (() => {
   const api = window.popover.pendingSends;
-  const { el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView } = Popover.ui;
+  const { el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView, dialogLines, sheet } = Popover.ui;
   const CONFIRM_PREVIEW = 80;
   const MAX_TEXT = 100000;
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M3 4.5h14v9H8l-4 3v-3H3z"/><path d="M10 7v3l2 1"/></svg>';
@@ -96,16 +97,6 @@
     (again || panel.view.heading).focus();
   }
 
-  /** A dialog's notice and error lines, and the action a live update can disable. */
-  function dialogLines(dialog) {
-    const notice = el('p', 'ps-notice');
-    notice.hidden = true;
-    const error = el('p', 'panel-error ps-dialog-error');
-    error.setAttribute('role', 'alert');
-    dialog.append(notice, error);
-    return { notice, error };
-  }
-
   /** Why the open dialog's request can't be changed now ('' while it can). */
   function blockedNotice(panel, send, can) {
     if (panel.state === 'notLinked') return 'This Mac isn’t linked to a bridge, so this send can’t be changed now.';
@@ -123,35 +114,9 @@
   }
 
   function editSheet(panel) {
-    const dialog = el('dialog', 'ps-dialog ps-sheet');
-    dialog.setAttribute('aria-labelledby', 'ps-edit-title');
-    const form = el('form', 'ps-form');
-    form.noValidate = true;
-    const title = el('h2', 'ps-dialog-title', 'Edit Send');
-    title.id = 'ps-edit-title';
-    const to = field(form, 'ps-edit-to', 'To', el('input', 'ps-input ps-mono'));
-    to.autocomplete = 'off';
-    to.spellcheck = false;
-    const text = field(form, 'ps-edit-text', 'Message', el('textarea', 'ps-input'));
-    text.rows = 6;
-    text.maxLength = MAX_TEXT;
-    const counter = el('p', 'panel-muted ps-counter');
-    counter.id = 'ps-edit-counter';
-    text.setAttribute('aria-describedby', counter.id);
-    form.append(counter);
-    const when = whenFields(form);
-    const lines = dialogLines(form);
-    const footer = el('div', 'ps-footer');
-    const close = button('Close', 'panel-button', () => dialog.requestClose ? dialog.requestClose() : dialog.close());
-    const save = el('button', 'panel-button ps-default', 'Save Changes');
-    save.type = 'submit';
-    footer.append(close, save);
-    form.prepend(title);
-    form.append(footer);
-    dialog.append(form);
-    panel.section.append(dialog);
+    const { dialog, form, fields: inputs, lines, save } = sheet(panel.section, { id: 'ps-edit', title: 'Edit Send', addFields: editFields });
+    const { text } = inputs;
     const state = { dialog, lines, requestId: undefined, opener: undefined, busy: false };
-    const inputs = { to, text, when, counter };
 
     text.addEventListener('input', () => updateCounter(inputs));
     text.addEventListener('keydown', (event) => {
@@ -184,8 +149,23 @@
     };
   }
 
+  /** The Edit sheet's fields: the recipient, the message with its counter, and the time choice. */
+  function editFields(form) {
+    const to = field(form, 'ps-edit-to', 'To', el('input', 'panel-input ps-mono'));
+    to.autocomplete = 'off';
+    to.spellcheck = false;
+    const text = field(form, 'ps-edit-text', 'Message', el('textarea', 'panel-input'));
+    text.rows = 6;
+    text.maxLength = MAX_TEXT;
+    const counter = el('p', 'panel-muted ps-counter');
+    counter.id = 'ps-edit-counter';
+    text.setAttribute('aria-describedby', counter.id);
+    form.append(counter);
+    return { to, text, when: whenFields(form), counter };
+  }
+
   function field(form, id, label, input) {
-    const labelNode = el('label', 'ps-label', label);
+    const labelNode = el('label', 'panel-label', label);
     labelNode.htmlFor = id;
     input.id = id;
     form.append(labelNode, input);
@@ -195,10 +175,10 @@
   /** The time choice: send now, or at a local date-time (in the request's zone, shown beside it). */
   function whenFields(form) {
     const fieldset = el('fieldset', 'ps-when');
-    fieldset.append(el('legend', 'ps-label', 'When'));
+    fieldset.append(el('legend', 'panel-label', 'When'));
     const now = radio(fieldset, 'now', 'Send now');
     const at = radio(fieldset, 'at', 'At:');
-    const time = el('input', 'ps-input ps-time');
+    const time = el('input', 'panel-input ps-time');
     time.type = 'datetime-local';
     time.step = 1;
     time.setAttribute('aria-label', 'Send at');
@@ -287,11 +267,11 @@
   }
 
   function cancelAlert(panel) {
-    const dialog = el('dialog', 'ps-dialog ps-alert');
+    const dialog = el('dialog', 'panel-dialog ps-alert');
     dialog.setAttribute('role', 'alertdialog');
     dialog.setAttribute('aria-labelledby', 'ps-cancel-title');
     dialog.setAttribute('aria-describedby', 'ps-cancel-detail');
-    const title = el('h2', 'ps-dialog-title', 'Cancel this send?');
+    const title = el('h2', 'panel-dialog-title', 'Cancel this send?');
     title.id = 'ps-cancel-title';
     const detail = el('div', 'ps-cancel-detail');
     detail.id = 'ps-cancel-detail';
@@ -300,8 +280,8 @@
     detail.append(recipient, preview);
     dialog.append(title, detail);
     const lines = dialogLines(dialog);
-    const footer = el('div', 'ps-footer');
-    const keep = button('Keep Send', 'panel-button ps-default', () => dialog.close());
+    const footer = el('div', 'panel-footer');
+    const keep = button('Keep Send', 'panel-button panel-default', () => dialog.close());
     keep.autofocus = true;
     const cancel = button('Cancel Send', 'panel-button ps-destructive');
     footer.append(keep, cancel);

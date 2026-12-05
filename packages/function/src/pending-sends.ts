@@ -6,7 +6,8 @@
 // never once the Mac app has claimed it. Each runs in a transaction that reads the request first, so a claim and an edit
 // or cancel settle in the order they commit: a claim never takes a cancelled request, and once claimed a request's edit
 // or cancel is refused. Any other change is refused, never thrown: the answer names the request's status, a reason code
-// and a fixed message (composed here only) that quotes nothing of the request or the input. Nothing here logs.
+// and a fixed message (composed here only) that quotes nothing of the request or the input. F025: an edit's new
+// recipient is read in the owner's default phone region, as a create's is. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { normalizeRecipient, textHash, type OutboxStatus, type Recipient } from './api-contract.js';
 import { db } from './firebase.js';
@@ -28,6 +29,7 @@ import {
   type ScheduleView,
 } from './outbox-store.js';
 import type { EditSendInput, ListPendingInput } from './router.js';
+import { ownerSettingsOf } from './settings.js';
 
 /** The statuses of a request still open: the Mac may yet send it. */
 export type PendingStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait';
@@ -110,20 +112,22 @@ export async function listPendingSends({ limit }: ListPendingInput): Promise<Pen
  * Edits a scheduled or queued request's recipient, text or time, as given: a sendAt of null sends it now; a local
  * date-time is read in the given zone, else the request's own, else the owner's, and makes it scheduled while ahead,
  * else queued. Records who edited it and when, and answers it as the list does. Refused for any other status, and for a
- * recipient that is no handle or stored chat. NO_TIMEZONE when a sendAt has no zone to be read in; undefined when no
- * request has this requestId.
+ * recipient that is no handle or stored chat (read in the owner's default phone region, F025). NO_TIMEZONE when a sendAt
+ * has no zone to be read in; undefined when no request has this requestId.
  */
 export async function editSend(input: EditSendInput, editedBy: string): Promise<EditAnswer | typeof NO_TIMEZONE | undefined> {
-  const { recipient, fields } = await editedContent(input);
+  const textFields = await editedText(input);
   const ref = outboxDocument(input.requestId);
   const settled = await db.runTransaction(async (transaction) => {
-    const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs(recipient));
+    // A chat's GUID reads the same in every region, so its chat is read with the settings.
+    const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs(input.to === undefined ? undefined : normalizeRecipient(input.to)));
     if (!stored?.exists) return undefined;
+    const { recipient, fields } = editedRecipient(input, settings);
     const refused = editRefusal(stored, recipient, chat);
     if (refused !== undefined) return refused;
     const timing = retimed(input, stored, settings);
     if (timing === undefined) return NO_TIMEZONE;
-    transaction.update(ref, { ...fields, ...timing, editedAt: FieldValue.serverTimestamp(), editedBy, updatedAt: FieldValue.serverTimestamp() });
+    transaction.update(ref, { ...fields, ...textFields, ...timing, editedAt: FieldValue.serverTimestamp(), editedBy, updatedAt: FieldValue.serverTimestamp() });
     return EDITED;
   });
   if (settled !== EDITED) return settled;
@@ -144,13 +148,18 @@ export function cancelSend(requestId: string, cancelledBy: string): Promise<Canc
   });
 }
 
-// An edit's new recipient (normalized, to check before it is stored), and the recipient, text and text hash it stores, as
-// given; the hash is made before the transaction, as a create's is.
-async function editedContent({ to, text }: EditSendInput): Promise<{ recipient: Recipient | undefined; fields: Record<string, string> }> {
-  const recipient = to === undefined ? undefined : normalizeRecipient(to);
-  const recipientField: Record<string, string> = to === undefined || recipient === undefined ? {} : { to: storedRecipient(recipient, to) };
-  const textFields: Record<string, string> = text === undefined ? {} : { text, textHash: await textHash(text) };
-  return { recipient, fields: { ...recipientField, ...textFields } };
+// An edit's new text and its hash, as given (none without one); the hash is made before the transaction, as a
+// create's is.
+async function editedText({ text }: EditSendInput): Promise<Record<string, string>> {
+  return text === undefined ? {} : { text, textHash: await textHash(text) };
+}
+
+// An edit's new recipient, read in the owner's default phone region (to check before it is stored), and the field it
+// stores; none without one.
+function editedRecipient({ to }: EditSendInput, settings: DocumentSnapshot | undefined): { recipient: Recipient | undefined; fields: Record<string, string> } {
+  if (to === undefined) return { recipient: undefined, fields: {} };
+  const recipient = normalizeRecipient(to, ownerSettingsOf(settings).defaultPhoneRegion);
+  return { recipient, fields: { to: storedRecipient(recipient, to) } };
 }
 
 // Why the edit of the stored request is refused: its status, or a new recipient that is no handle or stored chat;

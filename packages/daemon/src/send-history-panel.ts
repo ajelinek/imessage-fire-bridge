@@ -5,7 +5,7 @@
 // and on the page's Try Again. Read-only: refresh is its one intent. Nothing here logs, so no recipient or text reaches a
 // log.
 import type { SendHistory } from '../../function/src/send-history.js';
-import { BridgeListFeed, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
+import { BridgeListFeed, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
 import type { PopoverPanel } from './popover-window.js';
 import { listSendHistory } from './trpc.js';
 
@@ -14,8 +14,8 @@ export const SEND_HISTORY_CHANNELS = { snapshot: 'send-history:snapshot', refres
 /** What the panel shows: not linked, the first page loading, a page that couldn't be fetched, or the bridge's page. */
 export type SendHistorySnapshot = BridgeListSnapshot<SendHistory>;
 
-/** The failed snapshot's fixed message: it never quotes the failure. */
-export const LOAD_FAILED = 'The bridge didn’t answer. Try again in a moment.';
+/** The failed snapshot's fixed message (bridge-list-feed.ts's, shared by every panel): it never quotes the failure. */
+export { LOAD_FAILED };
 
 /** The Send History panel on this core, for the popover's controller (popover-window.ts). */
 export function sendHistoryPanel(core: BridgeListCore): PopoverPanel {
