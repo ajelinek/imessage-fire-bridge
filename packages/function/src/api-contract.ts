@@ -13,7 +13,9 @@
 // in step (settings.setOwnerTimezone). F017 (API 11): pending sends: outbox.listPending lists the open requests with their
 // text, outbox.edit changes a scheduled or queued request's text, recipient or time, and outbox.cancel cancels a
 // scheduled, queued or retry_wait one (the cancelled status); a change its status does not allow is refused with a reason.
-export const API_VERSION = 11;
+// F025 (API 12): the owner's settings (settings.get and settings.update, the Mac app's only), and the recipient rule reads
+// a phone number typed without a country code in the owner's default phone region (PHONE_REGIONS).
+export const API_VERSION = 12;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -96,29 +98,91 @@ export type SendService = 'iMessage' | 'SMS';
 /** Who a send goes to: an existing chat by its GUID, a phone number (E.164) or email handle, or no one valid. */
 export type Recipient = { kind: 'chat'; chatGuid: string } | { kind: 'handle'; handle: string } | { kind: 'invalid' };
 
+/**
+ * The phone regions a number typed without its country code may be read in (F025, the owner's defaultPhoneRegion): each
+ * region's ISO 3166 code, its calling code (digits), and the trunk prefix a national number starts with that E.164 drops
+ * ('' where none is dropped, e.g. IT keeps its leading 0; '1' for the North American regions, read by their own rule).
+ * The Mac app names each region itself (Intl.DisplayNames).
+ */
+export const PHONE_REGIONS = [
+  { code: 'US', callingCode: '1', trunkPrefix: '1' },
+  { code: 'CA', callingCode: '1', trunkPrefix: '1' },
+  { code: 'GB', callingCode: '44', trunkPrefix: '0' },
+  { code: 'IE', callingCode: '353', trunkPrefix: '0' },
+  { code: 'AU', callingCode: '61', trunkPrefix: '0' },
+  { code: 'NZ', callingCode: '64', trunkPrefix: '0' },
+  { code: 'DE', callingCode: '49', trunkPrefix: '0' },
+  { code: 'FR', callingCode: '33', trunkPrefix: '0' },
+  { code: 'ES', callingCode: '34', trunkPrefix: '' },
+  { code: 'IT', callingCode: '39', trunkPrefix: '' },
+  { code: 'NL', callingCode: '31', trunkPrefix: '0' },
+  { code: 'BE', callingCode: '32', trunkPrefix: '0' },
+  { code: 'CH', callingCode: '41', trunkPrefix: '0' },
+  { code: 'AT', callingCode: '43', trunkPrefix: '0' },
+  { code: 'SE', callingCode: '46', trunkPrefix: '0' },
+  { code: 'NO', callingCode: '47', trunkPrefix: '' },
+  { code: 'DK', callingCode: '45', trunkPrefix: '' },
+  { code: 'FI', callingCode: '358', trunkPrefix: '0' },
+  { code: 'PT', callingCode: '351', trunkPrefix: '' },
+  { code: 'MX', callingCode: '52', trunkPrefix: '' },
+  { code: 'BR', callingCode: '55', trunkPrefix: '0' },
+  { code: 'IN', callingCode: '91', trunkPrefix: '0' },
+  { code: 'JP', callingCode: '81', trunkPrefix: '0' },
+  { code: 'SG', callingCode: '65', trunkPrefix: '' },
+  { code: 'ZA', callingCode: '27', trunkPrefix: '0' },
+] as const;
+/** A supported phone region's ISO code. */
+export type PhoneRegion = (typeof PHONE_REGIONS)[number]['code'];
+
+/** Whether this is a supported phone region's code. */
+export function isPhoneRegion(value: unknown): value is PhoneRegion {
+  return PHONE_REGIONS.some(({ code }) => code === value);
+}
+
 const CHAT_GUID = /^(iMessage|SMS|RCS|any);[-+];.+/;
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const PHONE_PUNCTUATION = /[\s\-.()]/g;
 const INTERNATIONAL_PHONE = /^\+\d{8,15}$/;
 const US_PHONE = /^1?\d{10}$/;
+// The North American regions' calling code, whose numbers keep F012's rule, and the international prefix "00" that
+// stands for "+" in a number typed with it.
+const NANP_CALLING_CODE = '1';
+const INTERNATIONAL_PREFIX = '00';
 
 /**
- * The recipient a send's `to` names (D03 rule 5, US default region): a chat GUID as it is (a document id); an email
- * trimmed and lowercased (one "@", a dot in the domain, no spaces, within MAX_HANDLE_LENGTH); a phone number without its
- * spaces, dashes, dots and parentheses, as E.164: "+" and 8-15 digits as is, 10 digits with "+1", or 11 digits starting
- * with 1 with "+". Anything else is invalid.
+ * The recipient a send's `to` names (D03 rule 5): a chat GUID as it is (a document id); an email trimmed and lowercased
+ * (one "@", a dot in the domain, no spaces, within MAX_HANDLE_LENGTH); a phone number without its spaces, dashes, dots
+ * and parentheses, as E.164: "+" and 8-15 digits as is; in a North American region (US, the default, and CA), 10 digits
+ * with "+1", or 11 digits starting with 1 with "+"; a leading "00" read as "+"; in any other region (F025), the national
+ * number without its trunk prefix after "+" and the region's calling code. Anything else is invalid.
  */
-export function normalizeRecipient(to: string): Recipient {
+export function normalizeRecipient(to: string, region: PhoneRegion = 'US'): Recipient {
   const trimmed = to.trim();
   if (CHAT_GUID.test(trimmed)) return isDocumentId(trimmed) ? { kind: 'chat', chatGuid: trimmed } : { kind: 'invalid' };
   if (trimmed.includes('@')) {
     const email = trimmed.toLowerCase();
     return EMAIL.test(email) && email.length <= MAX_HANDLE_LENGTH ? { kind: 'handle', handle: email } : { kind: 'invalid' };
   }
-  const digits = trimmed.replace(PHONE_PUNCTUATION, '');
-  if (INTERNATIONAL_PHONE.test(digits)) return { kind: 'handle', handle: digits };
-  if (US_PHONE.test(digits)) return { kind: 'handle', handle: `+${digits.length === 10 ? '1' : ''}${digits}` };
-  return { kind: 'invalid' };
+  const handle = phoneHandle(trimmed.replace(PHONE_PUNCTUATION, ''), region);
+  return handle === undefined ? { kind: 'invalid' } : { kind: 'handle', handle };
+}
+
+// A phone number's E.164 form (its punctuation stripped), read in this region; undefined when it is none.
+function phoneHandle(digits: string, region: PhoneRegion): string | undefined {
+  if (INTERNATIONAL_PHONE.test(digits)) return digits;
+  const { callingCode, trunkPrefix } = PHONE_REGIONS.find(({ code }) => code === region) ?? PHONE_REGIONS[0];
+  if (callingCode === NANP_CALLING_CODE && US_PHONE.test(digits)) return `+${digits.length === 10 ? '1' : ''}${digits}`;
+  const e164 = internationalForm(digits, callingCode, trunkPrefix);
+  return e164 !== undefined && INTERNATIONAL_PHONE.test(e164) ? e164 : undefined;
+}
+
+// The number as "+" and digits: "00" read as "+"; outside North America, the region's calling code before the national
+// number without its trunk prefix; undefined for a North American number that is neither.
+function internationalForm(digits: string, callingCode: string, trunkPrefix: string): string | undefined {
+  if (digits.startsWith(INTERNATIONAL_PREFIX)) return `+${digits.slice(INTERNATIONAL_PREFIX.length)}`;
+  if (callingCode === NANP_CALLING_CODE) return undefined;
+  const national = trunkPrefix !== '' && digits.startsWith(trunkPrefix) ? digits.slice(trunkPrefix.length) : digits;
+  return `+${callingCode}${national}`;
 }
 
 /** The lowercase hex SHA-256 of this text's UTF-8 bytes: what the bridge stores and the Mac app matches its sent row by. */

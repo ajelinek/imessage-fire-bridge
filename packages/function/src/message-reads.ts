@@ -3,11 +3,14 @@
 // chats and messages collections (and, for F011, system/settings' syncEpoch), with the Admin SDK, so they work whether
 // or not the Mac is online. A one-time code (isOtp) is never read: the thread query leaves it out, so it takes no place
 // on a page. message-store.ts owns writes. F010's search (message-search.ts) reuses the person forms, the document
-// mappers and the hits (a message with its chat). F011 adds the messages stored since a cursor. Nothing here logs.
+// mappers and the hits (a message with its chat). F011 adds the messages stored since a cursor. F025: a person's phone
+// number typed without its country code is read in the owner's default phone region. Nothing here logs.
 import { FieldPath, type DocumentSnapshot, type Query, type Timestamp } from 'firebase-admin/firestore';
+import { normalizeRecipient, type PhoneRegion } from './api-contract.js';
 import { db } from './firebase.js';
 import { settingsDocument, type StoredReaction } from './message-store.js';
 import type { ListChatsInput, MessagesSinceInput, ReadThreadInput, SyncedChat } from './router.js';
+import { getOwnerSettings } from './settings.js';
 
 /** Someone in a chat: their handle and Contacts name (null when unknown), or the owner (isMe, no handle or name). */
 export type Person = { handle: string | null; name: string | null; isMe: boolean };
@@ -82,7 +85,7 @@ export const CURSOR_PATTERN = /^v1\.(\d{1,15})\.(\d{1,15})$/;
  */
 export async function listChats({ person, limit, before }: ListChatsInput): Promise<ChatPage | undefined> {
   let query: Query = db.collection('chats').orderBy('lastMessageAt', 'desc');
-  if (person !== undefined) query = query.where('participantHandles', 'array-contains-any', storedHandleForms(person));
+  if (person !== undefined) query = query.where('participantHandles', 'array-contains-any', storedHandleForms(person, (await getOwnerSettings()).defaultPhoneRegion));
   if (before !== undefined) {
     const start = await db.collection('chats').doc(before).get();
     if (!start.exists) return undefined;
@@ -156,14 +159,15 @@ function rowidAfter(cursor: string, epoch: number): number | undefined {
 
 /**
  * The forms a person's phone number or email may be stored in as a participant handle (E.164, a lowercase email, or
- * chat.db's raw handle): the input trimmed; an email lowercased; a phone number's digits, with "+", and with "+1" for a
- * 10-digit (North American) number.
+ * chat.db's raw handle): the input trimmed; an email lowercased; a phone number's digits, with "+", and (F025) as the
+ * recipient rule reads its digits in this region (US: "+1" for a 10-digit number).
  */
-export function storedHandleForms(person: string): string[] {
+export function storedHandleForms(person: string, region: PhoneRegion = 'US'): string[] {
   const trimmed = person.trim();
   if (trimmed.includes('@')) return [...new Set([trimmed, trimmed.toLowerCase()])];
   const digits = trimmed.replace(/\D/g, '');
-  const phones = digits === '' ? [] : [digits, `+${digits}`, ...(digits.length === 10 ? [`+1${digits}`] : [])];
+  const read = normalizeRecipient(digits, region);
+  const phones = digits === '' ? [] : [digits, `+${digits}`, ...(read.kind === 'handle' ? [read.handle] : [])];
   return [...new Set([trimmed, ...phones])];
 }
 

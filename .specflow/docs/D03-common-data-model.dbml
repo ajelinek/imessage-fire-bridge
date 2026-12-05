@@ -108,9 +108,10 @@ Note sending_overview {
   '''
   Created through tRPC, by an MCP tool or the menu-bar app. Only the daemon claims, sends, and finishes a request,
   and it writes those changes through tRPC too. The daemon keeps a read-only onSnapshot listener on status in
-  (scheduled, queued, retry_wait, claimed, sending) and fires due items with local timers. Retry and SMS-fallback values
-  are copied from settings when the request is created (D01: 15 attempts, 5 as iMessage, then SMS; backoff 30s doubling
-  to a 1h cap). Sends never expire: late scheduled sends go out when the Mac returns.
+  (scheduled, queued, retry_wait, claimed, sending) and fires due items with local timers. The retry limit and SMS
+  switch are copied from settings when the request is created (D01: 15 attempts, 5 as iMessage, then SMS); the backoff
+  (D01: 30s doubling to a 1h cap) is read from settings at each failed attempt (F025), so a change applies from every
+  open request's next failure. Sends never expire: late scheduled sends go out when the Mac returns.
 
   Scheduling (F016): outbox.create (send_text) takes an optional sendAt, a local date-time with no offset
   (YYYY-MM-DDTHH:mm[:ss]), read in the caller's timezone (IANA) or else settings.ownerTimezone (PRECONDITION_FAILED when
@@ -170,10 +171,10 @@ Table outbox {
   claimLeaseSeconds int [note: 'F015: copied from settings at create (default 120; above the 60 s confirm grace)']
   sendAt timestamp [note: 'Null means now. F016: the instant (UTC) the local sendAt named in timezone; kept when it was past at create (queued)']
   timezone string [note: 'IANA zone the requester meant, for display (F016: the canonical name; the caller\'s, else settings.ownerTimezone; null for send-now). Answers show localSendAt, the stored instant in this zone']
-  maxAttempts int [not null]
+  maxAttempts int [not null, note: 'Copied from settings at create (F025: the owner may change it; open requests keep theirs)']
   imessageAttemptsBeforeSms int [not null, note: 'F013: once this many attempts have failed, a phone-handle send uses SMS for the rest (decided by the bridge at claim; one-way). Emails and chatGuids never switch']
-  backoffBaseSeconds int [note: 'F013: copied from settings at create (default 30). Delay before attempt n+1 = min(base * 2^(n-1), backoffMaxSeconds)']
-  backoffMaxSeconds int [note: 'F013: copied from settings at create (default 3600)']
+  backoffBaseSeconds int [note: 'Legacy, unused since F025 (F013 copied it at create). The delay before attempt n+1 = min(base * 2^(n-1), backoffMaxSeconds), read from settings at each failure']
+  backoffMaxSeconds int [note: 'Legacy, unused since F025 (F013 copied it at create; default 3600)']
   attempts json [not null, note: '[{ n, service, method: chat|participant|ui, at, result: sent|error|no_match|rejected, error? }]. At most maxAttempts entries; no body text']
   nextAttemptAt timestamp
   sentMessageGuid string [ref: > messages.messageGuid]
@@ -229,6 +230,15 @@ Table system {
     settings.setOwnerTimezone (Mac-app only, F016) merges in, keeping the other fields. messages_since cursors are 'v1.<syncEpoch>.<rowid>', and
     a cursor from another epoch is reported as stale. Schedule tools (send_text with sendAt) read local times in ownerTimezone unless the caller passes a
     zone; sendAt is always stored in UTC. syncEpoch increments on every rebuild, so agents know to reset their cursor.
+    F025 (API 12; settings.ts): the owner's settings are read and changed through settings.get and settings.update, Mac-app
+    only (macAppProcedure; no MCP tool, so an agent can neither read nor change them). settings.get answers each stored
+    value that keeps its rule, else its default; a stored crossed pair (only possible by a direct write) is read as
+    lower := upper (imessageAttemptsBeforeSms as maxAttempts, backoffBaseSeconds as backoffMaxSeconds). settings.update stores only the fields it names, merged (the other
+    fields kept), after checking the stored settings with the change merged in: maxAttempts a whole number 1-50;
+    imessageAttemptsBeforeSms 1 up to maxAttempts (equal = never SMS); backoffBaseSeconds 1-3600; backoffMaxSeconds from
+    backoffBaseSeconds up to 86400; defaultPhoneRegion one of PHONE_REGIONS' codes; keepAwakeWhileSending a boolean. A
+    refusal is an answer, { changed: false, problems: [{ field, message }] }, every problem, nothing stored; messages
+    name the setting and its range and quote no input. A wrong type, unknown field or empty change is BAD_REQUEST.
   - trustedUsers: an AI guard, NOT a send allowlist. It lists the people (full name, email, phone) the AI may
     auto-respond to and do work for. A message sender is trusted when its handle matches an entry's email or phone. The function marks each message it returns with senderTrusted, computed when it reads the message,
     so changing the list never rewrites messages. Skills use that flag to decide whether to act without asking.
@@ -271,8 +281,12 @@ Note business_rules {
   3. Idempotency. Messages and chats are keyed by Apple GUIDs. outbox is keyed by the requestId the client supplies.
   4. Cursor. messages.rowid is valid for one Mac and one syncEpoch. The daemon runs on one Mac only. If the ROWID goes
      backwards (restore or a new Mac), the owner runs a rebuild.
-  5. Normalization. Phone numbers are converted to E.164 using defaultPhoneRegion, by one function in packages/shared that every
-     component uses.
+  5. Normalization. Phone numbers are converted to E.164 using defaultPhoneRegion, by one function every component uses:
+     normalizeRecipient(to, region = 'US') in api-contract.ts, with the PHONE_REGIONS table (F025: ISO code, calling code,
+     trunk prefix; packages/shared stays deferred). A "+" number is kept; "00" reads as "+"; US and CA keep F012's rule
+     (10 digits -> +1, 11 starting with 1 -> +); other regions drop one trunk prefix and add their calling code; 8-15
+     digits. outbox.create and outbox.edit read the region from settings; list_chats' and search_messages' person forms
+     use it too. A request keeps the recipient it was stored with when the region changes.
   6. No live deletes. Messages deleted on the Mac stay in the cloud until the next rebuild, which wipes messages and
      chats and reloads them from chat.db. The rebuild never touches outbox, oauthClients or oauthMeta, and in system it only
      increments settings.data.syncEpoch.

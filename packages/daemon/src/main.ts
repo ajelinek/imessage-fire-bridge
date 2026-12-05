@@ -7,8 +7,9 @@
 // holds its controller, each panel its own module): a frameless panel under the tray icon, hidden when it loses focus or
 // its page asks (Escape), shown again by the Linked menu's "Open Bridge Panel…". Both windows share one hardening: a
 // sandboxed page with context isolation and no Node, given only its preload's functions, kept from navigating or opening
-// other windows. A later panel adds one entry to the popover's panels below. The Dock icon is hidden by LSUIElement, set
-// when scripts/build-app.mjs packages the app.
+// other windows. A later panel adds one entry to the popover's panels below. F025 adds the Settings panel and keep-awake
+// (keep-awake.ts), which holds Electron's powerSaveBlocker while the owner's setting is on and sends are pending. The
+// Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,7 @@ import {
   nativeImage,
   net,
   powerMonitor,
+  powerSaveBlocker,
   screen,
   shell,
   Tray,
@@ -30,10 +32,12 @@ import {
 import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { CaptioningWindow, type CaptioningWindowView } from './captioning-window.js';
+import { KeepAwake } from './keep-awake.js';
 import { consoleLogger, failureLine } from './logger.js';
 import { MENU_ICON_FILES, menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
 import { pendingSendsPanel } from './pending-sends-panel.js';
 import { POPOVER_HIDE_CHANNEL, PopoverWindow, type PopoverWindowView } from './popover-window.js';
+import { settingsPanel } from './settings-panel.js';
 
 let tray: Tray | undefined;
 // The Captioning window's size, and the popover's, in points, and how far below the tray icon the popover sits.
@@ -67,8 +71,11 @@ async function start(): Promise<void> {
     ownerTimezone: {},
   });
   const captioning = new CaptioningWindow({ setting: () => core.captioning, createWindow: captioningWindow, ipc: ipcMain });
+  // F025: keep-awake, which the Settings panel turns on or off as the bridge's setting says (off until then).
+  const blocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number) => powerSaveBlocker.stop(id) };
+  const keepAwake = new KeepAwake({ core, blocker, logger: consoleLogger });
   // The popover's panels, in order: one entry per panel.
-  const popover = new PopoverWindow({ createWindow: popoverWindow, ipc: ipcMain, panels: [pendingSendsPanel(core)] });
+  const popover = new PopoverWindow({ createWindow: popoverWindow, ipc: ipcMain, panels: [pendingSendsPanel(core), settingsPanel(core, keepAwake)] });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),
     signIn: () => void core.signIn().catch(logFailure('sign in')),

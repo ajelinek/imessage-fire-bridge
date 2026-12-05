@@ -2,8 +2,10 @@
 // moves only along a legal transition (F012: queued -> claimed -> sending -> sent or failed; sent -> delivered or failed
 // is message-store.ts's, from the synced message; F013: sending -> retry_wait -> claimed once nextAttemptAt is due). A
 // request is created once per requestId: a retry with the same creator, recipient and text answers the stored request,
-// and anything else under that requestId conflicts. Its limits and backoff are copied from system/settings at creation,
-// and the claim is the one place that decides the service an attempt sends through. A status read never carries the
+// and anything else under that requestId conflicts. Its limits (retry limit, SMS switch, claim lease) are copied from
+// system/settings at creation, and its recipient read in the owner's default phone region then (F025); the backoff is
+// read from system/settings at each failure (F025: a change applies from every open request's next failed attempt). The
+// claim is the one place that decides the service an attempt sends through. A status read never carries the
 // text. F015: a claimed or sending request is the Mac app's for its lease (claimLeaseSeconds from claimedAt, or from
 // sendingAt, which markSending stores with the attempt's method and the Mac app's own start time); once that has ended
 // the Mac app recovers it. A claimed one goes back in the queue (claimed -> queued, no attempt counted): it was never
@@ -23,6 +25,7 @@ import { canonicalTimeZone, instantOfLocal, localOfInstant } from './local-time.
 import { isoOf } from './message-reads.js';
 import { sentOutcome, settingsDocument } from './message-store.js';
 import type { CreateSendInput, MarkSendingInput, RecordAttemptInput, RecoverInput } from './router.js';
+import { DEFAULT_OWNER_SETTINGS, ownerSettingsOf, type OwnerSettings } from './settings.js';
 
 /**
  * A request's schedule as an answer shows it (F016): its sendAt (ISO, UTC), the local time that is in its zone (a time a
@@ -72,15 +75,19 @@ type StoredAttempt = Omit<Attempt, 'at'> & { at: Timestamp };
 /** An attempt and its outcome, as recordAttempt records it. */
 type AttemptRecord = Omit<RecordAttemptInput, 'requestId'>;
 
-/** A request's limits, backoff and (F015) claim lease (D03), copied from system/settings' data when it is created. */
-type Limits = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number; claimLeaseSeconds: number };
-type Backoff = Pick<Limits, 'backoffBaseSeconds' | 'backoffMaxSeconds'>;
+/** A request's limits and (F015) claim lease (D03), copied from system/settings' data when it is created. */
+type Limits = Pick<OwnerSettings, 'maxAttempts' | 'imessageAttemptsBeforeSms'> & { claimLeaseSeconds: number };
+/** How long a failed attempt waits (F025: the owner's current settings). */
+type Backoff = Pick<OwnerSettings, 'backoffBaseSeconds' | 'backoffMaxSeconds'>;
 /** When a request is to be sent (F016), epoch ms, and the zone its sendAt was read in; both null to send now. */
 export type Schedule = { sendAtMs: number; timezone: string } | { sendAtMs: null; timezone: null };
 
-// A request's limits when system/settings' data has none (D01: 15 attempts, 5 as iMessage, 30 s doubling to 1 h; F015: a
-// 120 s lease).
-const DEFAULT_LIMITS: Limits = { maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30, backoffMaxSeconds: 3_600, claimLeaseSeconds: DEFAULT_CLAIM_LEASE_SECONDS };
+// A request's limits when it holds none: the owner's default settings (settings.ts), and F015's 120 s lease.
+const DEFAULT_LIMITS: Limits = {
+  maxAttempts: DEFAULT_OWNER_SETTINGS.maxAttempts,
+  imessageAttemptsBeforeSms: DEFAULT_OWNER_SETTINGS.imessageAttemptsBeforeSms,
+  claimLeaseSeconds: DEFAULT_CLAIM_LEASE_SECONDS,
+};
 // Why a request whose last attempt failed ends failed.
 const ATTEMPTS_EXHAUSTED = 'attempts_exhausted';
 
@@ -88,14 +95,17 @@ const ATTEMPTS_EXHAUSTED = 'attempts_exhausted';
  * Creates the request, unless its requestId is stored: then the stored request when it is this creator's, to the same
  * recipient with the same text and sendAt, else undefined (a conflict). A recipient that is no handle or chat, or a chat
  * that is not stored, makes it failed at once; any other is scheduled while its sendAt is ahead (F016), else queued. Its
- * limits are system/settings' at creation. NO_TIMEZONE when its sendAt names no zone and the owner's is not known.
+ * limits, and (F025) the region its recipient is read in, are system/settings' at creation. NO_TIMEZONE when its sendAt
+ * names no zone and the owner's is not known.
  */
 export async function createSend({ requestId, to, text, sendAt, timezone }: CreateSendInput, createdBy: string): Promise<Created | typeof NO_TIMEZONE | undefined> {
-  const recipient = normalizeRecipient(to);
-  const fields = { to: storedRecipient(recipient, to), textHash: await textHash(text), createdBy };
+  const hash = await textHash(text);
   const ref = outboxDocument(requestId);
   return db.runTransaction(async (transaction) => {
-    const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs(recipient));
+    // A chat's GUID reads the same in every region, so its chat is read with the settings.
+    const [stored, settings, chat] = await transaction.getAll(ref, settingsDocument(), ...chatRefs(normalizeRecipient(to)));
+    const recipient = normalizeRecipient(to, ownerSettingsOf(settings).defaultPhoneRegion);
+    const fields = { to: storedRecipient(recipient, to), textHash: hash, createdBy };
     const schedule = scheduleOf(sendAt, timezone, settings);
     if (schedule === undefined) return NO_TIMEZONE;
     if (stored?.exists && !sameRequest(stored, fields, schedule)) return undefined;
@@ -103,7 +113,7 @@ export async function createSend({ requestId, to, text, sendAt, timezone }: Crea
     const reason = failureOf(recipient, chat);
     const status = newStatus(reason, schedule);
     const when = schedule.sendAtMs === null ? {} : { sendAt: Timestamp.fromMillis(schedule.sendAtMs), timezone: schedule.timezone };
-    transaction.create(ref, { ...fields, text, status, reason, ...limitsOf(settings, 'data.'), ...NEW_REQUEST, ...when, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    transaction.create(ref, { ...fields, text, status, reason, ...newLimits(settings), ...NEW_REQUEST, ...when, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     return { requestId, status, ...scheduleView(schedule) };
   });
 }
@@ -185,9 +195,9 @@ export function markSending({ requestId, method, startedAt }: MarkSendingInput):
  */
 export function recordAttempt({ requestId, ...record }: RecordAttemptInput): Promise<OutboxStatus | undefined> {
   return db.runTransaction(async (transaction) => {
-    const [stored, message] = await readRequest(transaction, requestId, record.outcome === 'sent' ? record.sentMessageGuid : undefined);
+    const [stored, settings, message] = await readRequest(transaction, requestId, record.outcome === 'sent' ? record.sentMessageGuid : undefined);
     if (stored?.get('status') !== 'sending') return undefined;
-    return applyAttempt(transaction, stored, message, record);
+    return applyAttempt(transaction, { stored, settings, message }, record);
   });
 }
 
@@ -204,7 +214,7 @@ export async function recoverSend({ requestId, status: madeFor, found }: Recover
   const cleanGuid = found?.error === false ? found.sentMessageGuid : undefined;
   const others = cleanGuid === undefined ? [] : await othersSentAs(cleanGuid, requestId);
   return db.runTransaction(async (transaction) => {
-    const [stored, message] = await readRequest(transaction, requestId, cleanGuid);
+    const [stored, settings, message] = await readRequest(transaction, requestId, cleanGuid);
     if (stored === undefined) return { recovered: false, reason: 'not_recoverable' };
     const declined = recoveryDeclined(stored, madeFor);
     if (declined !== undefined) return { recovered: false, reason: declined };
@@ -213,7 +223,7 @@ export async function recoverSend({ requestId, status: madeFor, found }: Recover
       return { recovered: true, status: 'queued' };
     }
     const row = cleanGuid !== undefined && (await stillSentAs(transaction, others, cleanGuid)) ? null : found;
-    return { recovered: true, status: applyAttempt(transaction, stored, message, recoveredAttempt(stored, row)) };
+    return { recovered: true, status: applyAttempt(transaction, { stored, settings, message }, recoveredAttempt(stored, row)) };
   });
 }
 
@@ -233,15 +243,18 @@ export function outboxDocument(requestId: string) {
   return db.collection('outbox').doc(requestId);
 }
 
-// The request, and the message it was sent as, when there is one.
+// The request, system/settings (F025: the backoff a failure waits) and the message it was sent as, when there is one.
 function readRequest(transaction: Transaction, requestId: string, sentMessageGuid: string | undefined) {
   const messageRefs = sentMessageGuid === undefined ? [] : [db.collection('messages').doc(sentMessageGuid)];
-  return transaction.getAll(outboxDocument(requestId), ...messageRefs);
+  return transaction.getAll(outboxDocument(requestId), settingsDocument(), ...messageRefs);
 }
 
+// What an attempt is recorded against: the request, system/settings (F025), and the message it was sent as, if any.
+type AttemptContext = { stored: DocumentSnapshot; settings: DocumentSnapshot | undefined; message: DocumentSnapshot | undefined };
+
 // Records the attempt on the sending (or recovered) request, numbered after its stored ones, with its outcome, clearing
-// its in-flight fields: its new status.
-function applyAttempt(transaction: Transaction, stored: DocumentSnapshot, message: DocumentSnapshot | undefined, { attempt, outcome, sentMessageGuid, reason }: AttemptRecord): OutboxStatus {
+// its in-flight fields: its new status. A failure waits the owner's current backoff (F025).
+function applyAttempt(transaction: Transaction, { stored, settings, message }: AttemptContext, { attempt, outcome, sentMessageGuid, reason }: AttemptRecord): OutboxStatus {
   const attempts = storedAttempts(stored);
   const { at, ...recorded } = attempt;
   const n = attempts.length + 1;
@@ -251,7 +264,7 @@ function applyAttempt(transaction: Transaction, stored: DocumentSnapshot, messag
     updatedAt: FieldValue.serverTimestamp(),
     ...(outcome === 'sent'
       ? { status: 'sent', reason: null, sentMessageGuid, sentAt: FieldValue.serverTimestamp(), ...sentOutcome(message?.data() ?? {}) }
-      : afterFailure(n, reason, limitsOf(stored))),
+      : afterFailure(n, reason, limitsOf(stored), ownerSettingsOf(settings))),
   };
   transaction.update(stored.ref, fields);
   return fields.status as OutboxStatus;
@@ -362,6 +375,12 @@ export function failureOf(recipient: Recipient, chat: DocumentSnapshot | undefin
   return recipient.kind === 'chat' && !chat?.exists ? 'chat_not_found' : null;
 }
 
+// The limits a new request copies: the owner's retry limit and SMS switch (settings.ts), and system/settings' claim lease.
+function newLimits(settings: DocumentSnapshot | undefined): Limits {
+  const { maxAttempts, imessageAttemptsBeforeSms } = ownerSettingsOf(settings);
+  return { maxAttempts, imessageAttemptsBeforeSms, claimLeaseSeconds: limitsOf(settings, 'data.').claimLeaseSeconds };
+}
+
 // Limits stored under this prefix (system/settings' "data.", or a request's own, ""), each a positive integer, else the
 // default.
 function limitsOf(document: DocumentSnapshot | undefined, prefix = ''): Limits {
@@ -400,9 +419,9 @@ function serviceOf(to: string, failedAttempts: number, { imessageAttemptsBeforeS
   return phone && failedAttempts >= imessageAttemptsBeforeSms ? 'SMS' : 'iMessage';
 }
 
-// What a failed nth attempt makes of the request: retry_wait for its reason until its backoff has passed, while it has
-// attempts left; else failed, exhausted.
-function afterFailure(n: number, reason: string | undefined, limits: Limits) {
-  if (n >= limits.maxAttempts) return { status: 'failed', reason: ATTEMPTS_EXHAUSTED, nextAttemptAt: null };
-  return { status: 'retry_wait', reason, nextAttemptAt: Timestamp.fromMillis(Date.now() + retryDelayMs(n, limits)) };
+// What a failed nth attempt makes of the request: retry_wait for its reason until the backoff has passed, while it has
+// attempts left by its own limits; else failed, exhausted.
+function afterFailure(n: number, reason: string | undefined, { maxAttempts }: Limits, backoff: Backoff) {
+  if (n >= maxAttempts) return { status: 'failed', reason: ATTEMPTS_EXHAUSTED, nextAttemptAt: null };
+  return { status: 'retry_wait', reason, nextAttemptAt: Timestamp.fromMillis(Date.now() + retryDelayMs(n, backoff)) };
 }

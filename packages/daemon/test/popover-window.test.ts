@@ -2,12 +2,14 @@
 // Electron's window and ipcMain (popover-support.ts), with stand-in panels: main keeps the latest snapshot of each panel's
 // channel and replays every channel's latest one each time the window's page loads (first open and any reload), sends a
 // publish at once while the page is ready, and routes each intent to its panel only from the popover's own page. The
-// sandboxed preload names the Pending Sends panel's channels itself, as the panel module exports them.
+// sandboxed preload names the Pending Sends panel's channels itself, as the panel module exports them; F025 TS014 (tagged
+// @F025-TS014): and the Settings panel's.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { PENDING_SENDS_CHANNELS } from '../src/pending-sends-panel.js';
 import type { PopoverPanel } from '../src/popover-window.js';
+import { SETTINGS_CHANNELS } from '../src/settings-panel.js';
 import { popoverStandIn } from './popover-support.js';
 
 const PRELOAD = join(import.meta.dirname, '..', 'src', 'popover-preload.cts');
@@ -86,9 +88,12 @@ test('the popover keeps each panel\'s latest snapshot, replays it on every page 
   ]);
 });
 
-test('the popover\'s preload names the Pending Sends panel\'s channels @TS009', () => {
+test.each([
+  { panel: 'Pending Sends', channels: PENDING_SENDS_CHANNELS },
+  { panel: 'Settings', channels: SETTINGS_CHANNELS },
+])('the popover\'s preload names the $panel panel\'s channels @TS009 @F025-TS014', ({ channels }) => {
   const preload = readFileSync(PRELOAD, 'utf8');
-  expect(Object.values(PENDING_SENDS_CHANNELS).filter((channel) => !preload.includes(`'${channel}'`))).toEqual([]);
+  expect(Object.values(channels).filter((channel) => !preload.includes(`'${channel}'`))).toEqual([]);
 });
 
 /** A panel on this snapshot channel whose intents are these handlers, recording each input they get. */

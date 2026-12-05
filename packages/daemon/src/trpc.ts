@@ -1,5 +1,6 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
-// calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover):
+// calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover;
+// F025 the owner's settings, read and changed, for its Settings panel):
 // with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
@@ -8,6 +9,7 @@ import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { Claimed, Recovered } from '../../function/src/outbox-store.js';
 import type { CancelAnswer, EditAnswer, PendingSends } from '../../function/src/pending-sends.js';
+import type { OwnerSettings, SettingsAnswer } from '../../function/src/settings.js';
 import type {
   AppRouter,
   EditSendInput,
@@ -16,6 +18,7 @@ import type {
   PushMessagesResult,
   RecordAttemptInput,
   RecoverInput,
+  SettingsPatchInput,
   WipeResult,
 } from '../../function/src/router.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
@@ -93,6 +96,19 @@ export function editSend(options: BridgeCallOptions, input: EditSendInput): Prom
 /** outbox.cancel (F017): cancels a scheduled, queued or retry_wait request; resolves with cancelled, or the bridge's refusal. */
 export function cancelSend(options: BridgeCallOptions, requestId: string): Promise<CancelAnswer> {
   return mutation(undefined, () => bridgeClient(options).outbox.cancel.mutate({ requestId }));
+}
+
+/** settings.get (F025): the owner's settings, as the bridge holds them (its defaults for any it does not store). */
+export function getSettings(options: BridgeCallOptions): Promise<OwnerSettings> {
+  return mutation(undefined, () => bridgeClient(options).settings.get.query());
+}
+
+/**
+ * settings.update (F025): changes the settings the patch names; resolves with the settings now, or the bridge's refusal
+ * (changed false, every problem, nothing stored).
+ */
+export function updateSettings(options: BridgeCallOptions, patch: SettingsPatchInput): Promise<SettingsAnswer> {
+  return mutation(undefined, () => bridgeClient(options).settings.update.mutate(patch));
 }
 
 // Makes the call (a query too) unless the signal is aborted already; a refusal rejects as itself.
