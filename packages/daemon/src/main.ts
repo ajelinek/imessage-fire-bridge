@@ -8,7 +8,8 @@
 // its page asks (Escape), shown again by the Linked menu's "Open Bridge Panel…". Both windows share one hardening: a
 // sandboxed page with context isolation and no Node, given only its preload's functions, kept from navigating or opening
 // other windows. A later panel adds one entry to the popover's panels below. The Dock icon is hidden by LSUIElement, set
-// when scripts/build-app.mjs packages the app.
+// when scripts/build-app.mjs packages the app. F019: the Linked menu's "Pause All Sends" sets the core's send pause, and
+// the menu follows every change of it.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -83,8 +84,15 @@ async function start(): Promise<void> {
     },
     openCaptioning: () => captioning.open(),
     openPopover: () => popover.open(),
+    // F019: the menu is shown again either way, so the checkbox always shows the state the core holds.
+    setSendsPaused: (paused) =>
+      void core.sendPause
+        .set(paused)
+        .catch(logFailure(paused ? 'pausing sends' : 'resuming sends'))
+        .finally(show),
   };
   const show = () => showMenu(core, intents);
+  core.sendPause.onChange(show);
   core.onStatus(show);
   core.onConnectedApps(show);
   core.onCloudCopy(show);
@@ -106,7 +114,7 @@ function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
   const connectedApps = { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() };
   const cloudCopy = core.cloudCopy && { ...core.cloudCopy, schedule: core.rebuildSchedule?.choice };
-  const view = menuFor(core.status, intents, connectedApps, cloudCopy);
+  const view = menuFor(core.status, intents, { connectedApps, cloudCopy, sendsPaused: core.sendPause.paused });
   const image = iconImage(view.icon);
   if (tray) tray.setImage(image);
   else tray = new Tray(image);

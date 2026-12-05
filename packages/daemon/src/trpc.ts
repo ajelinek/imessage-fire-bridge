@@ -1,5 +1,6 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
-// calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover):
+// calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover;
+// F019 the send pause's read and set):
 // with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
@@ -18,6 +19,7 @@ import type {
   RecoverInput,
   WipeResult,
 } from '../../function/src/router.js';
+import type { SendPauseView } from '../../function/src/send-pause.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
@@ -75,6 +77,16 @@ export function recoverSend(options: BridgeCallOptions, input: RecoverInput): Pr
  */
 export function setOwnerTimezone(options: BridgeCallOptions, timezone: string, signal?: AbortSignal): Promise<{ timezone: string }> {
   return mutation(signal, () => bridgeClient(options).settings.setOwnerTimezone.mutate({ timezone }, { signal }));
+}
+
+/** settings.sendsPaused (F019): whether every send is paused, and since when. Cancelled by the signal as pushMessages is. */
+export function sendPauseStatus(options: BridgeCallOptions, signal?: AbortSignal): Promise<SendPauseView> {
+  return mutation(signal, () => bridgeClient(options).settings.sendsPaused.query(undefined, { signal }));
+}
+
+/** settings.setSendsPaused (F019): pauses or resumes every send; resolves with the pause as the bridge then holds it. */
+export function setSendsPaused(options: BridgeCallOptions, paused: boolean): Promise<SendPauseView> {
+  return mutation(undefined, () => bridgeClient(options).settings.setSendsPaused.mutate({ paused }));
 }
 
 /** outbox.listPending (F017): the open send requests, oldest due first, with their text; at most `limit` (the bridge's default when omitted). */

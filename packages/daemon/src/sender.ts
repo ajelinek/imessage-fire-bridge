@@ -22,8 +22,11 @@
 // timer until its sendAt (the bridge decides by its own clock, so a claim it declines as not yet due waits a little more),
 // then is sent as a queued one; one whose sendAt passed while the app was not running is due at once. No timer waits
 // longer than MAX_TIMER_WAIT_MS: one not yet due then is armed again, so a far sendAt never overflows Node's timer, and a
-// timer that slept with the Mac fires within that long of its waking. Lines name only the requestId, status, attempt,
-// service, method, result and reason: never the recipient, text, chat GUID, handle or URL.
+// timer that slept with the Mac fires within that long of its waking. F019: while every send is paused (as the app's send
+// pause holds it) no queued, scheduled or retry_wait request is due, so none is claimed and none has a timer; a claimed or
+// sending one is still recovered once its lease ends (recovery never sends). A claim the bridge declines as paused tells
+// the app so and waits for resume, which arms every open request again and wakes the sender. Lines name only the
+// requestId, status, attempt, service, method, result and reason: never the recipient, text, chat GUID, handle or URL.
 import { join } from 'node:path';
 import { Timestamp } from 'firebase/firestore';
 import { DEFAULT_CLAIM_LEASE_SECONDS } from '../../function/src/api-contract.js';
@@ -47,6 +50,9 @@ export type SenderOptions = SendOptions & {
   call: <T>(request: (call: BridgeCallOptions) => Promise<T>) => Promise<T>;
   /** The open send requests the link holds now, by requestId. */
   openRequests: () => ReadonlyMap<string, SendRequestFields>;
+  /** Whether every send is paused now (F019), and what to do when a claim is declined as paused. */
+  paused: () => boolean;
+  onPaused: () => void;
 };
 /** A request this sender claimed: what outbox.claim answered. */
 type ClaimedSend = Extract<Claimed, { claimed: true }>;
@@ -100,6 +106,12 @@ export class Sender {
   start(): void {
     if (this.running !== undefined) return;
     this.running = new AbortController();
+    this.resume();
+  }
+
+  /** Sending resumed (F019): every open request is armed again, and the due ones are sent; nothing while not running. */
+  resume(): void {
+    if (this.running === undefined) return;
     for (const requestId of this.options.openRequests().keys()) this.arm(requestId);
     this.wake();
   }
@@ -158,13 +170,19 @@ export class Sender {
   // confirmWindowClearAt the end of this sender's previous attempt at (or recovery of) it, so the retry's confirmation can
   // never match a row that attempt could have seen (an errored row would record a sent retry as failed, and send it
   // again), however short the backoff; a claimed or sending one this sender is not sending once its lease ends (F015);
-  // a scheduled one at its sendAt (F016); any other never.
+  // a scheduled one at its sendAt (F016); any other never; and (F019) while paused, none but a leased one.
   private dueAtMs(requestId: string, fields: SendRequestFields): number {
     const status = fields['status'];
+    if (!LEASED.has(status) && this.options.paused()) return Number.POSITIVE_INFINITY;
     if (status === 'queued') return 0;
     if (status === SCHEDULED) return timeMs(fields['sendAt']) ?? Number.POSITIVE_INFINITY;
     if (LEASED.has(status)) return this.started.has(requestId) ? Number.POSITIVE_INFINITY : leaseEndMs(fields, this.sendingSince.get(requestId));
-    if (status !== RETRY_WAIT) return Number.POSITIVE_INFINITY;
+    return status === RETRY_WAIT ? this.retryDueAtMs(requestId, fields) : Number.POSITIVE_INFINITY;
+  }
+
+  // When a retry_wait request is due: its nextAttemptAt, but never before confirmWindowClearAt the end of this sender's
+  // previous attempt at (or recovery of) it.
+  private retryDueAtMs(requestId: string, fields: SendRequestFields): number {
     const ended = this.attemptEnds.get(requestId);
     return Math.max(timeMs(fields['nextAttemptAt']) ?? 0, ended === undefined ? 0 : confirmWindowClearAt(ended));
   }
@@ -216,8 +234,7 @@ export class Sender {
     const { logger, call } = this.options;
     const claimed = await call((options) => claimSend(options, requestId, signal));
     if (!claimed.claimed) {
-      logger.info(`send not claimed: requestId=${requestId}`);
-      this.arm(requestId, Date.now() + RETRY_RECHECK_MS);
+      this.declined(requestId, claimed.paused === true);
       return;
     }
     this.started.add(requestId);
@@ -231,6 +248,18 @@ export class Sender {
       this.arm(requestId);
       throw error;
     }
+  }
+
+  // A claim the bridge declined: as paused (F019), the app is told and the request waits for resume; else as not yet due,
+  // it is tried again a little later.
+  private declined(requestId: string, paused: boolean): void {
+    if (paused) {
+      this.options.logger.info(`send not claimed (paused): requestId=${requestId}`);
+      this.options.onPaused();
+      return;
+    }
+    this.options.logger.info(`send not claimed: requestId=${requestId}`);
+    this.arm(requestId, Date.now() + RETRY_RECHECK_MS);
   }
 
   // Sends the claimed request, confirms it from chat.db, and records the attempt.

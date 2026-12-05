@@ -279,7 +279,7 @@ The owner keeps a list of people agents may auto-respond to and act for, and age
 
 ---
 
-### 🔵 F019 — Pause All Sends
+### 🟢 F019 — Pause All Sends
 
 The owner stops every send with one switch and resumes when ready.
 

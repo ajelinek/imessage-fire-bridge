@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION, textHash } from '../src/api-contract.js';
 import { localOfInstant } from '../src/local-time.js';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
-import { appRouter } from '../src/router.js';
+import { AGENT_CLIENT_ID, agentCaller, mac, queueText, retryWaitText, type Schedule } from './outbox-callers.js';
 import {
   clearCloudCopy,
   clearOutbox,
@@ -42,14 +42,12 @@ const LATER = `${AHEAD_YEAR + 1}-01-15`;
 // How far ahead an edit moves a send it then sees claimed, and how long past that the Mac app claims it.
 const SOON_MS = 2_500;
 const PAST_DUE_MS = 300;
-const ATTEMPT = { service: 'iMessage', method: 'chat', at: Date.now(), result: 'no_match' } as const;
 
 type Pending = Record<string, unknown>;
 
-// The client that queues each test's texts, and the Mac app.
-const CREATOR = 'connector';
-const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
-const agentCaller = appRouter.createCaller({ uid: 'owner', clientId: CREATOR, macApp: false });
+// The client that queues each test's texts (outbox-callers.ts's agentCaller), and what it queues.
+const CREATOR = AGENT_CLIENT_ID;
+const QUEUED = { to: PHONE, text: TEXT };
 
 let agent: Connection;
 
@@ -287,7 +285,7 @@ test('whichever of a claim and a cancel commits first wins @TS007', async () => 
 });
 
 test('the Mac app lists, edits and cancels through the same procedures, and the bridge speaks API 11 @TS008', async () => {
-  expect(API_VERSION).toBe(11);
+  expect(API_VERSION).toBeGreaterThanOrEqual(11);
   await writeOwnerTimezone(CHICAGO);
   const requestId = await queue({ sendAt: `${AHEAD}T09:00` });
 
@@ -299,20 +297,14 @@ test('the Mac app lists, edits and cancels through the same procedures, and the 
   await expect(mac.outbox.cancel({ requestId: randomUUID() })).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
 
-/** The agent queues a text to PHONE (scheduled with a sendAt): its requestId. */
-async function queue(schedule: { sendAt?: string; timezone?: string } = {}): Promise<string> {
-  const requestId = randomUUID();
-  await agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT, ...schedule });
-  return requestId;
+/** The agent queues TEXT to PHONE (scheduled with a sendAt): its requestId. */
+function queue(schedule?: Schedule): Promise<string> {
+  return queueText(QUEUED, schedule);
 }
 
-/** A queued text whose first attempt failed (no_match), so it waits to retry: its requestId. */
-async function retryWait(): Promise<string> {
-  const requestId = await queue();
-  await mac.outbox.claim({ requestId });
-  await mac.outbox.markSending({ requestId, method: 'chat', startedAt: Date.now() });
-  expect(await mac.outbox.recordAttempt({ requestId, attempt: ATTEMPT, outcome: 'failed', reason: 'no_match' })).toEqual({ status: 'retry_wait' });
-  return requestId;
+/** TEXT queued to PHONE, its first attempt failed (no_match), so it waits to retry: its requestId. */
+function retryWait(): Promise<string> {
+  return retryWaitText(QUEUED);
 }
 
 /** A queued text moved to this status (retry_wait through a failed attempt; any other written as the bridge would): its requestId. */

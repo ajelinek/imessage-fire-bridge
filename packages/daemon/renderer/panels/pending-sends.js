@@ -6,7 +6,8 @@
 // request until it is saved or the request leaves the list, whatever closes the sheet; a live update never re-renders or
 // closes an open dialog, and disables its action, with a notice, once its request can no longer be changed. Refusals show
 // inside the open dialog, which stays open; a change done is announced on the shell's status line. Main checks every
-// intent; untrusted text (recipients, messages, refusals) is only ever set with textContent.
+// intent; untrusted text (recipients, messages, refusals) is only ever set with textContent. F019: while every send is
+// paused, a read-only notice above the list says so (a note, not a control), updated in place.
 (() => {
   const api = window.popover.pendingSends;
   const LOADING_DELAY_MS = 300;
@@ -72,8 +73,9 @@
     const count = el('span', 'ps-count');
     heading.append(' ', count);
     const body = el('div', 'ps-group');
-    section.append(heading, body);
-    const panel = { section, shell, heading, count, body, sends: new Map(), drafts: new Map(), loadingTimer: undefined };
+    const notice = pausedNotice();
+    section.append(heading, notice, body);
+    const panel = { section, shell, heading, count, notice, body, sends: new Map(), drafts: new Map(), loadingTimer: undefined };
     panel.edit = editSheet(panel);
     panel.cancel = cancelAlert(panel);
     api.onSnapshot((snapshot) => showSnapshot(panel, snapshot));
@@ -89,6 +91,9 @@
       for (const requestId of [...panel.drafts.keys()].filter((id) => !panel.sends.has(id))) panel.drafts.delete(requestId);
     }
     panel.count.textContent = snapshot.state === 'loaded' ? `${snapshot.sends.length}${snapshot.hasMore ? '+' : ''}` : '';
+    // A loading or failed snapshot keeps the last notice; a loaded one says whether sending is paused, and a not-linked
+    // one hides it.
+    if (snapshot.state === 'loaded' || snapshot.state === 'notLinked') panel.notice.hidden = snapshot.paused !== true;
     showBody(panel, snapshot);
     panel.edit.refreshed();
     panel.cancel.refreshed();
@@ -103,6 +108,19 @@
     if (snapshot.state === 'failed') return showState(panel, 'Couldn’t load pending sends', snapshot.message, true);
     if (snapshot.sends.length === 0) return showState(panel, 'No pending sends', 'Scheduled and queued sends appear here.');
     return showRows(panel, snapshot.sends);
+  }
+
+  /** The paused notice (F019), hidden until a snapshot says sending is paused: a two-bar mark and its words. */
+  function pausedNotice() {
+    const notice = el('div', 'ps-group ps-paused');
+    notice.setAttribute('role', 'note');
+    notice.hidden = true;
+    const mark = el('span', 'ps-paused-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    const words = el('div', 'ps-details');
+    words.append(el('p', 'ps-paused-title', 'Sending is paused'), el('p', 'ps-muted', 'These requests wait. Nothing is sent until you turn off Pause All Sends in the menu bar menu.'));
+    notice.append(mark, words);
+    return notice;
   }
 
   /** A state inside the group box: its line, a muted line, and Try Again after a failed load. */

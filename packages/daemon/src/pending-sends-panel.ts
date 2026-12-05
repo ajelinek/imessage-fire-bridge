@@ -5,7 +5,8 @@
 // meanwhile. Outside Linked the snapshot says so. The page's edit and cancel are checked here (their shape: a requestId,
 // and an edit's text, recipient and time as strings, the time null to send now), never trusted, sent to the bridge with
 // only the fields given, and answered with "Saved" or "Cancelled", or why not: the bridge's own refusal message, or a
-// fixed one. Every answer refetches the list. Nothing here logs, so no recipient or text reaches a log.
+// fixed one. Every answer refetches the list. F019: a loaded snapshot also says whether every send is paused (the core's
+// send pause), and every change of that refetches it. Nothing here logs, so no recipient or text reaches a log.
 import type { CancelAnswer, EditAnswer, PendingSend } from '../../function/src/pending-sends.js';
 import type { EditSendInput } from '../../function/src/router.js';
 import type { AppStatus, BridgeApp } from './app.js';
@@ -20,12 +21,19 @@ export const PENDING_SENDS_CHANNELS = {
   cancel: 'pending-sends:cancel',
   refresh: 'pending-sends:refresh',
 } as const;
-/** What the panel shows: not linked, the first list loading, a list that couldn't be fetched, or the bridge's list. */
-export type PendingSendsSnapshot = { state: 'notLinked' } | { state: 'loading' } | { state: 'failed'; message: string } | { state: 'loaded'; sends: PendingSend[]; hasMore: boolean };
+/**
+ * What the panel shows: not linked, the first list loading, a list that couldn't be fetched, or the bridge's list, with
+ * whether every send is paused (F019).
+ */
+export type PendingSendsSnapshot =
+  | { state: 'notLinked' }
+  | { state: 'loading' }
+  | { state: 'failed'; message: string }
+  | { state: 'loaded'; sends: PendingSend[]; hasMore: boolean; paused: boolean };
 /** The answer to an edit or cancel: whether it changed the request, and the line the page shows. */
 export type IntentAnswer = { ok: boolean; message: string };
 /** The core the panel reads its status from and makes its bridge calls through. */
-export type PendingSendsCore = Pick<BridgeApp, 'status' | 'callBridge' | 'onStatus' | 'onOutboxChange'>;
+export type PendingSendsCore = Pick<BridgeApp, 'status' | 'callBridge' | 'onStatus' | 'onOutboxChange' | 'sendPause'>;
 
 const SAVED: IntentAnswer = { ok: true, message: 'Saved' };
 const CANCELLED: IntentAnswer = { ok: true, message: 'Cancelled' };
@@ -76,6 +84,7 @@ class PendingSendsPanel {
     this.publish = publish;
     this.core.onStatus((status) => this.statusChanged(status));
     this.core.onOutboxChange(() => this.refresh());
+    this.core.sendPause.onChange(() => this.refresh());
     this.statusChanged(this.core.status);
   }
 
@@ -126,7 +135,7 @@ class PendingSendsPanel {
   private async fetchOnce(): Promise<void> {
     try {
       const { sends, hasMore } = await this.core.callBridge((options) => listPendingSends(options));
-      if (this.linked === true) this.publish({ state: 'loaded', sends, hasMore });
+      if (this.linked === true) this.publish({ state: 'loaded', sends, hasMore, paused: this.core.sendPause.paused === true });
     } catch {
       if (this.linked === true) this.publish({ state: 'failed', message: LOAD_FAILED });
     }

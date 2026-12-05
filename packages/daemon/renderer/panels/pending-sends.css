@@ -11,6 +11,33 @@
   background: var(--group-bg);
 }
 
+/* The paused notice (F019): an inset group row above the list, a two-bar mark (a shape, never colour alone) and words. */
+.ps-paused {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+
+.ps-paused[hidden] {
+  display: none;
+}
+
+.ps-paused-mark {
+  flex: none;
+  width: 4px;
+  height: 12px;
+  margin: 3px 3px 0;
+  border-right: 4px solid var(--warning);
+  border-left: 4px solid var(--warning);
+}
+
+.ps-paused-title {
+  color: var(--warning);
+  font-weight: 600;
+}
+
 .ps-list {
   margin: 0;
   padding: 0;

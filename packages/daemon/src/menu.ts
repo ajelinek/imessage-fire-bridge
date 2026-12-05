@@ -3,8 +3,9 @@
 // cloud-copy section (F007, cloud-copy-menu.ts) and then the Connected Apps section (F004 overview "Menu structure")
 // sit before that separator; outside Linked, an unfinished rebuild's line does (F007 TS014). Also the confirmation
 // alerts a revoke and (F007) a rebuild show, and (F008) the intent that opens the Captioning window. F017: the Linked
-// menu's "Open Bridge Panel…", right after the detail line, opens the tray popover. Pure, so each state is tested
-// without Electron.
+// menu's "Open Bridge Panel…", right after the detail line, opens the tray popover. F019: right after it, the Linked
+// menu's "Pause All Sends" checkbox, checked while every send is paused, asks for the opposite state (not known counts
+// as not paused). Pure, so each state is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus } from './app.js';
@@ -29,6 +30,7 @@ export type MenuIntents = {
   setRebuildSchedule(schedule: RebuildSchedule): void;
   openCaptioning(): void;
   openPopover(): void;
+  setSendsPaused(paused: boolean): void;
 };
 /**
  * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the ids of
@@ -47,6 +49,11 @@ export type ConnectedAppsSection = {
  * index of the button chosen.
  */
 export type ConfirmAlert = { type: 'none' | 'warning'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
+/**
+ * What the menu's sections are built from beyond the status: the Connected Apps section (F004), the cloud copy's view and
+ * schedule (F007), and (F019) whether every send is paused (not known when undefined); each one absent shows none.
+ */
+export type MenuSections = { connectedApps?: ConnectedAppsSection; cloudCopy?: CloudCopySection; sendsPaused?: boolean };
 
 /**
  * Each icon's @1x file in the package's assets folder; Electron loads the @2x file beside it, and the
@@ -59,13 +66,15 @@ export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
 };
 
 type FixedCopyState = Exclude<AppStatus['state'], 'linked' | 'apiMismatch'>;
-type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke' | 'rebuild' | 'setRebuildSchedule' | 'openCaptioning' | 'openPopover'>;
+type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke' | 'rebuild' | 'setRebuildSchedule' | 'openCaptioning' | 'openPopover' | 'setSendsPaused'>;
 /** A state's menu copy and icon; a state without an action offers only Quit. */
 type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
 const APP_TITLE = 'iMessage Fire Bridge';
 // The Linked menu's item that opens the tray popover (F017).
 const POPOVER_LABEL = 'Open Bridge Panel…';
+// The Linked menu's checkbox that pauses and resumes every send (F019).
+const PAUSE_LABEL = 'Pause All Sends';
 // The Connected Apps section's copy (F004 overview "New strings").
 const SECTION_LABEL = 'Connected Apps';
 const VIEW_LINES = { loading: 'Loading…', empty: 'No connected apps', failed: 'Couldn’t load connected apps', refreshFailed: 'Couldn’t refresh connected apps' };
@@ -122,9 +131,10 @@ const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
 /**
  * The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined),
  * and while a rebuild is recommended (F007 TS007), the attention icon and a tooltip that says so; outside Linked, with
- * an unfinished rebuild's line after the state's action (or detail line), keeping the state's icon and tooltip (TS014).
+ * an unfinished rebuild's line after the state's action (or detail line), keeping the state's icon and tooltip (TS014);
+ * while linked, "Pause All Sends" checked when sendsPaused is true (F019).
  */
-export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?: ConnectedAppsSection, cloudCopy?: CloudCopySection): MenuView {
+export function menuFor(status: AppStatus, intents: MenuIntents, { connectedApps, cloudCopy, sendsPaused }: MenuSections = {}): MenuView {
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
   const prompted = status.state === 'linked' && cloudCopy?.rebuildRecommended === true;
   return {
@@ -133,7 +143,7 @@ export function menuFor(status: AppStatus, intents: MenuIntents, connectedApps?:
       disabledLine(detailLine),
       ...actions,
       ...(status.state === 'linked'
-        ? [{ label: POPOVER_LABEL, click: () => intents.openPopover() }, ...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)]
+        ? [{ label: POPOVER_LABEL, click: () => intents.openPopover() }, pauseItem(sendsPaused === true, intents), ...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)]
         : unlinkedCloudCopyItems(cloudCopy)),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
@@ -214,6 +224,11 @@ function menuCopy(status: AppStatus): MenuCopy {
 function apiMismatchCopy({ appVersion, bridgeVersion }: Extract<AppStatus, { state: 'apiMismatch' }>): MenuCopy {
   const fix = compareApiVersions(appVersion, bridgeVersion) === 'update-app' ? 'update the app' : 'redeploy the bridge';
   return { statusLine: `Needs attention: ${fix}`, detailLine: `App API v${appVersion}, bridge API v${bridgeVersion}.`, icon: 'attention' };
+}
+
+/** The "Pause All Sends" checkbox (F019): checked while paused; choosing it asks for the opposite. */
+function pauseItem(paused: boolean, intents: MenuIntents): MenuItemConstructorOptions {
+  return { label: PAUSE_LABEL, type: 'checkbox', checked: paused, click: () => intents.setSendsPaused(!paused) };
 }
 
 /** The Connected Apps section: a separator, the disabled label, then the app rows or the view's line. */

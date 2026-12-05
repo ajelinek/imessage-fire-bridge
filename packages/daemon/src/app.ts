@@ -8,7 +8,9 @@
 // share (alert-gate.ts), (F012) the sender of the queued texts (sender.ts), and (F016) the owner's time zone kept in step
 // with the bridge (owner-timezone.ts). The status is a latest-value snapshot with listeners; the link's open send requests
 // and their changes pass through, and to the sender. F017: the tray popover's panels make their bridge calls through
-// callBridge, as the sync and the sender do.
+// callBridge, as the sync and the sender do. F019: whether every send is paused is held by sendPause (send-pause.ts),
+// read on becoming linked and cleared on leaving; the sender holds every send while it says paused, and resumes on its
+// change to not paused.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -23,6 +25,7 @@ import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, t
 import { LinkedSync } from './linked-sync.js';
 import { failureLine } from './logger.js';
 import { OwnerTimezoneSync } from './owner-timezone.js';
+import { SendPause } from './send-pause.js';
 import { Sender } from './sender.js';
 
 // The status and the options live in their own modules; importers keep taking them from here.
@@ -60,6 +63,8 @@ export class BridgeApp {
   private readonly sender: Sender | undefined;
   // The owner's time zone kept in step with the bridge's while linked (F016), when the options ask for it.
   private readonly ownerTimezone: OwnerTimezoneSync | undefined;
+  /** Whether every send is paused (F019): the app's one owner of it, read by the menu, the sender and the popover. */
+  readonly sendPause: SendPause;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -85,9 +90,14 @@ export class BridgeApp {
     });
     this.messageSync = new LinkedSync({ ...options, alerts, bridgeUrl: options.bridge.baseUrl, syncCall: (request) => this.syncCall(request) });
     const { messageSync, send, logger } = options;
+    this.sendPause = new SendPause({ logger, call: (request) => this.syncCall(request) });
     if (messageSync !== undefined) {
       const { messagesDir } = messageSync;
-      this.sender = new Sender({ ...send, messagesDir, logger, call: (request) => this.syncCall(request), openRequests: () => this.openSendRequests });
+      const pause = { paused: () => this.sendPause.paused === true, onPaused: () => this.sendPause.observe(true) };
+      this.sender = new Sender({ ...send, ...pause, messagesDir, logger, call: (request) => this.syncCall(request), openRequests: () => this.openSendRequests });
+      this.sendPause.onChange((paused) => {
+        if (paused === false) this.sender?.resume();
+      });
     }
     if (options.ownerTimezone !== undefined) this.ownerTimezone = new OwnerTimezoneSync({ ...options.ownerTimezone, logger, call: (request) => this.syncCall(request) });
   }
@@ -457,6 +467,7 @@ export class BridgeApp {
     this.options.logger.info('linked');
     this.connectedAppsSection.load();
     this.messageSync.start();
+    void this.sendPause.refresh();
     this.sender?.start();
     this.ownerTimezone?.start();
   }
@@ -508,8 +519,8 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
-  // Leaving Linked drops the connected-apps view and the access token kept for it, and stops the message sync, the
-  // sender and the owner's time zone sync.
+  // Leaving Linked drops the connected-apps view and the access token kept for it, stops the message sync, the sender and
+  // the owner's time zone sync, and (F019) forgets whether sending is paused.
   private updateStatus(status: AppStatus): void {
     if (status.state !== 'linked') {
       this.connectedAppsSection.clear();
@@ -517,6 +528,7 @@ export class BridgeApp {
       void this.messageSync.stop();
       void this.sender?.stop();
       this.ownerTimezone?.stop();
+      this.sendPause.clear();
     }
     this.latest = status;
     for (const listener of this.listeners) listener(status);

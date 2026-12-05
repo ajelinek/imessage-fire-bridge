@@ -13,7 +13,9 @@
 // in step (settings.setOwnerTimezone). F017 (API 11): pending sends: outbox.listPending lists the open requests with their
 // text, outbox.edit changes a scheduled or queued request's text, recipient or time, and outbox.cancel cancels a
 // scheduled, queued or retry_wait one (the cancelled status); a change its status does not allow is refused with a reason.
-export const API_VERSION = 11;
+// F019 (API 12): pause all sends: settings.sendsPaused reads whether every send is paused, settings.setSendsPaused (the
+// Mac app's only) pauses or resumes, and a claim of a due request answers { claimed: false, paused: true } while paused.
+export const API_VERSION = 12;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API

@@ -281,7 +281,8 @@ test('the MCP tools let an agent send and check a text, and nothing more of the 
   // Then it can send a text (not read-only, safe to retry) and check its status, and none claims or finishes a send.
   const names = tools.map(({ name }) => name);
   expect(names).toEqual(expect.arrayContaining(['send_text', 'send_status']));
-  expect(names.filter((name) => /claim|sending|attempt|finish|mark/i.test(name))).toEqual([]);
+  // (F019's sending_paused only reads whether sending is paused.)
+  expect(names.filter((name) => name !== 'sending_paused' && /claim|sending|attempt|finish|mark/i.test(name))).toEqual([]);
   const sendText = tools.find(({ name }) => name === 'send_text');
   expect(sendText?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true });
   expect(sendText?.description).toMatch(/requestId/);
