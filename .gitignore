@@ -9,3 +9,5 @@ dist/
 # Emulator config and secrets (packages/function/scripts/emulator-env.mjs writes them); never commit.
 .env.*
 .secret.local
+# Agent worktrees (Claude Code isolation).
+.claude/worktrees/
