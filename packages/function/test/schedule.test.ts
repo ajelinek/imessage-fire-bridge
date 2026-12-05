@@ -202,8 +202,8 @@ test('the same requestId with the same recipient, text and sendAt answers the st
   await expect(agentCaller.outbox.create({ requestId: sendNow, to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00` })).rejects.toMatchObject({ code: 'CONFLICT' });
 });
 
-test('the bridge speaks API 10; the Mac app sets the owner\'s zone, keeping the other settings, and later schedules use it; only the Mac app may @TS009', async () => {
-  expect(API_VERSION).toBe(10);
+test('the bridge speaks API 10 or later; the Mac app sets the owner\'s zone, keeping the other settings, and later schedules use it; only the Mac app may @TS009', async () => {
+  expect(API_VERSION).toBeGreaterThanOrEqual(10);
 
   // Given the bridge's settings hold send limits and a sync epoch.
   await writeSendSettings({ maxAttempts: 4, syncEpoch: 3 });

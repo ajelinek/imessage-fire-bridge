@@ -3,8 +3,8 @@
 // choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it (or
 // anything else read from the menu then), whether "Rebuild Cloud Copy…" can be chosen, the "Rebuild Schedule" submenu
 // with its selected choice, the cloud-copy section's lines, whether the rebuild prompt line shows, and the line outside
-// Linked while a rebuild is unfinished; and (F008) the Linked menu's "Attachment Captioning…" item, last in the
-// cloud-copy section.
+// Linked while a rebuild is unfinished; (F008) the Linked menu's "Attachment Captioning…" item, last in the cloud-copy
+// section; and (F017) its "Open Bridge Panel…" item, right after the "Bridge: <host>" line.
 // support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
@@ -26,6 +26,7 @@ const NO_INTENTS: MenuIntents = {
   rebuild: () => {},
   setRebuildSchedule: () => {},
   openCaptioning: () => {},
+  openPopover: () => {},
 };
 /** The "Rebuild Schedule" submenu's choices (F007), in order. */
 export type ScheduleChoice = (typeof SCHEDULE_CHOICES)[number];
@@ -42,6 +43,8 @@ export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = scheduleSubmenu('Off');
 export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
 /** The Linked menu's item that opens the Captioning window (F008), last in the cloud-copy section. */
 export const CAPTIONING_ITEM = 'Attachment Captioning…';
+/** The Linked menu's item that opens the tray popover (F017), right after the "Bridge: <host>" line. */
+export const POPOVER_ITEM = 'Open Bridge Panel…';
 /** The cloud-copy line once the cloud copy is up to date (F007). */
 export const UP_TO_DATE = 'Cloud copy up to date';
 /** The cloud-copy line while a rebuild removes the old copy (F007); a count of documents removed may follow. */
@@ -129,9 +132,10 @@ export function clickMenuItem(item: MenuItemConstructorOptions | undefined): voi
 
 /**
  * Clicks the enabled menu item with this label (given `submenuItem`, that item in its submenu), as the owner would;
- * resolves once the app has acted on it. "Attachment Captioning…" (F008) opens the window the test gives, if any.
+ * resolves once the app has acted on it. "Attachment Captioning…" (F008) and "Open Bridge Panel…" (F017) open the window
+ * the test gives, if any.
  */
-export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string, captioningWindow?: { open(): void }): Promise<void> {
+export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string, window?: { open(): void }): Promise<void> {
   const actions: Promise<void>[] = [];
   const { items } = currentMenu(app, {
     ...NO_INTENTS,
@@ -142,7 +146,8 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
     revoke: (connected) => actions.push(app.revoke(connected)),
     rebuild: () => actions.push(app.rebuild()),
     setRebuildSchedule: (schedule) => app.rebuildSchedule?.choose(schedule),
-    openCaptioning: () => captioningWindow?.open(),
+    openCaptioning: () => window?.open(),
+    openPopover: () => window?.open(),
   });
   const item = enabledItem(items, label);
   clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
@@ -174,14 +179,14 @@ export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number
 }
 
 /**
- * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", a separator, the cloud-copy section
- * while the cloud copy is up to date (F007), a separator, "Connected Apps", these section rows, a separator and "Quit
- * iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
+ * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", "Open Bridge Panel…" (F017), a
+ * separator, the cloud-copy section while the cloud copy is up to date (F007), a separator, "Connected Apps", these
+ * section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
  */
 export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
   const separator = ['(separator)', undefined];
   const cloudCopy = UP_TO_DATE_LINES.map(({ line, canBeChosen }) => [line, canBeChosen]);
-  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], separator, ...cloudCopy, separator, ['Connected Apps', false]];
+  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], [POPOVER_ITEM, true], separator, ...cloudCopy, separator, ['Connected Apps', false]];
   const lines = [...header, ...sectionRows, separator, ['Quit iMessage Fire Bridge', true]];
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }

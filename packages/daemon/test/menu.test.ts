@@ -1,7 +1,8 @@
 // F003 TSM004: the menu-bar menu for each state. The menu is pure (menu.ts), so each state's menu is built
 // directly from its status, with recording intents standing in for main.ts's Electron wiring. F004's Connected Apps
 // section and (F007, Q-S1 A) the cloud-copy section, with the cloud copy up to date, are in each Linked menu; outside
-// Linked, only an unfinished rebuild adds a line (F007 TS014).
+// Linked, only an unfinished rebuild adds a line (F007 TS014). F017: each Linked menu offers "Open Bridge Panel…" right
+// after the "Bridge: <host>" line.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
@@ -10,15 +11,16 @@ import type { AppStatus } from '../src/app.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
 import type { ConnectedAppsView } from '../src/connected-apps.js';
 import type { CloudCopyView } from '../src/history-state.js';
-import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, RESUMES_WHEN_LINKED, UP_TO_DATE_LINES, type MenuLine } from './support.js';
+import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, POPOVER_ITEM, RESUMES_WHEN_LINKED, UP_TO_DATE_LINES, type MenuLine } from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
 // The template icon's canvas is 18pt: 18 px at @1x, 36 px at @2x.
 const ICON_CANVAS_PT = 18;
-// The cloud copy up to date (F007), and the cloud-copy section's lines the Linked menu then shows, after a separator.
+// The cloud copy up to date (F007), and the lines the Linked menu then shows after "Bridge: <host>": "Open Bridge
+// Panel…" (F017), then a separator and the cloud-copy section.
 const UP_TO_DATE: CloudCopyView = { kind: 'upToDate' };
-const CLOUD_COPY_LINES = [{ line: '(separator)' }, ...UP_TO_DATE_LINES];
+const LINKED_LINES = [{ line: POPOVER_ITEM, canBeChosen: true }, { line: '(separator)' }, ...UP_TO_DATE_LINES];
 
 test.each([
   {
@@ -63,7 +65,7 @@ test.each([
   },
 );
 
-test('the menu for the "Linked" state names the bridge and offers no action besides Quit @TS008 @happyPath', async () => {
+test('the menu for the "Linked" state names the bridge and offers no action besides the panel and Quit @TS008 @happyPath', async () => {
   // Given the app is in the "Linked" state for the emulator build, linked to the emulator bridge's host, with the cloud
   // copy up to date.
   const { intents, chosen } = recordingIntents();
@@ -73,12 +75,13 @@ test('the menu for the "Linked" state names the bridge and offers no action besi
   // Then the first line reads "Linked" and the second names the bridge, and neither can be chosen.
   expect(items[0]).toMatchObject({ label: 'Linked', enabled: false });
   expect(items[1]).toMatchObject({ label: `Bridge: ${LINKED_HOST}`, enabled: false });
-  // And besides the cloud-copy section (F007) and the Connected Apps section (F004) the menu offers no action other
-  // than Quit with the shortcut ⌘Q, after a separator.
-  expect(menuLines(items.slice(2, -2))).toEqual(CLOUD_COPY_LINES);
+  // And besides "Open Bridge Panel…" (F017), which opens the tray popover, the cloud-copy section (F007) and the
+  // Connected Apps section (F004) the menu offers no action other than Quit with the shortcut ⌘Q, after a separator.
+  expect(menuLines(items.slice(2, -2))).toEqual(LINKED_LINES);
+  clickMenuItem(items[2]);
   expectSeparatorThenQuit(items.slice(-2));
   clickMenuItem(items.at(-1));
-  expect(chosen).toEqual(['quit']);
+  expect(chosen).toEqual(['openPopover', 'quit']);
   // And the menu-bar tooltip reads "iMessage Fire Bridge: Linked".
   expect(tooltip).toBe('iMessage Fire Bridge: Linked');
   // And the menu-bar icon is the solid envelope.
@@ -184,12 +187,12 @@ test.each([
     const { intents } = recordingIntents();
     const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, intents, { view, nowMs: Date.now(), ...MENU_DATES }, UP_TO_DATE);
 
-    // Then after the status and detail lines comes the cloud-copy section (F007), then a separator, the "Connected
-    // Apps" label, the state's line, then Quit.
+    // Then after the status and detail lines come "Open Bridge Panel…" (F017) and the cloud-copy section (F007), then a
+    // separator, the "Connected Apps" label, the state's line, then Quit.
     expect(menuLines(items)).toEqual([
       { line: 'Linked', canBeChosen: false },
       { line: `Bridge: ${LINKED_HOST}`, canBeChosen: false },
-      ...CLOUD_COPY_LINES,
+      ...LINKED_LINES,
       { line: '(separator)' },
       { line: 'Connected Apps', canBeChosen: false },
       ...rows.map((line) => ({ line, canBeChosen: false })),
@@ -208,10 +211,10 @@ test('a refresh that fails keeps the listed apps, then says it couldn\'t refresh
   // When the owner opens the menu (with the cloud copy up to date).
   const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, recordingIntents().intents, { view, nowMs, ...MENU_DATES }, UP_TO_DATE);
 
-  // Then, after the cloud-copy section (F007) and a separator, the app's row is still there, with its submenu, and a
+  // Then, after "Open Bridge Panel…" (F017), the cloud-copy section (F007) and a separator, the app's row is still there, with its submenu, and a
   // line that cannot be chosen says the refresh failed.
-  expect(menuLines(items).slice(2, 2 + CLOUD_COPY_LINES.length)).toEqual(CLOUD_COPY_LINES);
-  expect(menuLines(items).slice(3 + CLOUD_COPY_LINES.length, -2)).toEqual([
+  expect(menuLines(items).slice(2, 2 + LINKED_LINES.length)).toEqual(LINKED_LINES);
+  expect(menuLines(items).slice(3 + LINKED_LINES.length, -2)).toEqual([
     { line: 'Connected Apps', canBeChosen: false },
     {
       line: 'Claude — used 3 hours ago',
@@ -292,6 +295,7 @@ function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)
     rebuild: () => chosen.push('rebuild'),
     setRebuildSchedule: () => chosen.push('setRebuildSchedule'),
     openCaptioning: () => chosen.push('openCaptioning'),
+    openPopover: () => chosen.push('openPopover'),
   };
   return { intents, chosen };
 }

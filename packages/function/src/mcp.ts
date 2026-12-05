@@ -7,7 +7,10 @@
 // search_messages and search_chats, the same way. F011 adds messages_since: the messages stored since an opaque cursor.
 // F012 adds send_text and send_status: an agent queues a text (the Mac app sends it) and checks it, through the outbox
 // procedures; nothing here claims or finishes a send, which only the Mac app does. F016: send_text schedules a text with
-// an optional sendAt (a local time, in the owner's zone unless it names one), and send_status shows when it goes.
+// an optional sendAt (a local time, in the owner's zone unless it names one), and send_status shows when it goes. F017
+// adds list_pending_sends, edit_send and cancel_send: an agent reviews the open requests (with their text), edits one
+// while it is scheduled or queued, and cancels one while it is scheduled, queued or retry_wait; a refusal is a normal
+// result (changed: false, with a reason and a message), not a tool error.
 import { randomUUID } from 'node:crypto';
 import {
   createMcpHandler,
@@ -24,7 +27,9 @@ import {
   appRouter,
   contextOf,
   createSendFields,
+  editSendFields,
   listChatsInput,
+  listPendingInput,
   messagesSinceInput,
   readThreadInput,
   searchChatsInput,
@@ -44,6 +49,11 @@ const READ_ERRORS: ToolErrors = {
   failed: 'The bridge could not read your messages. Try again.',
 };
 const READ_ONLY: ToolAnnotations = { readOnlyHint: true };
+const NO_REQUEST = 'No send request with that requestId.';
+// What send_text and edit_send answer when a sendAt has no zone to be read in.
+const NO_OWNER_TIMEZONE = "The owner's time zone is not known yet. Pass `timezone` (an IANA zone, e.g. America/Chicago) with sendAt.";
+// The pending-send tools change a request in place: safe to repeat, and reaching the owner's Mac.
+const CHANGES_A_SEND: ToolAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true };
 
 // The read tools (F009-F011): each read-only, calling its read procedure.
 const READ_TOOLS: ((server: McpServer) => void)[] = [
@@ -141,7 +151,7 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
         known: {
           CONFLICT: 'A send request with that requestId already exists with another recipient, text or sendAt. Use a new requestId.',
           BAD_REQUEST: INVALID_INPUT,
-          PRECONDITION_FAILED: "The owner's time zone is not known yet. Pass `timezone` (an IANA zone, e.g. America/Chicago) with sendAt.",
+          PRECONDITION_FAILED: NO_OWNER_TIMEZONE,
         },
         failed: 'The bridge could not queue your text. Try again.',
       },
@@ -153,14 +163,67 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
       title: 'Send status',
       description:
         'Gives where a send_text request is: scheduled (waiting for its sendAt), queued, claimed or sending (the Mac has ' +
-        'it), retry_wait (an attempt failed, for a reason; it is tried again at nextAttemptAt), sent, delivered, or failed ' +
-        'with a reason; when it is scheduled for (sendAt in UTC, localSendAt in its timezone, all null when it was sent ' +
+        'it), retry_wait (an attempt failed, for a reason; it is tried again at nextAttemptAt), sent, delivered, failed ' +
+        'with a reason, or cancelled (by cancel_send); when it is scheduled for (sendAt in UTC, localSendAt in its timezone, all null when it was sent ' +
         'at once), its sent and delivered times, and each attempt to send it (its service, method and result). Never its text.',
       inputSchema: sendRequestInput,
     },
     (caller, input) => caller.outbox.status(input),
     {
-      errors: { known: { NOT_FOUND: 'No send request with that requestId.', BAD_REQUEST: INVALID_INPUT }, failed: 'The bridge could not read the send status. Try again.' },
+      errors: { known: { NOT_FOUND: NO_REQUEST, BAD_REQUEST: INVALID_INPUT }, failed: 'The bridge could not read the send status. Try again.' },
+    },
+  ),
+  toolOf(
+    'list_pending_sends',
+    {
+      title: 'List pending sends',
+      description:
+        "Lists the owner's send requests that are not finished yet (scheduled, queued, claimed, sending, retry_wait), the " +
+        "one going out soonest first (by sendAt, nextAttemptAt, or else when it was created): each one's requestId, `to`, " +
+        'text, status, who created it, attempts count, last reason, nextAttemptAt, its schedule (sendAt in UTC, localSendAt ' +
+        'and timezone; all null to send now), and whether edit_send (canEdit) and cancel_send (canCancel) may change it ' +
+        'now. Gives at most `limit` (1-100, default 50); hasMore is true when more are pending.',
+      inputSchema: listPendingInput,
+    },
+    (caller, input) => caller.outbox.listPending(input),
+    { errors: { known: { BAD_REQUEST: INVALID_INPUT }, failed: 'The bridge could not list the pending sends. Try again.' } },
+  ),
+  toolOf(
+    'edit_send',
+    {
+      title: 'Edit a pending send',
+      description:
+        'Changes a send request that is still scheduled or queued: pass its `requestId` and any of `to` (as send_text takes ' +
+        'it), `text`, and `sendAt` (a local date and time with no offset, read in `timezone` if given, else the zone the ' +
+        "request was scheduled in, else the owner's; null sends it now). A sendAt still ahead makes it scheduled, one now " +
+        'or past queues it. Answers changed: true with the request as list_pending_sends shows it. Once the Mac is sending ' +
+        'it, it has finished, or it waits to retry, nothing changes: the answer is changed: false with its status, a ' +
+        '`reason` and a `message` saying why.',
+      inputSchema: editSendFields,
+    },
+    (caller, input) => caller.outbox.edit(input),
+    {
+      annotations: CHANGES_A_SEND,
+      errors: {
+        known: { NOT_FOUND: NO_REQUEST, BAD_REQUEST: INVALID_INPUT, PRECONDITION_FAILED: NO_OWNER_TIMEZONE },
+        failed: 'The bridge could not edit the send. Try again.',
+      },
+    },
+  ),
+  toolOf(
+    'cancel_send',
+    {
+      title: 'Cancel a pending send',
+      description:
+        'Cancels a send request that is scheduled, queued or waiting to retry (retry_wait), so the Mac never sends it: ' +
+        'answers changed: true and status cancelled. Once the Mac is sending it (claimed, sending), or it has finished, ' +
+        'it cannot be cancelled: the answer is changed: false with its status, a `reason` and a `message` saying why.',
+      inputSchema: sendRequestInput,
+    },
+    (caller, input) => caller.outbox.cancel(input),
+    {
+      annotations: CHANGES_A_SEND,
+      errors: { known: { NOT_FOUND: NO_REQUEST, BAD_REQUEST: INVALID_INPUT }, failed: 'The bridge could not cancel the send. Try again.' },
     },
   ),
 ];

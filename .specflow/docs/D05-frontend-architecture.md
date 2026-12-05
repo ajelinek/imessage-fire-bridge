@@ -1,6 +1,6 @@
 # D05 — Frontend Architecture
 
-**Last updated**: 2026-11-30
+**Last updated**: 2026-12-05
 **Inputs**: [D01](D01-project-overview.md), [D02](D02-system-architecture.md), [D04](D04-backend-architecture.md), spikes F000 (Electron echo app, `spike/src/electron`) and F001 (OAuth, `spike/src/scripts/oauth-daemon.ts`)
 **Scope**: The two user-facing surfaces: the Electron menu-bar app and the `/authorize` sign-in page the function serves. AI clients (Claude and others) are external; their contract is D04. Visual direction (D06) and the page inventory (D07) don't exist yet. Spike code shows the patterns; everything not marked **Proven** is proposed.
 
@@ -11,7 +11,14 @@
 - **Menu-bar app (Electron)**:
   - The main process is the daemon (D02). It does all network, Firebase, Keychain, `chat.db` and AppleScript work.
   - The renderer only displays state and sends user intents. It gets them through a `contextBridge` API in the preload script, with `contextIsolation: true` and `nodeIntegration: false`. **Proven** in the F000 echo app.
-  - The window is a tray popover, not a routed app. There is no client-side router. In F003 the native tray menu (Electron `Tray` + `Menu`, no window) is the whole status and action surface; the tray popover arrives with the first feature that needs a form, fed by the same main-side snapshot store, and the §5 window accessibility baseline and §6 IPC-replay tests apply from that window on.
+  - The window is a tray popover, not a routed app. There is no client-side router. In F003 the native tray menu (Electron `Tray` + `Menu`, no window) is the whole status and action surface; F008 added a small Captioning window.
+  - **Tray popover (built, F017)**: a frameless 520x580 window under the tray icon, opened by the Linked menu's "Open Bridge Panel…" (right after the "Bridge: <host>" line), hidden when it loses focus or on Escape, its page kept while hidden. It hosts panels; the first is Pending Sends (F017). The structure is flat, beside the Captioning window's:
+    - `src/popover-window.ts`: the main-side controller (no Electron in it; `main.ts` gives it the real window and `ipcMain`). It keeps the latest snapshot of each panel's channel, replays every channel on each page load, handles each panel's intents once, and refuses any intent from another sender (or whose handler fails) with a fixed answer.
+    - `src/<panel>-panel.ts` (F017: `src/pending-sends-panel.ts`): one module per panel, exporting a `PopoverPanel` (snapshot channel, intent handlers, `start(publish)`, `opened()`) and its channel constants. Pending Sends refetches the bridge's own list (`outbox.listPending`) on open, on every outbox change and on becoming linked, and sends edits and cancels through `BridgeApp.callBridge`.
+    - `src/popover-preload.cts`: the sandboxed preload, with a `PANELS` table of each panel's channels.
+    - `renderer/popover.html`, `popover.css`, `popover.js`: the shell (toolbar of panel tabs, the selected panel, a shared `role="status"` footer); `renderer/panels/<id>.js` and `.css`: each panel's own page code.
+    - **Registration seam for a later panel**: (1) `src/<panel>-panel.ts` exporting its `PopoverPanel` and channel constants; (2) one entry in `main.ts`'s popover `panels` array; (3) one entry in `popover-preload.cts`'s `PANELS` table; (4) `renderer/panels/<id>.js` (+ `.css`) and one `<script src="panels/<id>.js" defer>` line in `renderer/popover.html`; (5) its own tests. No other shared file changes.
+  - Both windows share one hardening helper in `main.ts`: `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `will-navigate` prevented, `window.open` denied, and a page CSP of `default-src 'none'; script-src 'self'; style-src 'self'`.
 - **`/authorize` page (function-served)**:
   - Server-rendered HTML from `oauth.ts` (D04), with one inline module script.
   - It loads the Firebase Auth JS SDK from the gstatic CDN, at the version pinned in `web-config.ts`, runs the Google popup, and posts the ID token to `/authorize-complete`. **Proven** (F001).
@@ -47,7 +54,7 @@ packages/
 
 ### Preload (`daemon/src/preload`)
 
-- **Responsibility**: A small, typed bridge: `on<Channel>(callback)` for state and one function per user intent.
+- **Responsibility**: A small, typed bridge: `on<Channel>(callback)` for state and one function per user intent. The popover's preload (F017) exposes `window.popover.<panel>.onSnapshot(callback)` and one function per intent per panel (Pending Sends: `edit`, `cancel`, `refresh`), plus the shell's `window.popover.hide()`. A sandboxed preload can require no app module, so it names each panel's channels again; `test/popover-window.test.ts` checks they match the panel module's.
 - **Boundary**: Exposes no `ipcRenderer`, Node API or secrets to the page.
 
 ### Renderer (`daemon/src/renderer`)
@@ -111,18 +118,19 @@ packages/
 
 - **Styling**:
   - Both surfaces are small and plain. The spike uses inline styles, which is fine for the `/authorize` page because it stays a single self-contained page.
-  - Renderer styling waits for D06.
+  - **Tray popover, "Settings Pane" (F017, decided 2026-12-05)**: modeled on macOS System Settings. A fixed 64px toolbar of icon tabs (an inline 20px SVG glyph over an 11px label, at least 52px wide, wrapping only when too many), the selected panel's body (the only part that scrolls), and a 32px status footer. Rows sit in a grouped inset list; editing opens a modal sheet (`<dialog>`), and a destructive change asks first in an alert-style dialog whose default is the safe choice. Status marks are a shape plus a word, never colour alone, and "Loading…" shows only after 300 ms. An unsaved edit draft is kept per request until it is saved or the request leaves the list, whatever closes the sheet; a live update never re-renders or closes an open dialog, and instead disables its action with a notice. Tokens reuse the Captioning window's values (`--text`, `--muted`, `--border`, `--focus` as `--accent`, `--error`) and add `--window-bg`, `--group-bg`, `--separator`, `--tab-selected`, `--warning`, `--success` and `--backdrop`, in light and dark.
 - **Accessibility**: Not confirmed as a target. As a baseline:
   - Semantic controls.
   - A `role="status"` region for sign-in and status messages (as the `/authorize` page does).
   - Full keyboard use of the tray window.
   - Visible focus.
+  - Tray popover (F017): the tablist is one tab stop (arrows, Home and End; Cmd+1 to Cmd+8 select a tab); every field has a label; Enter submits the sheet and Cmd+Enter saves from the message field; Escape closes the open dialog (keeping its draft) or else hides the window; focus returns to the button that opened a dialog, or to the panel heading when its row is gone.
 
 ## 6. Frontend Verification
 
 - **Main-process logic**:
   - **Tool / method**: Vitest with fakes for Keychain, tRPC and Firestore (D02).
-  - **Scope**: Token refresh and the `invalid_grant` path, the `/firebase-token` exchange, listener resubscribe, and IPC snapshot replay.
+  - **Scope**: Token refresh and the `invalid_grant` path, the `/firebase-token` exchange, listener resubscribe, and IPC snapshot replay (F017: `packages/daemon/test/popover-window.test.ts` covers the popover's replay on every page load and its intent routing; `packages/daemon/test/pending-sends-panel.test.ts` covers the Pending Sends panel end to end on the emulator bridge).
 - **OAuth flow end to end**:
   - **Tool / method**: The emulator suite through the Hosting emulator (`spike/test/oauth.test.ts`), plus a manual production run of the daemon CLI or app with Claude.ai (D04).
   - **Scope**: Discovery, registration, PKCE, refresh, and the consent page with real Google sign-in.
@@ -132,7 +140,7 @@ packages/
 
 ## 7. Open Questions
 
-- [ ] **Renderer framework**: Plain HTML and TypeScript, as in the echo app, or a small framework once the tray UI grows (send lists, trusted-list editor). Decide in D06 and D07, when the screens are known.
+- [x] **Renderer framework** (F017, 2026-12-05): plain HTML and plain JS with no build step, as F008's Captioning window. Each popover panel is one classic deferred script (an IIFE) that registers on the one shared registry the shell defines (`window.Popover.addPanel`), with panel-prefixed CSS classes and no other globals. No new dependency and no second browser tsconfig; main re-checks every intent, so typed renderer code would buy little.
 - [x] **Keychain library** (F003, 2026-11-30): The built-in `/usr/bin/security` tool through stdin, with a hex-encoded value. No new dependency, and it adapts the spike code. Accepted risk: the item's ACL trusts `/usr/bin/security`, so any same-user process can read it through that tool without a prompt. Narrowing it with `-T <app path>` would bring back a prompt after every rebuild.
 - [ ] **Daemon registration**: DCR, the default, or a CIMD document hosted on the owner's Hosting site. DCR is proven for the daemon. The function's CIMD path is proven with Claude.ai, but the daemon's `--cimd` run hasn't happened yet. CIMD avoids a DCR record per install, but ties the client to the deployed site.
 - [ ] **Custom claim across refresh**: Confirm with a run longer than an hour that the `owner` claim survives the Firebase ID-token refresh (F000 check).

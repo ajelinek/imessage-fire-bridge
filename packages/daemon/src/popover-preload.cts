@@ -1,0 +1,35 @@
+// The tray popover's preload (F017), CommonJS (.cts) because a sandboxed preload cannot be an ES module, as
+// captioning-preload.cts is. From its PANELS table it exposes, per panel, only typed functions to the page (contextBridge,
+// with context isolation): window.popover.<panel>.onSnapshot(callback), which gets each snapshot main sends on the
+// panel's channel, and one function per intent, which sends the page's input and resolves with main's answer; and the
+// shell's window.popover.hide(), which asks main to hide the popover (Escape with no dialog open). No ipcRenderer, no
+// channel the page can name, no Node. A sandboxed preload can require no module of the app's, so each panel's channels
+// are named again here, as its main-side module names them (a test checks they match). A later panel adds one entry.
+import electron = require('electron');
+
+const { contextBridge, ipcRenderer } = electron;
+
+/** A panel's channels: the one its snapshots come on, and one per intent, by the name the page calls it with. */
+type PanelChannels = { snapshot: string; intents: Readonly<Record<string, string>> };
+
+const PANELS: Readonly<Record<string, PanelChannels>> = {
+  pendingSends: { snapshot: 'pending-sends:snapshot', intents: { edit: 'pending-sends:edit', cancel: 'pending-sends:cancel', refresh: 'pending-sends:refresh' } },
+};
+// The shell's own channel: hide the popover.
+const HIDE_CHANNEL = 'popover:hide';
+
+/** A panel's functions for the page: its snapshots, and its intents, each answered by main. */
+function panelApi({ snapshot, intents }: PanelChannels): Record<string, (input: unknown) => unknown> {
+  const api: Record<string, (input: unknown) => unknown> = {
+    onSnapshot: (callback: unknown): void => {
+      if (typeof callback === 'function') ipcRenderer.on(snapshot, (_event, value: unknown) => callback(value));
+    },
+  };
+  for (const [name, channel] of Object.entries(intents)) api[name] = (input: unknown): Promise<unknown> => ipcRenderer.invoke(channel, input);
+  return api;
+}
+
+contextBridge.exposeInMainWorld('popover', {
+  ...Object.fromEntries(Object.entries(PANELS).map(([panel, channels]) => [panel, panelApi(channels)])),
+  hide: (): void => ipcRenderer.send(HIDE_CHANNEL),
+});

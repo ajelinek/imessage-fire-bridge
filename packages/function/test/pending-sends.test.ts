@@ -1,0 +1,340 @@
+// F017 (bridge side): review, edit and cancel pending sends. An agent lists the open send requests (scheduled, queued,
+// claimed, sending, retry_wait), oldest due first, with their text (list_pending_sends); edits a request's text,
+// recipient or time only while it is scheduled or queued (edit_send); and cancels one while it is scheduled, queued or
+// in retry_wait, never once the Mac is sending it (cancel_send). Every other change is refused as a normal answer
+// (changed:false, its reason and a message that quotes no input), and changes nothing. The Mac app's calls are made here
+// as it makes them (createCaller), as are its claims of an edited or cancelled request. TS001-TS008.
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { API_VERSION, textHash } from '../src/api-contract.js';
+import { localOfInstant } from '../src/local-time.js';
+import { UNTRUSTED_NOTICE } from '../src/mcp.js';
+import { appRouter } from '../src/router.js';
+import {
+  clearCloudCopy,
+  clearOutbox,
+  collectionDocuments,
+  connectAsOwner,
+  type Connection,
+  deleteDocuments,
+  type FirestoreFields,
+  outboxDocuments,
+  readToolAs,
+  seedCloudCopy,
+  toolResultAs,
+  toolText,
+  writeFirestoreDocument,
+} from './support.js';
+
+const TEXT = 'Pick up the cake at 5';
+const NEW_TEXT = 'Pick up the cake at 6 instead';
+const PHONE = '+15551234567';
+const OTHER_PHONE = '+15559876543';
+const GROUP = 'iMessage;+;chat-book-club';
+const CHICAGO = 'America/Chicago';
+const LONDON = 'Europe/London';
+const NEW_YORK = 'America/New_York';
+// Januaries two and three years ahead, whatever year the suite runs in: Chicago keeps CST (UTC-6), London GMT (UTC+0).
+const AHEAD_YEAR = new Date().getUTCFullYear() + 2;
+const AHEAD = `${AHEAD_YEAR}-01-15`;
+const LATER = `${AHEAD_YEAR + 1}-01-15`;
+// How far ahead an edit moves a send it then sees claimed, and how long past that the Mac app claims it.
+const SOON_MS = 2_500;
+const PAST_DUE_MS = 300;
+const ATTEMPT = { service: 'iMessage', method: 'chat', at: Date.now(), result: 'no_match' } as const;
+
+type Pending = Record<string, unknown>;
+
+// The client that queues each test's texts, and the Mac app.
+const CREATOR = 'connector';
+const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
+const agentCaller = appRouter.createCaller({ uid: 'owner', clientId: CREATOR, macApp: false });
+
+let agent: Connection;
+
+beforeAll(async () => {
+  agent = await connectAsOwner();
+});
+
+beforeEach(clearAll);
+afterAll(clearAll);
+
+test('an agent lists the pending and scheduled sends, oldest due first, with their text and what may be changed @TS001 @happyPath', async () => {
+  // Given one waiting to retry (created first, so only its next attempt puts it after the others), a queued send, a
+  // claimed one, two scheduled (different zones, one later), and finished ones (sent, failed, cancelled).
+  await writeOwnerTimezone(CHICAGO);
+  const waiting = await retryWait();
+  const queued = await queue();
+  const claimed = await inStatus('claimed');
+  const later = await queue({ sendAt: `${LATER}T09:00`, timezone: LONDON });
+  const sooner = await queue({ sendAt: `${AHEAD}T09:00` });
+  for (const status of ['sent', 'failed', 'cancelled']) await inStatus(status);
+
+  // When the agent lists the pending sends.
+  const listed = await readToolAs(agent, 'list_pending_sends', {});
+
+  // Then only the five open ones are listed, oldest due first: the queued and claimed ones by when they were created,
+  // the retry by its next attempt, and the scheduled ones by their sendAt.
+  const sends = listed['sends'] as Pending[];
+  expect(sends.map(({ requestId }) => requestId)).toEqual([queued, claimed, waiting, sooner, later]);
+  expect(listed).toMatchObject({ notice: UNTRUSTED_NOTICE, hasMore: false });
+  // And each carries its recipient, text, status, creator, attempt count and schedule, and what may be done to it.
+  const [queuedSend, claimedSend, waitingSend, soonerSend, laterSend] = sends;
+  const common = { to: PHONE, text: TEXT, createdBy: CREATOR, createdAt: expect.any(String), updatedAt: expect.any(String) };
+  expect(queuedSend).toEqual({
+    ...common,
+    requestId: queued,
+    status: 'queued',
+    attempts: 0,
+    reason: null,
+    nextAttemptAt: null,
+    sendAt: null,
+    localSendAt: null,
+    timezone: null,
+    canEdit: true,
+    canCancel: true,
+  });
+  expect(claimedSend).toMatchObject({ status: 'claimed', canEdit: false, canCancel: false });
+  expect(waitingSend).toMatchObject({ ...common, status: 'retry_wait', attempts: 1, reason: 'no_match', nextAttemptAt: expect.any(String), canEdit: false, canCancel: true });
+  expect(soonerSend).toMatchObject({ status: 'scheduled', sendAt: `${AHEAD}T15:00:00.000Z`, localSendAt: `${AHEAD}T09:00:00`, timezone: CHICAGO, canEdit: true, canCancel: true });
+  expect(laterSend).toMatchObject({ status: 'scheduled', sendAt: `${LATER}T09:00:00.000Z`, localSendAt: `${LATER}T09:00:00`, timezone: LONDON });
+
+  // When the agent asks for fewer than there are, it gets that many, oldest due first, and hasMore.
+  const page = await readToolAs(agent, 'list_pending_sends', { limit: 2 });
+  expect((page['sends'] as Pending[]).map(({ requestId }) => requestId)).toEqual([queued, claimed]);
+  expect(page['hasMore']).toBe(true);
+});
+
+test('an agent edits a scheduled send\'s text, recipient and time, read in the request\'s own zone, and the Mac sends the edit @TS002 @happyPath', { timeout: 30_000 }, async () => {
+  // Given the owner's zone is Chicago, and a send scheduled in London time.
+  await writeOwnerTimezone(CHICAGO);
+  const requestId = await queue({ sendAt: `${AHEAD}T09:00`, timezone: LONDON });
+
+  // When the agent edits its text, its recipient (a phone number in another form) and its time, naming no zone.
+  const edited = await readToolAs(agent, 'edit_send', { requestId, text: NEW_TEXT, to: '(555) 987-6543', sendAt: `${AHEAD}T10:30` });
+
+  // Then it is changed: the recipient normalized, the text new, the time read in London (the request's zone), still
+  // scheduled.
+  expect(edited).toMatchObject({
+    changed: true,
+    send: { requestId, to: OTHER_PHONE, text: NEW_TEXT, status: 'scheduled', sendAt: `${AHEAD}T10:30:00.000Z`, localSendAt: `${AHEAD}T10:30:00`, timezone: LONDON, canEdit: true },
+  });
+  // And the stored request has the new hash, and who edited it and when.
+  expect(await storedFields(requestId)).toMatchObject({
+    to: { stringValue: OTHER_PHONE },
+    textHash: { stringValue: await textHash(NEW_TEXT) },
+    editedBy: { stringValue: agent.clientId },
+    editedAt: { timestampValue: expect.any(String) },
+    createdBy: { stringValue: CREATOR },
+  });
+  // And send_status shows the new time.
+  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ status: 'scheduled', sendAt: `${AHEAD}T10:30:00.000Z`, localSendAt: `${AHEAD}T10:30:00` });
+
+  // When it is edited to go a moment from now, and the Mac app claims it once due.
+  const soon = localOfInstant(Date.now() + SOON_MS, LONDON);
+  expect(await readToolAs(agent, 'edit_send', { requestId, sendAt: soon })).toMatchObject({ changed: true, send: { status: 'scheduled', localSendAt: soon } });
+  await delay(SOON_MS + PAST_DUE_MS);
+
+  // Then the claim answers the new text, recipient and hash.
+  expect(await mac.outbox.claim({ requestId })).toMatchObject({ claimed: true, to: OTHER_PHONE, text: NEW_TEXT, textHash: await textHash(NEW_TEXT) });
+});
+
+test('editing the time moves a send between scheduled and queued; editing only the text keeps its schedule @TS003', async () => {
+  await writeOwnerTimezone(CHICAGO);
+
+  // A scheduled send edited to send now is queued and claimable at once.
+  const toNow = await queue({ sendAt: `${AHEAD}T09:00` });
+  expect(await agentCaller.outbox.edit({ requestId: toNow, sendAt: null })).toMatchObject({ changed: true, send: { status: 'queued', sendAt: null, timezone: null } });
+  expect(await mac.outbox.claim({ requestId: toNow })).toMatchObject({ claimed: true });
+
+  // A scheduled send edited to a past local time is queued too.
+  const toPast = await queue({ sendAt: `${AHEAD}T09:00` });
+  expect(await agentCaller.outbox.edit({ requestId: toPast, sendAt: '2025-01-15T09:00' })).toMatchObject({ changed: true, send: { status: 'queued', localSendAt: '2025-01-15T09:00:00' } });
+
+  // A queued send edited to a future time is scheduled, in the zone given, else the owner's; no claim takes it.
+  const toZone = await queue();
+  expect(await agentCaller.outbox.edit({ requestId: toZone, sendAt: `${AHEAD}T09:00`, timezone: NEW_YORK })).toMatchObject({ changed: true, send: { status: 'scheduled', timezone: NEW_YORK } });
+  const toOwner = await queue();
+  expect(await agentCaller.outbox.edit({ requestId: toOwner, sendAt: `${AHEAD}T09:00` })).toMatchObject({ changed: true, send: { status: 'scheduled', timezone: CHICAGO, sendAt: `${AHEAD}T15:00:00.000Z` } });
+  expect(await mac.outbox.claim({ requestId: toOwner })).toEqual({ claimed: false });
+
+  // Editing only a scheduled send's text keeps its schedule and status.
+  const textOnly = await queue({ sendAt: `${AHEAD}T09:00` });
+  expect(await agentCaller.outbox.edit({ requestId: textOnly, text: NEW_TEXT })).toMatchObject({ changed: true, send: { status: 'scheduled', text: NEW_TEXT, sendAt: `${AHEAD}T15:00:00.000Z`, timezone: CHICAGO } });
+
+  // A sendAt with no zone anywhere (none given, none on the request, none for the owner) is the precondition tool error.
+  await deleteDocuments(await collectionDocuments('system'));
+  const noZone = await queue();
+  const refused = await toolResultAs(agent, 'edit_send', { requestId: noZone, sendAt: `${AHEAD}T09:00` });
+  expect(refused.isError).toBe(true);
+  expect(toolText(refused)).toContain('timezone');
+  expect(await storedFields(noZone)).toMatchObject({ status: { stringValue: 'queued' }, sendAt: { nullValue: null } });
+});
+
+test.each([
+  { status: 'retry_wait', reason: 'waiting_to_retry', cause: /retry/i },
+  { status: 'claimed', reason: 'already_sending', cause: /sending/i },
+  { status: 'sending', reason: 'already_sending', cause: /sending/i },
+  { status: 'sent', reason: 'already_sent', cause: /sent/i },
+  { status: 'delivered', reason: 'already_sent', cause: /sent/i },
+  { status: 'failed', reason: 'already_failed', cause: /failed/i },
+  { status: 'cancelled', reason: 'already_cancelled', cause: /cancelled/i },
+])('a $status send cannot be edited: changed:false, $reason, and nothing changes @TS004 @errorPath', async ({ status, reason, cause }) => {
+  // Given a send in that status.
+  const requestId = await inStatus(status);
+  const before = await storedFields(requestId);
+
+  // When the agent edits its text, recipient and time.
+  const refused = await readToolAs(agent, 'edit_send', { requestId, text: NEW_TEXT, to: OTHER_PHONE, sendAt: null });
+
+  // Then it is refused with its status, the reason and a message naming the cause, quoting no input.
+  expect(refused).toMatchObject({ changed: false, requestId, status, reason, message: expect.stringMatching(cause) });
+  expect(String(refused['message'])).toMatch(/edit/i);
+  expect(String(refused['message'])).not.toContain(NEW_TEXT);
+  // And the stored request is unchanged.
+  expect(await storedFields(requestId)).toEqual(before);
+});
+
+test('bad edits change nothing: an invalid recipient, an unknown chat, an unknown request, or bad input @TS005 @errorPath', async () => {
+  await writeOwnerTimezone(CHICAGO);
+  await seedCloudCopy({ [GROUP]: { service: 'iMessage', isGroup: true, displayName: 'Book Club', participants: [], lastMessageAt: new Date() } }, {});
+  const requestId = await queue({ sendAt: `${AHEAD}T09:00` });
+  const before = await storedFields(requestId);
+
+  // A recipient that is no handle or chat, and a chat that is not stored, are refused with their reasons.
+  expect(await readToolAs(agent, 'edit_send', { requestId, to: 'not a phone' })).toMatchObject({ changed: false, status: 'scheduled', reason: 'invalid_recipient', message: expect.any(String) });
+  expect(await readToolAs(agent, 'edit_send', { requestId, to: 'iMessage;+;chat-missing' })).toMatchObject({ changed: false, reason: 'chat_not_found' });
+  // (A stored chat is a valid recipient.)
+  expect(await agentCaller.outbox.edit({ requestId: await queue(), to: GROUP })).toMatchObject({ changed: true, send: { to: GROUP } });
+
+  // An unknown request is the not-found tool error.
+  const unknown = await toolResultAs(agent, 'edit_send', { requestId: randomUUID(), text: NEW_TEXT });
+  expect([unknown.isError, toolText(unknown)]).toEqual([true, 'No send request with that requestId.']);
+
+  // No fields, and a timezone without a sendAt, are invalid input; so are an empty text and a malformed sendAt.
+  for (const args of [{ requestId }, { requestId, text: NEW_TEXT, timezone: LONDON }]) {
+    const invalid = await toolResultAs(agent, 'edit_send', args);
+    expect([invalid.isError, toolText(invalid)]).toEqual([true, 'Invalid input.']);
+  }
+  for (const args of [{ requestId, text: '' }, { requestId, sendAt: '2027-01-15 09:00' }]) {
+    const invalid = await toolResultAs(agent, 'edit_send', args);
+    expect(invalid.isError).toBe(true);
+    expect(toolText(invalid)).not.toContain('2027-01-15 09:00');
+  }
+  await expect(agentCaller.outbox.edit({ requestId })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+  // And in each case the stored request is unchanged.
+  expect(await storedFields(requestId)).toEqual(before);
+});
+
+test('an agent cancels a scheduled, a queued and a retry_wait send, and the Mac never claims them @TS006 @happyPath', async () => {
+  // Given a scheduled send, a queued one and one waiting to retry.
+  await writeOwnerTimezone(CHICAGO);
+  const scheduled = await queue({ sendAt: `${AHEAD}T09:00` });
+  const queued = await queue();
+  const waiting = await retryWait();
+
+  for (const requestId of [scheduled, queued, waiting]) {
+    // When the agent cancels it, it is cancelled.
+    expect(await readToolAs(agent, 'cancel_send', { requestId })).toMatchObject({ changed: true, requestId, status: 'cancelled' });
+    // And the stored request says who cancelled it and when.
+    expect(await storedFields(requestId)).toMatchObject({
+      status: { stringValue: 'cancelled' },
+      cancelledBy: { stringValue: agent.clientId },
+      cancelledAt: { timestampValue: expect.any(String) },
+      nextAttemptAt: { nullValue: null },
+    });
+    // And send_status shows it cancelled, and a later claim takes nothing.
+    expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ status: 'cancelled' });
+    expect(await mac.outbox.claim({ requestId })).toEqual({ claimed: false });
+  }
+  // And the retry keeps its last failure's reason.
+  expect(await readToolAs(agent, 'send_status', { requestId: waiting })).toMatchObject({ reason: 'no_match' });
+  // And none is pending any more.
+  expect((await readToolAs(agent, 'list_pending_sends', {}))['sends']).toEqual([]);
+});
+
+test.each([
+  { status: 'claimed', reason: 'already_sending', cause: /mac is sending/i },
+  { status: 'sending', reason: 'already_sending', cause: /mac is sending/i },
+  { status: 'sent', reason: 'already_sent', cause: /sent/i },
+  { status: 'delivered', reason: 'already_sent', cause: /sent/i },
+  { status: 'failed', reason: 'already_failed', cause: /failed/i },
+  { status: 'cancelled', reason: 'already_cancelled', cause: /cancelled/i },
+])('a $status send cannot be cancelled: changed:false, $reason, and its status stays @TS007 @errorPath', async ({ status, reason, cause }) => {
+  const requestId = await inStatus(status);
+
+  const refused = await readToolAs(agent, 'cancel_send', { requestId });
+
+  expect(refused).toMatchObject({ changed: false, requestId, status, reason, message: expect.stringMatching(cause) });
+  expect(String(refused['message'])).toMatch(/cancel/i);
+  expect(await storedFields(requestId)).toMatchObject({ status: { stringValue: status } });
+});
+
+test('whichever of a claim and a cancel commits first wins @TS007', async () => {
+  // A cancel first: the Mac app's claim takes nothing, and it cannot recover it.
+  const cancelledFirst = await queue();
+  expect(await agentCaller.outbox.cancel({ requestId: cancelledFirst })).toMatchObject({ changed: true });
+  expect(await mac.outbox.claim({ requestId: cancelledFirst })).toEqual({ claimed: false });
+  expect(await mac.outbox.recover({ requestId: cancelledFirst, status: 'claimed', found: null })).toEqual({ recovered: false, reason: 'not_recoverable' });
+
+  // A claim first: the cancel is refused, the Mac is sending it.
+  const claimedFirst = await queue();
+  expect(await mac.outbox.claim({ requestId: claimedFirst })).toMatchObject({ claimed: true });
+  expect(await agentCaller.outbox.cancel({ requestId: claimedFirst })).toMatchObject({ changed: false, status: 'claimed', reason: 'already_sending' });
+  expect(await storedFields(claimedFirst)).toMatchObject({ status: { stringValue: 'claimed' } });
+});
+
+test('the Mac app lists, edits and cancels through the same procedures, and the bridge speaks API 11 @TS008', async () => {
+  expect(API_VERSION).toBe(11);
+  await writeOwnerTimezone(CHICAGO);
+  const requestId = await queue({ sendAt: `${AHEAD}T09:00` });
+
+  expect(await mac.outbox.listPending({})).toMatchObject({ sends: [{ requestId, status: 'scheduled', text: TEXT }], hasMore: false });
+  expect(await mac.outbox.edit({ requestId, text: NEW_TEXT })).toMatchObject({ changed: true, send: { requestId, text: NEW_TEXT } });
+  expect(await storedFields(requestId)).toMatchObject({ editedBy: { stringValue: 'mac-app' } });
+  expect(await mac.outbox.cancel({ requestId })).toEqual({ changed: true, requestId, status: 'cancelled' });
+  expect(await storedFields(requestId)).toMatchObject({ cancelledBy: { stringValue: 'mac-app' } });
+  await expect(mac.outbox.cancel({ requestId: randomUUID() })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+/** The agent queues a text to PHONE (scheduled with a sendAt): its requestId. */
+async function queue(schedule: { sendAt?: string; timezone?: string } = {}): Promise<string> {
+  const requestId = randomUUID();
+  await agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT, ...schedule });
+  return requestId;
+}
+
+/** A queued text whose first attempt failed (no_match), so it waits to retry: its requestId. */
+async function retryWait(): Promise<string> {
+  const requestId = await queue();
+  await mac.outbox.claim({ requestId });
+  await mac.outbox.markSending({ requestId, method: 'chat', startedAt: Date.now() });
+  expect(await mac.outbox.recordAttempt({ requestId, attempt: ATTEMPT, outcome: 'failed', reason: 'no_match' })).toEqual({ status: 'retry_wait' });
+  return requestId;
+}
+
+/** A queued text moved to this status (retry_wait through a failed attempt; any other written as the bridge would): its requestId. */
+async function inStatus(status: string): Promise<string> {
+  if (status === 'retry_wait') return retryWait();
+  const requestId = await queue();
+  await writeFirestoreDocument(`outbox/${requestId}`, { status: { stringValue: status } });
+  return requestId;
+}
+
+/** Makes system/settings' data the owner's zone only, as a Mac app that linked would have left it. */
+function writeOwnerTimezone(timezone: string): Promise<void> {
+  return writeFirestoreDocument('system/settings', { data: { mapValue: { fields: { ownerTimezone: { stringValue: timezone } } } } });
+}
+
+/** The request's stored fields (Firestore REST values). */
+async function storedFields(requestId: string): Promise<FirestoreFields | undefined> {
+  return (await outboxDocuments()).find(({ name }) => name.endsWith(`/outbox/${requestId}`))?.fields;
+}
+
+async function clearAll(): Promise<void> {
+  await clearOutbox();
+  await clearCloudCopy();
+  await deleteDocuments(await collectionDocuments('system'));
+}

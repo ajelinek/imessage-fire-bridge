@@ -24,7 +24,11 @@
 // start time, and the Mac app recovers a claimed or sending request whose lease has ended (recover) with the row it found
 // in chat.db, if any. F016: create takes an optional sendAt (a local date-time with no offset) and timezone (an IANA zone,
 // only with a sendAt); a sendAt with no zone and none known for the owner is a PRECONDITION_FAILED. The settings
-// namespace's setOwnerTimezone, the Mac app's only, keeps the owner's zone in step with the Mac's.
+// namespace's setOwnerTimezone, the Mac app's only, keeps the owner's zone in step with the Mac's. F017: any signed-in
+// client (agents and the Mac app's popover) lists the open requests with their text (listPending), edits a scheduled or
+// queued one's text, recipient or time (edit), and cancels a scheduled, queued or retry_wait one (cancel), through
+// pending-sends.ts; a change its status does not allow is a normal answer (changed: false, with a reason), logged by its
+// reason only.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -47,6 +51,7 @@ import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 import { isTimeZone, LOCAL_DATE_TIME, wallClockMs } from './local-time.js';
 import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recoverSend, sendStatus, setOwnerTimezone } from './outbox-store.js';
+import { cancelSend, editSend, listPendingSends } from './pending-sends.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client, and whether that client is the Mac app. */
 export type Context = { uid: string; clientId: string; macApp: boolean };
@@ -65,6 +70,8 @@ export type CreateSendInput = z.infer<typeof createSendInput>;
 export type RecordAttemptInput = z.infer<typeof recordAttemptInput>;
 export type MarkSendingInput = z.infer<typeof markSendingInput>;
 export type RecoverInput = z.infer<typeof recoverInput>;
+export type ListPendingInput = z.infer<typeof listPendingInput>;
+export type EditSendInput = z.infer<typeof editSendInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -216,19 +223,27 @@ const note = utf16Max(MAX_REASON_LENGTH).refine((value) => value.length > 0);
 // many characters) to read it in.
 const MAX_TIMEZONE_LENGTH = 100;
 const timeZone = utf16Max(MAX_TIMEZONE_LENGTH).refine(isTimeZone);
+// A send's recipient, text and time, as a create takes them and (F017) an edit changes them.
+const recipient = utf16Max(MAX_RECIPIENT_LENGTH).refine((to) => to.trim().length > 0);
+const sendText = utf16Max(MAX_SEND_TEXT_LENGTH).refine((body) => body.trim().length > 0);
+const localDateTime = z
+  .string()
+  .regex(LOCAL_DATE_TIME)
+  .refine((local) => wallClockMs(local) !== undefined);
 // A send's fields; the MCP tool takes them with its requestId optional (zod refuses .partial() once refined).
-export const createSendFields = sendRequestInput.extend({
-  to: utf16Max(MAX_RECIPIENT_LENGTH).refine((to) => to.trim().length > 0),
-  text: utf16Max(MAX_SEND_TEXT_LENGTH).refine((body) => body.trim().length > 0),
-  sendAt: z
-    .string()
-    .regex(LOCAL_DATE_TIME)
-    .refine((sendAt) => wallClockMs(sendAt) !== undefined)
-    .optional(),
-  timezone: timeZone.optional(),
-});
+export const createSendFields = sendRequestInput.extend({ to: recipient, text: sendText, sendAt: localDateTime.optional(), timezone: timeZone.optional() });
 // A zone is only ever given with a sendAt.
 export const createSendInput = createSendFields.refine(({ sendAt, timezone }) => timezone === undefined || sendAt !== undefined);
+// F017: the open requests, oldest due first: at most this many, this many unless the call asks for fewer.
+const MAX_PENDING_PER_PAGE = 100;
+const PENDING_PER_PAGE = 50;
+export const listPendingInput = z.object({ limit: pageSize(MAX_PENDING_PER_PAGE, PENDING_PER_PAGE) });
+// An edit's fields (F017): a new recipient, text or time, each only when changed; a sendAt of null sends it now. The MCP
+// tool takes them as they are, and the procedure refines them: at least one change, and a zone only with a local sendAt.
+export const editSendFields = sendRequestInput.extend({ to: recipient.optional(), text: sendText.optional(), sendAt: localDateTime.nullable().optional(), timezone: timeZone.optional() });
+const editSendInput = editSendFields
+  .refine(({ to, text, sendAt }) => to !== undefined || text !== undefined || sendAt !== undefined)
+  .refine(({ sendAt, timezone }) => timezone === undefined || typeof sendAt === 'string');
 // The service an attempt went through (the row that confirmed it may be on RCS), and how it was sent.
 const attemptService = z.enum(['iMessage', 'SMS', 'RCS']);
 const sendMethod = z.enum(['chat', 'participant', 'ui']);
@@ -317,6 +332,20 @@ export const appRouter = t.router({
       const status = (await recordAttempt(input)) ?? conflict();
       logSend('attempt recorded', input.requestId, status, ctx);
       return { status };
+    }),
+    // F017: any client lists the open requests, and edits or cancels one; a refusal is an answer, not an error.
+    listPending: t.procedure.input(listPendingInput).query(({ input }) => listPendingSends(input)),
+    edit: t.procedure.input(editSendInput).mutation(async ({ input, ctx }) => {
+      const edited = (await editSend(input, ctx.clientId)) ?? notFound();
+      if (edited === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });
+      if (edited.changed) logSend('edited', input.requestId, edited.send.status, ctx);
+      else logSend(`edit refused (${edited.reason})`, input.requestId, edited.status, ctx);
+      return edited;
+    }),
+    cancel: t.procedure.input(sendRequestInput).mutation(async ({ input, ctx }) => {
+      const cancelled = (await cancelSend(input.requestId, ctx.clientId)) ?? notFound();
+      logSend(cancelled.changed ? 'cancelled' : `cancel refused (${cancelled.reason})`, input.requestId, cancelled.status, ctx);
+      return cancelled;
     }),
     // A recovery declined (a live attempt's lease, a request no longer claimed or sending, or a finding made for another
     // status than the stored one) changes nothing.

@@ -7,7 +7,8 @@
 // cloud-copy view, rebuild and schedule (F007) and captioning choice (F008, linked-sync.ts), and the one-alert gate they
 // share (alert-gate.ts), (F012) the sender of the queued texts (sender.ts), and (F016) the owner's time zone kept in step
 // with the bridge (owner-timezone.ts). The status is a latest-value snapshot with listeners; the link's open send requests
-// and their changes pass through, and to the sender.
+// and their changes pass through, and to the sender. F017: the tray popover's panels make their bridge calls through
+// callBridge, as the sync and the sender do.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -153,6 +154,14 @@ export class BridgeApp {
   onOutboxChange(listener: OutboxListener): () => void {
     this.outboxListeners.add(listener);
     return () => this.outboxListeners.delete(listener);
+  }
+
+  /**
+   * Makes a bridge call (F017: a tray popover panel's) as the sync and sender make theirs: rejects as not linked while
+   * unlinked, renews an expired bridge session, and holds the app at an API mismatch.
+   */
+  callBridge<T>(request: (call: BridgeCallOptions) => Promise<T>): Promise<T> {
+    return this.syncCall(request);
   }
 
   /**
