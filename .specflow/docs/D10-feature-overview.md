@@ -305,7 +305,7 @@ The owner and agents can review every send and who asked for it.
 
 ---
 
-### 🔵 F022 — Bridge Skills Delivered Over MCP
+### 🟢 F022 — Bridge Skills Delivered Over MCP
 
 The bridge ships its own agent skills to MCP clients that support skills, so every agent follows the same send and trust policy.
 
