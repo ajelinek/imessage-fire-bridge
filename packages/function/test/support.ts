@@ -380,10 +380,11 @@ export function recordingFetch(): { fetch: FetchLike; exchanges: HttpExchange[] 
   return { fetch: recordedFetch, exchanges };
 }
 
-export function postMcp(authorization?: string): Promise<Response> {
+/** POSTs this JSON body (default `{}`) to the MCP endpoint, with this Authorization header if given. */
+export function postMcp(authorization?: string, body: unknown = {}): Promise<Response> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (authorization) headers['authorization'] = authorization;
-  return fetch(MCP_URL, { method: 'POST', headers, body: '{}' });
+  return fetch(MCP_URL, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 
 export function randomVerifier(): string {
