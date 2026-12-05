@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { localOfInstant } from '../src/local-time.js';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
-import { agentCaller, mac, queueText, retryWaitText } from './outbox-callers.js';
+import { agent as agentCaller, mac, queue, queueRetryWait } from './outbox-calls.js';
 import {
   clearOutbox,
   collectionDocuments,
@@ -28,7 +28,6 @@ const UTC = 'UTC';
 const HOUR_MS = 60 * 60 * 1_000;
 // How far a pausedAt may be from the test's own clock (the emulator runs on the same machine).
 const CLOCK_SLACK_MS = 5_000;
-const QUEUED = { to: PHONE, text: TEXT };
 const NOT_PAUSED = { sendsPaused: false, pausedAt: null };
 
 let agent: Connection;
@@ -89,8 +88,8 @@ test('agents can see the pause but never change it @TS002 @errorPath', async () 
 
   // And sending is still paused, as it was.
   expect(await mac.settings.sendsPaused()).toEqual(paused);
-  // The bridge speaks API 12.
-  expect(API_VERSION).toBe(12);
+  // The bridge speaks API 15.
+  expect(API_VERSION).toBe(15);
 });
 
 test('while paused, requests are accepted and wait; the claim takes nothing until the owner resumes @TS003 @happyPath', async () => {
@@ -117,9 +116,9 @@ test('while paused, requests are accepted and wait; the claim takes nothing unti
 
 test('a pause stops a send already in retry and holds a scheduled send come due; cancelling still works @TS004', async () => {
   // Given a request waiting to retry whose nextAttemptAt has come, and a scheduled one whose sendAt has come.
-  const retrying = await retryWaitText(QUEUED);
+  const retrying = await queueRetryWait(PHONE, { text: TEXT });
   await writeFirestoreDocument(`outbox/${retrying}`, { nextAttemptAt: { timestampValue: new Date(Date.now() - 1_000).toISOString() } });
-  const due = await queueText(QUEUED, { sendAt: localOfInstant(Date.now() + HOUR_MS, UTC), timezone: UTC });
+  const due = await queue(PHONE, { text: TEXT, sendAt: localOfInstant(Date.now() + HOUR_MS, UTC), timezone: UTC });
   await writeFirestoreDocument(`outbox/${due}`, { sendAt: { timestampValue: new Date(Date.now() - 1_000).toISOString() } });
 
   // When sending is paused.

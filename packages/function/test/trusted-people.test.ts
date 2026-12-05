@@ -1,0 +1,269 @@
+// F018 (bridge side): the owner's trusted people. The Mac app adds, edits and removes a person (a full name and at least
+// one phone number or email, normalized, unique by phone's last 10 digits or email's case-folded form, at most 200) in
+// system/trustedUsers; an agent reads the list (list_trusted_people) but every write from a client that is not the Mac app
+// is refused by the bridge. Every message a read tool returns carries senderTrusted, computed from the list on each read
+// (the owner's own messages never trusted), and the list never limits sending. The Mac app's calls are made here as it
+// makes them (createCaller); messages are seeded as the sync stores them; a phone number is read in the owner's default
+// phone region (F025). TS001-TS006.
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { API_VERSION } from '../src/api-contract.js';
+import { UNTRUSTED_NOTICE } from '../src/mcp.js';
+import { appRouter } from '../src/router.js';
+import {
+  clearCloudCopy,
+  clearOutbox,
+  collectionDocuments,
+  connectAsOwner,
+  connectMcp,
+  type Connection,
+  deleteDocuments,
+  type FirestoreDocument,
+  freshAccessToken,
+  outboxDocuments,
+  type PlainFields,
+  readToolAs,
+  requestTrpc,
+  seedCloudCopy,
+  systemDocument,
+  writeFirestoreDocument,
+  writePlainDocument,
+} from './support.js';
+
+const JANE_PHONE = '+15551234567';
+const JANE_EMAIL = 'jane@example.com';
+const STRANGER = '+15559876543';
+const UK_MOBILE = '07700 900123';
+const CHAT = 'iMessage;+;chat-trusted';
+const MAX_TRUSTED_PEOPLE = 200;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const at = (minute: number) => new Date(Date.UTC(2026, 11, 5, 12, minute));
+const from = (senderHandle: string) => ({ isFromMe: false, senderHandle, senderName: null });
+
+const CHATS: Record<string, PlainFields> = {
+  [CHAT]: { service: 'iMessage', isGroup: true, displayName: 'Lunch', participants: [{ handle: JANE_PHONE, name: 'Jane Doe' }, { handle: STRANGER, name: null }], lastMessageAt: at(5) },
+};
+// One chat's messages: Jane's in three stored forms (E.164, chat.db's raw 10 digits, an email in mixed case), a stranger's,
+// and the owner's own; each has "lunch" in it for search_messages.
+const MESSAGES: Record<string, PlainFields> = {
+  't1-e164': { ...from(JANE_PHONE), chatGuid: CHAT, rowid: 1, text: 'lunch at noon?', sentAt: at(1) },
+  't2-raw': { ...from('5551234567'), chatGuid: CHAT, rowid: 2, text: 'lunch moved to 1', sentAt: at(2) },
+  't3-email': { ...from('Jane@Example.com'), chatGuid: CHAT, rowid: 3, text: 'lunch menu attached', sentAt: at(3) },
+  't4-stranger': { ...from(STRANGER), chatGuid: CHAT, rowid: 4, text: 'lunch for me too', sentAt: at(4) },
+  't5-me': { isFromMe: true, senderHandle: null, senderName: null, chatGuid: CHAT, rowid: 5, text: 'lunch sounds good', sentAt: at(5) },
+};
+const JANE = { fullName: 'Jane Doe', phone: JANE_PHONE, email: JANE_EMAIL };
+
+const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
+const agentCaller = appRouter.createCaller({ uid: 'owner', clientId: 'connector', macApp: false });
+
+let agent: Connection;
+// A messages_since cursor taken before the messages were stored, so every read from it gives all of them.
+let earlier: string;
+
+beforeAll(async () => {
+  agent = await connectAsOwner();
+  await clearCloudCopy();
+  earlier = (await readToolAs(agent, 'messages_since', {}))['cursor'] as string;
+  await seedCloudCopy(CHATS, MESSAGES);
+});
+
+beforeEach(clearTrustedPeople);
+
+afterAll(async () => {
+  await clearTrustedPeople();
+  await clearCloudCopy();
+  await clearOutbox();
+});
+
+test('the owner adds, edits and removes a trusted person from the Mac app, and agents see the list @TS001 @happyPath', async () => {
+  // When the Mac app adds Jane with a loose phone number, a mixed-case email and spaces around her name.
+  const { person } = await mac.trusted.add({ fullName: ' Jane Doe ', phone: '(555) 123-4567', email: 'Jane@Example.COM' });
+
+  // Then the answer is the entry, normalized, with a new id and its added time.
+  expect(person).toEqual({ id: expect.stringMatching(UUID), ...JANE, addedAt: expect.stringMatching(ISO) });
+  // And system/trustedUsers holds exactly that entry, with no null fields, and its update time.
+  const stored = await systemDocument('trustedUsers');
+  expect(stored?.fields?.['updatedAt']).toEqual({ timestampValue: expect.any(String) });
+  expect(storedEntries(stored)).toEqual([
+    { id: { stringValue: person.id }, fullName: { stringValue: 'Jane Doe' }, phone: { stringValue: JANE_PHONE }, email: { stringValue: JANE_EMAIL }, addedAt: { timestampValue: expect.any(String) } },
+  ]);
+  expect(await agentList()).toEqual([person]);
+
+  // When another person is added, the list is sorted by full name.
+  const { person: alex } = await mac.trusted.add({ fullName: 'Alex Kim', phone: '555-000-2222' });
+  expect(await agentList()).toEqual([alex, person]);
+
+  // When the Mac app renames Jane and leaves her email out, she keeps her id and added time, and loses her email.
+  const { person: edited } = await mac.trusted.update({ id: person.id, fullName: 'Jane Q. Doe', phone: JANE_PHONE });
+  expect(edited).toEqual({ ...person, fullName: 'Jane Q. Doe', email: null });
+  const storedJane = storedEntries(await systemDocument('trustedUsers')).find(({ id }) => (id as { stringValue: string }).stringValue === person.id);
+  expect(Object.keys(storedJane ?? {}).sort()).toEqual(['addedAt', 'fullName', 'id', 'phone']);
+  expect(await agentList()).toEqual([alex, edited]);
+
+  // When the Mac app removes her, the answer says so and the entry is gone.
+  expect(await mac.trusted.remove({ id: person.id })).toEqual({ removed: true, id: person.id });
+  expect(storedEntries(await systemDocument('trustedUsers'))).toHaveLength(1);
+  expect(await agentList()).toEqual([alex]);
+});
+
+test('entries need a full name and a valid phone number or email, and stay unique @TS002', async () => {
+  // A blank name, no phone or email, a phone that is too short, an email with no domain, or a chat GUID as a phone are bad
+  // requests, and nothing is stored.
+  for (const bad of [
+    { fullName: '   ', phone: JANE_PHONE },
+    { fullName: 'Jane Doe' },
+    { fullName: 'Jane Doe', phone: '12' },
+    { fullName: 'Jane Doe', email: 'jane@' },
+    { fullName: 'Jane Doe', phone: `iMessage;-;${JANE_PHONE}` },
+  ]) {
+    await expect(mac.trusted.add(bad)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  }
+  expect(await systemDocument('trustedUsers')).toBeUndefined();
+
+  // An update or remove of an id not on the list is not found.
+  const unknown = randomUUID();
+  await expect(mac.trusted.update({ id: unknown, ...JANE })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(mac.trusted.remove({ id: unknown })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+  // Another entry with Jane's phone in another form (the same last 10 digits) or her email in another case conflicts.
+  const { person } = await mac.trusted.add(JANE);
+  await expect(mac.trusted.add({ fullName: 'Someone Else', phone: '555.123.4567' })).rejects.toMatchObject({ code: 'CONFLICT' });
+  await expect(mac.trusted.add({ fullName: 'Someone Else', email: 'JANE@example.com' })).rejects.toMatchObject({ code: 'CONFLICT' });
+  const { person: other } = await mac.trusted.add({ fullName: 'Someone Else', phone: '+15550003333' });
+  await expect(mac.trusted.update({ id: other.id, fullName: 'Someone Else', phone: '1 555 123 4567' })).rejects.toMatchObject({ code: 'CONFLICT' });
+
+  // A phone number typed without its country code is read in the owner's default phone region (F025), as a send's is:
+  // a UK mobile is no phone number in the US, and is stored as its E.164 number once the region is the United Kingdom.
+  await expect(mac.trusted.add({ fullName: 'Uma Patel', phone: UK_MOBILE })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  const settingsBefore = await systemDocument('settings');
+  await mac.settings.update({ defaultPhoneRegion: 'GB' });
+  try {
+    expect((await mac.trusted.add({ fullName: 'Uma Patel', phone: UK_MOBILE })).person).toMatchObject({ phone: '+447700900123' });
+  } finally {
+    await restoreSystemDocument('settings', settingsBefore);
+  }
+
+  // Jane's own entry keeps its phone and email when updated.
+  expect((await mac.trusted.update({ id: person.id, ...JANE, fullName: 'Jane Doe-Smith' })).person).toMatchObject({ fullName: 'Jane Doe-Smith', phone: JANE_PHONE });
+
+  // With 200 entries stored, an add is refused: the list is full.
+  const full = Array.from({ length: MAX_TRUSTED_PEOPLE }, (_, n) => ({ id: randomUUID(), fullName: `Person ${n}`, phone: `+1555100${String(n).padStart(4, '0')}`, addedAt: at(0) }));
+  await writePlainDocument('system/trustedUsers', { data: { entries: full }, updatedAt: at(0) });
+  await expect(mac.trusted.add({ fullName: 'One Too Many', phone: '+15550004444' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  expect(storedEntries(await systemDocument('trustedUsers'))).toHaveLength(MAX_TRUSTED_PEOPLE);
+});
+
+test('agents can read the list but never change it @TS003', async () => {
+  // Given Jane is on the list.
+  const { person } = await mac.trusted.add(JANE);
+  const before = await systemDocument('trustedUsers');
+
+  // When the agent lists the tools, it can read the list (read-only) and no tool writes it.
+  const client = await connectMcp(await freshAccessToken(agent));
+  const { tools } = await client.listTools().finally(() => client.close());
+  expect(tools.filter(({ name }) => /trust/i.test(name)).map(({ name }) => name)).toEqual(['list_trusted_people']);
+  const listTool = tools.find(({ name }) => name === 'list_trusted_people');
+  expect(listTool?.annotations).toMatchObject({ readOnlyHint: true });
+  expect(listTool?.description).toMatch(/Mac app/);
+
+  // And an agent's add, update and remove are forbidden, through the router or with its token at /trpc.
+  await expect(agentCaller.trusted.add({ fullName: 'Mallory', phone: '+15550005555' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(agentCaller.trusted.update({ id: person.id, fullName: 'Mallory', phone: '+15550005555' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(agentCaller.trusted.remove({ id: person.id })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  const response = await requestTrpc(await freshAccessToken(agent), 'trusted.add', { fullName: 'Mallory', phone: '+15550005555' });
+  expect(response.ok).toBe(false);
+
+  // And the stored list is unchanged.
+  expect(await systemDocument('trustedUsers')).toEqual(before);
+});
+
+test('every message returned to an agent says whether its sender is trusted @TS004 @happyPath', async () => {
+  // Given Jane is on the list by phone and email.
+  await mac.trusted.add(JANE);
+
+  // Then read_thread, search_messages and messages_since each mark Jane's three messages trusted, and neither the
+  // stranger's nor the owner's own.
+  const expected = { 't1-e164': true, 't2-raw': true, 't3-email': true, 't4-stranger': false, 't5-me': false };
+  for (const result of await everyRead()) expect(senderTrust(result)).toEqual(expected);
+});
+
+test('a list change takes effect on the next read and never rewrites messages @TS005', async () => {
+  // Given the list is empty: no sender is trusted.
+  const stored = await collectionDocuments('messages');
+  for (const result of await everyRead()) expect(senderTrust(result)['t1-e164']).toBe(false);
+
+  // When the Mac app adds Jane by phone, the next reads trust her.
+  const { person } = await mac.trusted.add({ fullName: 'Jane Doe', phone: JANE_PHONE });
+  for (const result of await everyRead()) expect(senderTrust(result)['t1-e164']).toBe(true);
+
+  // When it removes her, they no longer do.
+  await mac.trusted.remove({ id: person.id });
+  for (const result of await everyRead()) expect(senderTrust(result)['t1-e164']).toBe(false);
+
+  // And the stored messages are as they were, with no senderTrusted field.
+  const after = await collectionDocuments('messages');
+  expect(after).toEqual(stored);
+  expect(after.filter(({ fields }) => fields?.['senderTrusted'] !== undefined)).toEqual([]);
+});
+
+test('the trusted list never restricts sending @TS006', async () => {
+  // A text to a number not on the list is queued while the list is empty, and while it holds someone else.
+  const first = await readToolAs(agent, 'send_text', { to: '+15550006666', text: 'F018 hello' });
+  await mac.trusted.add(JANE);
+  const second = await readToolAs(agent, 'send_text', { to: '+15550007777', text: 'F018 hello again' });
+  expect([first['status'], second['status']]).toEqual(['queued', 'queued']);
+
+  // And both requests are stored.
+  const stored = (await outboxDocuments()).map(({ name }) => name.split('/').at(-1));
+  expect(stored).toEqual(expect.arrayContaining([first['requestId'], second['requestId']]));
+  expect(API_VERSION).toBeGreaterThanOrEqual(14);
+});
+
+/** The agent's list_trusted_people result's people, after checking it carries the untrusted notice. */
+async function agentList(): Promise<unknown[]> {
+  const result = await readToolAs(agent, 'list_trusted_people', {});
+  expect(result['notice']).toBe(UNTRUSTED_NOTICE);
+  return result['people'] as unknown[];
+}
+
+/** The three read tools' results for the seeded chat: read_thread, search_messages and messages_since (from before it). */
+async function everyRead(): Promise<Record<string, unknown>[]> {
+  return [
+    await readToolAs(agent, 'read_thread', { chatGuid: CHAT }),
+    await readToolAs(agent, 'search_messages', { query: 'lunch' }),
+    await readToolAs(agent, 'messages_since', { cursor: earlier }),
+  ];
+}
+
+/** Each message's senderTrusted, by messageGuid. */
+function senderTrust(result: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries((result['messages'] as { messageGuid: string; senderTrusted?: unknown }[]).map(({ messageGuid, senderTrusted }) => [messageGuid, senderTrusted]));
+}
+
+/** A stored system/trustedUsers document's entries, as Firestore REST fields. */
+function storedEntries(stored: FirestoreDocument | undefined): Record<string, unknown>[] {
+  const data = stored?.fields?.['data'] as { mapValue?: { fields?: { entries?: { arrayValue?: { values?: { mapValue: { fields: Record<string, unknown> } }[] } } } } } | undefined;
+  return (data?.mapValue?.fields?.entries?.arrayValue?.values ?? []).map(({ mapValue }) => mapValue.fields);
+}
+
+/**
+ * Puts system/<id> back exactly as it was before (`before`): deleted if it did not exist, else its fields rewritten and
+ * any field added since removed, so later suites sharing the emulator see no trace of this one.
+ */
+async function restoreSystemDocument(id: string, before: FirestoreDocument | undefined): Promise<void> {
+  const now = await systemDocument(id);
+  if (before === undefined) {
+    if (now !== undefined) await deleteDocuments([now]);
+    return;
+  }
+  const kept = before.fields ?? {};
+  const added = Object.keys(now?.fields ?? {}).filter((field) => !(field in kept));
+  await writeFirestoreDocument(`system/${id}`, kept, added);
+}
+
+async function clearTrustedPeople(): Promise<void> {
+  const stored = await systemDocument('trustedUsers');
+  if (stored !== undefined) await deleteDocuments([stored]);
+}

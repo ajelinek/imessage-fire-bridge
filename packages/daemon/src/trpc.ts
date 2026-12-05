@@ -1,14 +1,17 @@
 // The app's calls to the bridge's tRPC router (/trpc, F005; F012's outbox calls), made as callBridge makes the REST
 // calls (F015 adds recover; F016 setOwnerTimezone; F017 the pending sends' list, edit and cancel, for the tray popover;
-// F019 the send pause's read and set):
+// F021 the send history, for its panel; F025 the owner's settings, read and changed, for its Settings panel; F019 the send
+// pause's read and set):
 // with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
-// the app.
+// the app. F018 adds the trusted people's list, add, update and remove, for the popover's Trusted People panel.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { Claimed, Recovered } from '../../function/src/outbox-store.js';
 import type { CancelAnswer, EditAnswer, PendingSends } from '../../function/src/pending-sends.js';
+import type { SendHistory } from '../../function/src/send-history.js';
+import type { OwnerSettings, SettingsAnswer } from '../../function/src/settings.js';
 import type {
   AppRouter,
   EditSendInput,
@@ -17,9 +20,13 @@ import type {
   PushMessagesResult,
   RecordAttemptInput,
   RecoverInput,
+  SettingsPatchInput,
+  TrustedPersonInput,
+  UpdateTrustedPersonInput,
   WipeResult,
 } from '../../function/src/router.js';
 import type { SendPauseView } from '../../function/src/send-pause.js';
+import type { TrustedPeople, TrustedPersonAnswer, TrustedPersonRemoved } from '../../function/src/trusted-people.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
@@ -95,6 +102,14 @@ export function listPendingSends(options: BridgeCallOptions, limit?: number): Pr
 }
 
 /**
+ * outbox.history (F021): the send history, newest first, with each request's attempts, text and requesting app; at most
+ * `limit` (the bridge's default when omitted), after the request `before`.
+ */
+export function listSendHistory(options: BridgeCallOptions, input: { limit?: number; before?: string } = {}): Promise<SendHistory> {
+  return mutation(undefined, () => bridgeClient(options).outbox.history.query(input));
+}
+
+/**
  * outbox.edit (F017): changes a scheduled or queued request's recipient, text or time, as given; resolves with the
  * request as the list shows it, or the bridge's refusal (changed false, a reason and its message).
  */
@@ -105,6 +120,39 @@ export function editSend(options: BridgeCallOptions, input: EditSendInput): Prom
 /** outbox.cancel (F017): cancels a scheduled, queued or retry_wait request; resolves with cancelled, or the bridge's refusal. */
 export function cancelSend(options: BridgeCallOptions, requestId: string): Promise<CancelAnswer> {
   return mutation(undefined, () => bridgeClient(options).outbox.cancel.mutate({ requestId }));
+}
+
+/** settings.get (F025): the owner's settings, as the bridge holds them (its defaults for any it does not store). */
+export function getSettings(options: BridgeCallOptions): Promise<OwnerSettings> {
+  return mutation(undefined, () => bridgeClient(options).settings.get.query());
+}
+
+/**
+ * settings.update (F025): changes the settings the patch names; resolves with the settings now, or the bridge's refusal
+ * (changed false, every problem, nothing stored).
+ */
+export function updateSettings(options: BridgeCallOptions, patch: SettingsPatchInput): Promise<SettingsAnswer> {
+  return mutation(undefined, () => bridgeClient(options).settings.update.mutate(patch));
+}
+
+/** trusted.list (F018): the owner's trusted people, sorted by full name. */
+export function listTrustedPeople(options: BridgeCallOptions): Promise<TrustedPeople> {
+  return mutation(undefined, () => bridgeClient(options).trusted.list.query());
+}
+
+/** trusted.add (F018): adds a trusted person; resolves with the entry as stored, or rejects with the bridge's refusal. */
+export function addTrustedPerson(options: BridgeCallOptions, input: TrustedPersonInput): Promise<TrustedPersonAnswer> {
+  return mutation(undefined, () => bridgeClient(options).trusted.add.mutate(input));
+}
+
+/** trusted.update (F018): replaces a trusted person's name, phone number and email; resolves with the entry as stored. */
+export function updateTrustedPerson(options: BridgeCallOptions, input: UpdateTrustedPersonInput): Promise<TrustedPersonAnswer> {
+  return mutation(undefined, () => bridgeClient(options).trusted.update.mutate(input));
+}
+
+/** trusted.remove (F018): removes a trusted person. */
+export function removeTrustedPerson(options: BridgeCallOptions, id: string): Promise<TrustedPersonRemoved> {
+  return mutation(undefined, () => bridgeClient(options).trusted.remove.mutate({ id }));
 }
 
 // Makes the call (a query too) unless the signal is aborted already; a refusal rejects as itself.

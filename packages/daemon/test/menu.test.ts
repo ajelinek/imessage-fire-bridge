@@ -190,8 +190,8 @@ test.each([
     const { intents } = recordingIntents();
     const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, intents, { connectedApps: { view, nowMs: Date.now(), ...MENU_DATES }, cloudCopy: UP_TO_DATE });
 
-    // Then after the status and detail lines come "Open Bridge Panel…" (F017) and the cloud-copy section (F007), then a
-    // separator, the "Connected Apps" label, the state's line, then Quit.
+    // Then after the status and detail lines come "Open Bridge Panel…" (F017), "Pause All Sends" (F019) and the
+    // cloud-copy section (F007), then a separator, the "Connected Apps" label, the state's line, then Quit.
     expect(menuLines(items)).toEqual([
       { line: 'Linked', canBeChosen: false },
       { line: `Bridge: ${LINKED_HOST}`, canBeChosen: false },
@@ -214,8 +214,8 @@ test('a refresh that fails keeps the listed apps, then says it couldn\'t refresh
   // When the owner opens the menu (with the cloud copy up to date).
   const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, recordingIntents().intents, { connectedApps: { view, nowMs, ...MENU_DATES }, cloudCopy: UP_TO_DATE });
 
-  // Then, after "Open Bridge Panel…" (F017), the cloud-copy section (F007) and a separator, the app's row is still there, with its submenu, and a
-  // line that cannot be chosen says the refresh failed.
+  // Then, after "Open Bridge Panel…" (F017), "Pause All Sends" (F019), the cloud-copy section (F007) and a separator,
+  // the app's row is still there, with its submenu, and a line that cannot be chosen says the refresh failed.
   expect(menuLines(items).slice(2, 2 + LINKED_LINES.length)).toEqual(LINKED_LINES);
   expect(menuLines(items).slice(3 + LINKED_LINES.length, -2)).toEqual([
     { line: 'Connected Apps', canBeChosen: false },

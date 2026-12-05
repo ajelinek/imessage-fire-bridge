@@ -1,11 +1,27 @@
 // The owner's connected apps (F004), as the Mac app's menu lists them: every `oauthClients` record of a finished,
 // unrevoked sign-in used within the refresh-token lifetime. Only the ConnectedApp fields leave the bridge, never a
 // client's registration, secret hash, redirect URIs or identity URL. The collection is single-owner and small, so
-// it is read whole and filtered here, with no index. Revoking one signs it out of the bridge everywhere at once.
+// it is read whole and filtered here, with no index. Revoking one signs it out of the bridge everywhere at once. F021:
+// the send history names the app that requested each send (requestingApps) by the same record id, its name and whether
+// it is revoked, read by the record ids of a page's creators at once; the raw client_id never leaves either.
 import { FieldValue, type DocumentSnapshot, type Firestore, type Timestamp } from 'firebase-admin/firestore';
 import type { ConnectedApp } from './api-contract.js';
 import { clientRef, clientsCollection } from './oauth/clients.js';
 import { REFRESH_TTL_SECONDS, tokenVersionOf } from './oauth.js';
+
+/**
+ * The app that requested a send (F021), as the send history names it: the record id its Connected Apps entry and revoke
+ * use, its client name (null when it gave none or has no record), and whether it has been revoked.
+ */
+export type RequestingApp = { id: string; name: string | null; revoked: boolean };
+
+/** The apps that requested sends, by each distinct client_id given, read in one call; one with no record has its record's id. */
+export async function requestingApps(db: Firestore, clientIds: readonly string[]): Promise<Map<string, RequestingApp>> {
+  const distinct = [...new Set(clientIds)];
+  if (distinct.length === 0) return new Map();
+  const records = await db.getAll(...distinct.map((clientId) => clientRef(db, clientId)));
+  return new Map(records.map((record, at) => [distinct[at] as string, { id: record.id, name: clientNameOf(record), revoked: record.get('revokedAt') !== undefined }]));
+}
 
 /** The apps listed for the app with this client_id, which is marked as the caller. */
 export async function connectedApps(db: Firestore, callerClientId: string, nowMs = Date.now()): Promise<ConnectedApp[]> {
@@ -40,14 +56,19 @@ function listedApp(record: DocumentSnapshot, callerId: string): ConnectedApp | u
   if (record.get('expireAt') !== undefined || record.get('revokedAt') !== undefined) return undefined;
   const connectedAt = millis(record, 'lastSeenAt') ?? millis(record, 'createdAt');
   if (connectedAt === undefined) return undefined;
-  const name = record.get('clientName') as unknown;
   return {
     id: record.id,
-    name: typeof name === 'string' ? name : null,
+    name: clientNameOf(record),
     lastUsedAt: millis(record, 'lastUsedAt') ?? connectedAt,
     connectedAt,
     isThisCaller: record.id === callerId,
   };
+}
+
+// The name the client registered with, or null for none.
+function clientNameOf(record: DocumentSnapshot): string | null {
+  const name: unknown = record.get('clientName');
+  return typeof name === 'string' ? name : null;
 }
 
 function millis(record: DocumentSnapshot, field: string): number | undefined {

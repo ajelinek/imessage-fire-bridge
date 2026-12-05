@@ -3,11 +3,17 @@
 // chats and messages collections (and, for F011, system/settings' syncEpoch), with the Admin SDK, so they work whether
 // or not the Mac is online. A one-time code (isOtp) is never read: the thread query leaves it out, so it takes no place
 // on a page. message-store.ts owns writes. F010's search (message-search.ts) reuses the person forms, the document
-// mappers and the hits (a message with its chat). F011 adds the messages stored since a cursor. Nothing here logs.
+// mappers and the hits (a message with its chat). F011 adds the messages stored since a cursor. F025: a person's phone
+// number typed without its country code is read in the owner's default phone region. F018: every message read carries
+// senderTrusted, from one read of system/trustedUsers per call (trusted-people.ts); nothing stored changes. Nothing here
+// logs.
 import { FieldPath, type DocumentSnapshot, type Query, type Timestamp } from 'firebase-admin/firestore';
+import { normalizeRecipient, type PhoneRegion } from './api-contract.js';
 import { db } from './firebase.js';
 import { settingsDocument, type StoredReaction } from './message-store.js';
 import type { ListChatsInput, MessagesSinceInput, ReadThreadInput, SyncedChat } from './router.js';
+import { getOwnerSettings } from './settings.js';
+import { trustedSenders, type SenderCheck } from './trusted-people.js';
 
 /** Someone in a chat: their handle and Contacts name (null when unknown), or the owner (isMe, no handle or name). */
 export type Person = { handle: string | null; name: string | null; isMe: boolean };
@@ -26,6 +32,8 @@ export type Message = {
   sentAt: string | null;
   service: SyncedChat['service'];
   from: Person;
+  /** Whether the sender is on the owner's trusted list now (F018); never the owner. */
+  senderTrusted: boolean;
   text: string | null;
   edited: string | null;
   unsent: boolean;
@@ -82,7 +90,7 @@ export const CURSOR_PATTERN = /^v1\.(\d{1,15})\.(\d{1,15})$/;
  */
 export async function listChats({ person, limit, before }: ListChatsInput): Promise<ChatPage | undefined> {
   let query: Query = db.collection('chats').orderBy('lastMessageAt', 'desc');
-  if (person !== undefined) query = query.where('participantHandles', 'array-contains-any', storedHandleForms(person));
+  if (person !== undefined) query = query.where('participantHandles', 'array-contains-any', storedHandleForms(person, (await getOwnerSettings()).defaultPhoneRegion));
   if (before !== undefined) {
     const start = await db.collection('chats').doc(before).get();
     if (!start.exists) return undefined;
@@ -99,7 +107,7 @@ export async function listChats({ person, limit, before }: ListChatsInput): Prom
  */
 export async function readThread({ chatGuid, limit, before }: ReadThreadInput): Promise<ThreadPage | undefined> {
   const refs = [db.collection('chats').doc(chatGuid), ...(before === undefined ? [] : [db.collection('messages').doc(before)])];
-  const [stored, start] = await db.getAll(...refs);
+  const [[stored, start], isTrusted] = await Promise.all([db.getAll(...refs), trustedSenders()]);
   if (!stored?.exists || (start !== undefined && !isShownIn(start, chatGuid))) return undefined;
   let query = db
     .collection('messages')
@@ -111,7 +119,7 @@ export async function readThread({ chatGuid, limit, before }: ReadThreadInput): 
   const { docs } = await query.limit(limit).get();
   const chat = chatOf(stored);
   const names = participantNames(chat);
-  const newestFirst = docs.map((message) => messageOf(message, names));
+  const newestFirst = docs.map((message) => messageOf(message, names, isTrusted));
   return { chat, messages: newestFirst.toReversed(), nextBefore: newestFirst.length === limit ? (newestFirst.at(-1)?.messageGuid ?? null) : null };
 }
 
@@ -156,14 +164,15 @@ function rowidAfter(cursor: string, epoch: number): number | undefined {
 
 /**
  * The forms a person's phone number or email may be stored in as a participant handle (E.164, a lowercase email, or
- * chat.db's raw handle): the input trimmed; an email lowercased; a phone number's digits, with "+", and with "+1" for a
- * 10-digit (North American) number.
+ * chat.db's raw handle): the input trimmed; an email lowercased; a phone number's digits, with "+", and (F025) as the
+ * recipient rule reads its digits in this region (US: "+1" for a 10-digit number).
  */
-export function storedHandleForms(person: string): string[] {
+export function storedHandleForms(person: string, region: PhoneRegion = 'US'): string[] {
   const trimmed = person.trim();
   if (trimmed.includes('@')) return [...new Set([trimmed, trimmed.toLowerCase()])];
   const digits = trimmed.replace(/\D/g, '');
-  const phones = digits === '' ? [] : [digits, `+${digits}`, ...(digits.length === 10 ? [`+1${digits}`] : [])];
+  const read = normalizeRecipient(digits, region);
+  const phones = digits === '' ? [] : [digits, `+${digits}`, ...(read.kind === 'handle' ? [read.handle] : [])];
   return [...new Set([trimmed, ...phones])];
 }
 
@@ -172,10 +181,13 @@ function isShownIn(message: DocumentSnapshot, chatGuid: string): boolean {
   return message.exists && message.get('chatGuid') === chatGuid && message.get('isOtp') === false;
 }
 
-/** These messages as hits, each with its chat, read in one call; a message whose chat isn't stored is left out. */
+/**
+ * These messages as hits, each with its chat, read in one call (with the trusted list, F018); a message whose chat isn't
+ * stored is left out.
+ */
 export async function hitsOf(messages: StoredDocument[]): Promise<MessageHit[]> {
-  const chats = await storedChats(messages);
-  return messages.flatMap((message) => hitOf(message, chats));
+  const [chats, isTrusted] = await Promise.all([storedChats(messages), trustedSenders()]);
+  return messages.flatMap((message) => hitOf(message, chats, isTrusted));
 }
 
 /** Whether a stored message is not a one-time code. */
@@ -192,11 +204,11 @@ async function storedChats(messages: StoredDocument[]): Promise<Map<string, Chat
 }
 
 // A message as a hit, its reactors named from its chat; none when its chat isn't stored (there is no thread to open).
-function hitOf(message: StoredDocument, chats: Map<string, Chat>): MessageHit[] {
+function hitOf(message: StoredDocument, chats: Map<string, Chat>, isTrusted: SenderCheck): MessageHit[] {
   const chat = chats.get(chatGuidOf(message));
   if (chat === undefined) return [];
   const { chatGuid, name, isGroup } = chat;
-  return [{ ...messageOf(message, participantNames(chat)), chat: { chatGuid, name, isGroup } }];
+  return [{ ...messageOf(message, participantNames(chat), isTrusted), chat: { chatGuid, name, isGroup } }];
 }
 
 function chatGuidOf(message: StoredDocument): string {
@@ -221,15 +233,20 @@ export function participantNames(chat: Chat): Map<string, string | null> {
   return new Map(chat.participants.map(({ handle, name }) => [handle, name]));
 }
 
-/** A message with its sender and reactors named: a reactor's name is the chat's participant name for their handle. */
-export function messageOf(snapshot: StoredDocument, names: Map<string, string | null>): Message {
+/**
+ * A message with its sender and reactors named (a reactor's name is the chat's participant name for their handle), and
+ * whether its sender is trusted (F018: the owner, with no handle, never is).
+ */
+export function messageOf(snapshot: StoredDocument, names: Map<string, string | null>, isTrusted: SenderCheck): Message {
   const message = snapshot.data() as StoredMessage;
   const unsent = message.retractedAt != null;
+  const from = message.isFromMe ? OWNER : { handle: message.senderHandle ?? null, name: message.senderName ?? null, isMe: false };
   return {
     messageGuid: snapshot.id,
     sentAt: isoOf(message.sentAt),
     service: message.service,
-    from: message.isFromMe ? OWNER : { handle: message.senderHandle ?? null, name: message.senderName ?? null, isMe: false },
+    from,
+    senderTrusted: isTrusted(from.handle),
     text: unsent ? null : (message.text ?? null),
     edited: isoOf(message.editedAt),
     unsent,

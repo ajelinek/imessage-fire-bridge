@@ -6,7 +6,18 @@
 // order already taken is skipped with a console warning. Keyboard: the tablist is one tab stop (arrows, Home and End
 // move between tabs), Cmd+1 to Cmd+8 select a tab, and Escape hides the window, both only while no dialog is open (an
 // open dialog takes Escape itself). The selected tab is kept while the window is hidden. Main checks every intent; nothing here is
-// trusted, and text is only ever set with textContent.
+// trusted, and text is only ever set with textContent. F021: Popover.ui holds the parts every list panel shares (moved
+// here from the Pending Sends panel, so no panel copies another's): element builders, a recipient's label, a row's
+// recipient and message lines, time
+// formatting, the open statuses' words and marks, a status chip, and a list view (the heading with its count, the
+// grouped box, its loading, not-linked, failed and empty states with Try Again, and its rows, focus kept by
+// data-focus-key). F025 adds what the Settings panel shares with them: the state view the list view is built on (the
+// heading and grouped box with the loading, not-linked and failed states), and the sheet (a modal form with its title,
+// notice and alert lines, Close and Save Changes) with its dialog lines. F018: a list view lists any snapshot's items
+// (the Trusted People panel's people), a sheet answers its title, which a panel may retitle, and returnFocus (moved here
+// from the Pending Sends panel) puts focus back on a dialog's opener or the heading; field (a labelled input), the alert
+// (a modal alertdialog with Keep as its safe default and a destructive action) and showBlocked (a dialog's notice and
+// disabled action) are shared by the Pending Sends and Trusted People panels. Their CSS is popover.css's panel- rules.
 (() => {
   const tabs = document.getElementById('tabs');
   const panels = document.getElementById('panels');
@@ -109,5 +120,222 @@
     }
   });
 
-  window.Popover = Object.freeze({ addPanel });
+  const LOADING_DELAY_MS = 300;
+  const GROUP_PREFIX = /^(?:iMessage|SMS|RCS|any);[+-];/;
+  /** How much of a message a row shows. */
+  const TEXT_PREVIEW = 300;
+  // Each open status's word and its mark's class, the mark's shape (never colour alone); a panel adds the others it shows.
+  const OPEN_STATUSES = Object.freeze({
+    scheduled: ['Scheduled', 'panel-mark-scheduled'],
+    queued: ['Queued', 'panel-mark-queued'],
+    retry_wait: ['Retrying', 'panel-mark-retrying'],
+    claimed: ['Sending', 'panel-mark-sending'],
+    sending: ['Sending', 'panel-mark-sending'],
+  });
+
+  /** A new element with this class (and text, set as text). */
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function button(label, className, onClick) {
+    const node = el('button', className, label);
+    node.type = 'button';
+    if (onClick) node.addEventListener('click', onClick);
+    return node;
+  }
+
+  /** How a recipient reads: a group chat's GUID by its last characters (the whole GUID kept for its title). */
+  function recipientLabel(to) {
+    return GROUP_PREFIX.test(to) ? `Group chat · ${to.slice(-6)}` : to;
+  }
+
+  /** A row's recipient line: its label, the whole recipient in its title. */
+  function recipientLine(to) {
+    const line = el('p', 'panel-recipient', recipientLabel(to));
+    line.title = to;
+    return line;
+  }
+
+  /** A row's message line: the message's first TEXT_PREVIEW characters, each run of whitespace one space. */
+  function textLine(text) {
+    return el('p', 'panel-text', text.slice(0, TEXT_PREVIEW).replace(/\s+/g, ' '));
+  }
+
+  /** A time in this zone (the system's when none), with the zone's short name. */
+  function formatTime(iso, timeZone) {
+    const options = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
+    return new Intl.DateTimeFormat(undefined, timeZone ? { ...options, timeZone } : options).format(new Date(iso));
+  }
+
+  /** A status chip: its mark (by its class), then its word. */
+  function chip([word, markClass]) {
+    const node = el('span', 'panel-chip');
+    node.append(el('span', `panel-mark ${markClass}`), el('span', undefined, word));
+    return node;
+  }
+
+  /**
+   * A panel's frame in its section: a heading (focusable, to return focus to) and the grouped box. show(snapshot) shows,
+   * but for a loaded snapshot, its state in the box ("Loading…" only after 300 ms; Try Again, calling `retry`, after a
+   * failed load) and answers whether it is loaded; showState([line, muted line, failed]) shows any other state there.
+   */
+  function stateView(section, { title, failedLine, retry }) {
+    const heading = el('h1', 'panel-heading', title);
+    heading.tabIndex = -1;
+    const body = el('div', 'panel-group');
+    section.append(heading, body);
+    let loadingTimer;
+
+    function showState([line, detail, failed = false]) {
+      const state = el('div', 'panel-state');
+      state.append(el('p', failed ? 'panel-state-line panel-error' : 'panel-state-line', line));
+      if (detail) state.append(el('p', 'panel-muted', detail));
+      if (failed) state.append(button('Try Again', 'panel-button', retry));
+      body.replaceChildren(state);
+    }
+
+    return {
+      heading,
+      body,
+      showState,
+      show(snapshot) {
+        clearTimeout(loadingTimer);
+        if (snapshot.state === 'loading') loadingTimer = setTimeout(() => showState(['Loading…']), LOADING_DELAY_MS);
+        else if (snapshot.state === 'notLinked') showState(['This Mac isn’t linked to a bridge', 'Link it from the menu bar menu.']);
+        else if (snapshot.state === 'failed') showState([failedLine, snapshot.message, true]);
+        return snapshot.state === 'loaded';
+      },
+    };
+  }
+
+  /**
+   * A list panel's frame: the state view with a muted count in its heading. show(snapshot) shows the count and, but for
+   * a loaded list with items (texts.items(snapshot), its sends when not given), the snapshot's state (or the empty lines)
+   * in the box, and answers whether the panel should show rows; rows(items) shows them as a list, the button that had
+   * focus keeping it when its row is still there.
+   */
+  function listView(section, texts) {
+    const view = stateView(section, texts);
+    const itemsOf = texts.items ?? ((snapshot) => snapshot.sends);
+    const { heading, body } = view;
+    const count = el('span', 'panel-count');
+    heading.append(' ', count);
+
+    return {
+      heading,
+      count,
+      body,
+      show(snapshot) {
+        count.textContent = snapshot.state === 'loaded' ? `${itemsOf(snapshot).length}${snapshot.hasMore ? '+' : ''}` : '';
+        if (!view.show(snapshot)) return false;
+        if (itemsOf(snapshot).length > 0) return true;
+        view.showState([texts.emptyLine, texts.emptyDetail]);
+        return false;
+      },
+      rows(items) {
+        const focused = document.activeElement?.dataset?.focusKey;
+        const list = el('ul', 'panel-list');
+        list.append(...items);
+        body.replaceChildren(list);
+        const again = focused && list.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
+        if (again) again.focus();
+      },
+    };
+  }
+
+  /** Focus goes back to the button that opened a dialog (found in root by its data-focus-key), or to the heading when it is gone. */
+  function returnFocus(root, heading, opener) {
+    const key = opener?.dataset.focusKey;
+    const again = key && root.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
+    (again || heading).focus();
+  }
+
+  /** A dialog's notice (hidden until set) and alert lines, appended to it. */
+  function dialogLines(dialog) {
+    const notice = el('p', 'panel-notice');
+    notice.hidden = true;
+    const error = el('p', 'panel-error panel-dialog-error');
+    error.setAttribute('role', 'alert');
+    dialog.append(notice, error);
+    return { notice, error };
+  }
+
+  /** A labelled field in this form: the label (for the input, given this id) and the input, appended; answers the input. */
+  function field(form, id, label, input) {
+    const labelNode = el('label', 'panel-label', label);
+    labelNode.htmlFor = id;
+    input.id = id;
+    form.append(labelNode, input);
+    return input;
+  }
+
+  /** Shows why a dialog's action is blocked in its notice ('' hides it), the action disabled while blocked or busy. */
+  function showBlocked(lines, action, notice, busy) {
+    action.disabled = notice !== '' || busy;
+    lines.notice.hidden = notice === '';
+    lines.notice.textContent = notice;
+  }
+
+  /**
+   * An alert in this section: a modal alertdialog labelled by its title (id `${id}-title`) and described by its detail
+   * (an empty box, id `${id}-detail`, the panel fills), the dialog lines, and Keep (the safe default, focused when shown,
+   * closing the alert as Escape does) and the destructive action (the panel handles its click).
+   */
+  function alert(section, { id, title, keepLabel, actionLabel }) {
+    const dialog = el('dialog', 'panel-dialog panel-alert');
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-labelledby', `${id}-title`);
+    dialog.setAttribute('aria-describedby', `${id}-detail`);
+    const heading = el('h2', 'panel-dialog-title', title);
+    heading.id = `${id}-title`;
+    const detail = el('div');
+    detail.id = `${id}-detail`;
+    dialog.append(heading, detail);
+    const lines = dialogLines(dialog);
+    const footer = el('div', 'panel-footer');
+    const keep = button(keepLabel, 'panel-button panel-default', () => dialog.close());
+    keep.autofocus = true;
+    const action = button(actionLabel, 'panel-button panel-destructive');
+    footer.append(keep, action);
+    dialog.append(footer);
+    section.append(dialog);
+    return { dialog, title: heading, detail, lines, keep, action };
+  }
+
+  /**
+   * A sheet in this section: a modal <dialog> holding a form with its title (id `${id}-title`, answered as heading), the
+   * fields addFields(form) appends (its answer is the sheet's fields), the dialog lines, and Close and Save Changes (the
+   * form's submit).
+   */
+  function sheet(section, { id, title, addFields }) {
+    const dialog = el('dialog', 'panel-dialog panel-sheet');
+    dialog.setAttribute('aria-labelledby', `${id}-title`);
+    const form = el('form');
+    form.noValidate = true;
+    const heading = el('h2', 'panel-dialog-title', title);
+    heading.id = `${id}-title`;
+    form.append(heading);
+    const fields = addFields(form);
+    const lines = dialogLines(form);
+    const footer = el('div', 'panel-footer');
+    const close = button('Close', 'panel-button', () => (dialog.requestClose ? dialog.requestClose() : dialog.close()));
+    const save = el('button', 'panel-button panel-default', 'Save Changes');
+    save.type = 'submit';
+    footer.append(close, save);
+    form.append(footer);
+    dialog.append(form);
+    section.append(dialog);
+    return { dialog, form, heading, fields, lines, save };
+  }
+
+  const ui = Object.freeze({
+    el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, stateView, listView, returnFocus,
+    dialogLines, field, showBlocked, alert, sheet,
+  });
+
+  window.Popover = Object.freeze({ addPanel, ui });
 })();

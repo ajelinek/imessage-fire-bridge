@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION, textHash } from '../src/api-contract.js';
 import { localOfInstant } from '../src/local-time.js';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
-import { AGENT_CLIENT_ID, agentCaller, mac, queueText, retryWaitText, type Schedule } from './outbox-callers.js';
+import { AGENT_CLIENT_ID, agent as agentCaller, mac, queue as queueTo, queueRetryWait, type Schedule } from './outbox-calls.js';
 import {
   clearCloudCopy,
   clearOutbox,
@@ -45,9 +45,8 @@ const PAST_DUE_MS = 300;
 
 type Pending = Record<string, unknown>;
 
-// The client that queues each test's texts (outbox-callers.ts's agentCaller), and what it queues.
+// The client that queues each test's texts (outbox-calls.ts's agent), and what it queues.
 const CREATOR = AGENT_CLIENT_ID;
-const QUEUED = { to: PHONE, text: TEXT };
 
 let agent: Connection;
 
@@ -284,7 +283,7 @@ test('whichever of a claim and a cancel commits first wins @TS007', async () => 
   expect(await storedFields(claimedFirst)).toMatchObject({ status: { stringValue: 'claimed' } });
 });
 
-test('the Mac app lists, edits and cancels through the same procedures, and the bridge speaks API 11 @TS008', async () => {
+test('the Mac app lists, edits and cancels through the same procedures, and the bridge speaks at least API 11 @TS008', async () => {
   expect(API_VERSION).toBeGreaterThanOrEqual(11);
   await writeOwnerTimezone(CHICAGO);
   const requestId = await queue({ sendAt: `${AHEAD}T09:00` });
@@ -299,12 +298,12 @@ test('the Mac app lists, edits and cancels through the same procedures, and the 
 
 /** The agent queues TEXT to PHONE (scheduled with a sendAt): its requestId. */
 function queue(schedule?: Schedule): Promise<string> {
-  return queueText(QUEUED, schedule);
+  return queueTo(PHONE, { text: TEXT, ...schedule });
 }
 
 /** TEXT queued to PHONE, its first attempt failed (no_match), so it waits to retry: its requestId. */
 function retryWait(): Promise<string> {
-  return retryWaitText(QUEUED);
+  return queueRetryWait(PHONE, { text: TEXT });
 }
 
 /** A queued text moved to this status (retry_wait through a failed attempt; any other written as the bridge would): its requestId. */

@@ -1,6 +1,12 @@
 /* The tray popover's shell (F017, "Settings Pane"): a fixed toolbar of panel tabs, the selected panel's body (the only
    part that scrolls) and a status footer, in the system font, following the system's light or dark mode. The tokens
-   reuse the Captioning window's values (captioning.css) and add the popover's own; panels use them in their own CSS. */
+   reuse the Captioning window's values (captioning.css) and add the popover's own; panels use them in their own CSS.
+   F021: the panel- rules are the parts every list panel shares (Popover.ui builds them): the grouped inset list, its
+   rows, the status chip and the open statuses' marks (a shape and a word, never colour alone), the muted and reason
+   lines, the row's actions, the small button, the state block and the error line. F025: also the dialog parts the
+   Pending Sends and Settings panels share (moved from the Pending Sends panel): the default button, the modal dialog
+   and its sheet width, its title, a field's label and input, the notice and alert lines, and the footer. A panel's own
+   CSS adds only its own. */
 :root {
   --text: #1d1d1f;
   --muted: #6e6e73;
@@ -143,4 +149,231 @@ button {
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* The parts every list panel shares (F021, moved from the Pending Sends panel; F018 moved its destructive button and
+   alert width here too, on their second use). */
+.panel-count {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.panel-group {
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--group-bg);
+}
+
+.panel-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.panel-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-left: 12px;
+  padding: 10px 12px 10px 0;
+}
+
+.panel-row + .panel-row {
+  border-top: 1px solid var(--separator);
+}
+
+.panel-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.panel-details p {
+  margin: 0;
+}
+
+.panel-recipient {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.panel-muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.panel-meta {
+  margin-top: 2px;
+}
+
+.panel-reason {
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.panel-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* The open statuses' marks: a filled dot (scheduled), a hollow ring (queued), a triangle (retrying), a square (sending). */
+.panel-mark {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+}
+
+.panel-mark-scheduled {
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.panel-mark-queued {
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+}
+
+.panel-mark-retrying {
+  width: 0;
+  height: 0;
+  border-right: 4px solid transparent;
+  border-bottom: 7px solid var(--warning);
+  border-left: 4px solid transparent;
+}
+
+.panel-mark-sending {
+  background: var(--success);
+}
+
+.panel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+}
+
+.panel-button {
+  min-height: 24px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--group-bg);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.panel-button:disabled {
+  opacity: 0.5;
+}
+
+.panel-state {
+  padding: 32px;
+  text-align: center;
+}
+
+.panel-state p {
+  margin: 0 0 4px;
+}
+
+.panel-state-line {
+  font-weight: 600;
+}
+
+.panel-state .panel-button {
+  margin-top: 8px;
+}
+
+.panel-error {
+  color: var(--error);
+}
+
+.panel-default {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  .panel-default {
+    color: #10161f;
+  }
+}
+
+.panel-destructive {
+  color: var(--error);
+}
+
+/* The panels' sheets and alerts: modal dialogs over a dimmed window. */
+.panel-dialog {
+  box-sizing: border-box;
+  padding: 16px 20px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--group-bg);
+  color: var(--text);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+}
+
+.panel-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.panel-sheet {
+  width: 440px;
+}
+
+.panel-alert {
+  width: 320px;
+}
+
+.panel-dialog-title {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.panel-label {
+  display: block;
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+
+.panel-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.panel-notice {
+  margin: 10px 0 0;
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.panel-dialog-error {
+  min-height: 1.4em;
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.panel-footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 14px;
 }
