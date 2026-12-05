@@ -261,7 +261,7 @@ The owner and agents see pending and scheduled sends and can change or cancel th
 
 ---
 
-## 🔵 C005 — Agent Guardrails
+## 🟢 C005 — Agent Guardrails
 
 _Keeps agents acting only for the people the owner trusts, and gives the owner a stop switch and a full record._
 
@@ -305,7 +305,7 @@ The owner and agents can review every send and who asked for it.
 
 ---
 
-### 🔵 F022 — Bridge Skills Delivered Over MCP
+### 🟢 F022 — Bridge Skills Delivered Over MCP
 
 The bridge ships its own agent skills to MCP clients that support skills, so every agent follows the same send and trust policy.
 
