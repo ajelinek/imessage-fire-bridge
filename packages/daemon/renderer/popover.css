@@ -1,6 +1,12 @@
 /* The tray popover's shell (F017, "Settings Pane"): a fixed toolbar of panel tabs, the selected panel's body (the only
    part that scrolls) and a status footer, in the system font, following the system's light or dark mode. The tokens
-   reuse the Captioning window's values (captioning.css) and add the popover's own; panels use them in their own CSS. */
+   reuse the Captioning window's values (captioning.css) and add the popover's own; panels use them in their own CSS.
+   F021: the panel- rules are the parts every list panel shares (Popover.ui builds them): the grouped inset list, its
+   rows, the status chip and the open statuses' marks (a shape and a word, never colour alone), the muted and reason
+   lines, the row's actions, the small button, the state block and the error line. F025: also the dialog parts the
+   Pending Sends and Settings panels share (moved from the Pending Sends panel): the default button, the modal dialog
+   and its sheet width, its title, a field's label and input, the notice and alert lines, and the footer. A panel's own
+   CSS adds only its own. */
 :root {
   --text: #1d1d1f;
   --muted: #6e6e73;
@@ -145,9 +151,13 @@ button {
   outline-offset: 2px;
 }
 
-/* The building blocks every panel shares (F018; the shell's el/button/showState/showList/dialogLines use them): a
-   grouped inset list of rows, buttons (default and destructive), the empty/loading/failed states, and modal sheets and
-   alerts over a dimmed window. Each panel's own stylesheet adds only what is specific to it. */
+/* The parts every list panel shares (F021, moved from the Pending Sends panel; F018 moved its destructive button and
+   alert width here too, on their second use). */
+.panel-count {
+  color: var(--muted);
+  font-weight: 400;
+}
+
 .panel-group {
   overflow: hidden;
   border-radius: 10px;
@@ -181,14 +191,75 @@ button {
   margin: 0;
 }
 
+.panel-recipient {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .panel-muted {
   color: var(--muted);
   font-size: 12px;
 }
 
+.panel-meta {
+  margin-top: 2px;
+}
+
+.panel-reason {
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.panel-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* The open statuses' marks: a filled dot (scheduled), a hollow ring (queued), a triangle (retrying), a square (sending). */
+.panel-mark {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+}
+
+.panel-mark-scheduled {
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.panel-mark-queued {
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+}
+
+.panel-mark-retrying {
+  width: 0;
+  height: 0;
+  border-right: 4px solid transparent;
+  border-bottom: 7px solid var(--warning);
+  border-left: 4px solid transparent;
+}
+
+.panel-mark-sending {
+  background: var(--success);
+}
+
 .panel-actions {
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
 }
 
 .panel-button {
@@ -203,22 +274,6 @@ button {
 
 .panel-button:disabled {
   opacity: 0.5;
-}
-
-.panel-default {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: #ffffff;
-}
-
-@media (prefers-color-scheme: dark) {
-  .panel-default {
-    color: #10161f;
-  }
-}
-
-.panel-destructive {
-  color: var(--error);
 }
 
 .panel-state {
@@ -242,6 +297,23 @@ button {
   color: var(--error);
 }
 
+.panel-default {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  .panel-default {
+    color: #10161f;
+  }
+}
+
+.panel-destructive {
+  color: var(--error);
+}
+
+/* The panels' sheets and alerts: modal dialogs over a dimmed window. */
 .panel-dialog {
   box-sizing: border-box;
   padding: 16px 20px;

@@ -1,6 +1,6 @@
-/* The Trusted People panel (F018): what is its own on top of the shell's shared panel classes (popover.css), using the
-   shell's tokens: a header with Add Person…, a one-line explainer, each person's name, phone number and email, and the
-   sheet's hint. */
+/* The Trusted People panel (F018): what is its own on top of the shell's shared panel- rules (popover.css: the list, its
+   states, the sheet, the alert and its buttons), using the shell's tokens: a header with Add Person…, a one-line
+   explainer, each person's name, phone number and email, and the sheet's hint. */
 .tp-header {
   display: flex;
   gap: 12px;
@@ -25,10 +25,6 @@
 
 .tp-name {
   font-weight: 600;
-}
-
-.tp-sheet {
-  width: 400px;
 }
 
 .tp-hint {

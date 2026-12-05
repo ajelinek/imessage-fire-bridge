@@ -4,17 +4,22 @@
 // one-time code (isOtp) is never found: the engines filter it out before the cap, and the hits are checked again after.
 // Production runs the pipeline engine; only the Functions emulator, which cannot run search(), runs the emulator engine.
 // Nothing here logs: neither the query nor what it finds. An engine's failure propagates (the tool's generic error).
+// F025: a sender's phone number typed without its country code is read in the owner's default phone region.
 import { documentMatches, equal, equalAny, field, greaterThanOrEqual, lessThan } from '@google-cloud/firestore/pipelines';
 import type { BooleanExpression, Pipeline, PipelineSnapshot } from '@google-cloud/firestore/pipelines';
 import { Timestamp, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import type { PhoneRegion } from './api-contract.js';
 import { db } from './firebase.js';
 import { chatOf, hitsOf, isNotOtp, storedHandleForms, type Chat, type MessageHit, type StoredDocument } from './message-reads.js';
 import { isFunctionsEmulator } from './oauth/clients.js';
 import type { SearchChatsInput, SearchMessagesInput } from './router.js';
+import { getOwnerSettings } from './settings.js';
 
+/** A message search as an engine runs it: the input, and (F025) the region a sender's phone number is read in. */
+export type MessageQuery = SearchMessagesInput & { region?: PhoneRegion };
 /** How a search finds stored documents, at most the input's limit: messages newest first, chats most recently active first. */
 export type SearchEngine = {
-  messages(input: SearchMessagesInput): Promise<StoredDocument[]>;
+  messages(input: MessageQuery): Promise<StoredDocument[]>;
   chats(input: SearchChatsInput): Promise<StoredDocument[]>;
 };
 
@@ -24,7 +29,9 @@ type MessageFilter = { field: string } & ({ op: '==' | '>=' | '<'; value: unknow
 /** The owner's messages with every word of the query that pass the input's filters, newest first, each with its chat. */
 export async function searchMessages(input: SearchMessagesInput): Promise<{ messages: MessageHit[] }> {
   // Defense in depth: whatever an engine returns, a one-time code is never a hit.
-  const found = (await searchEngine().messages(input)).filter(isNotOtp).slice(0, input.limit);
+  // The owner's region is read only when a sender is named.
+  const region = input.person === undefined ? undefined : (await getOwnerSettings()).defaultPhoneRegion;
+  const found = (await searchEngine().messages({ ...input, region })).filter(isNotOtp).slice(0, input.limit);
   return { messages: await hitsOf(found) };
 }
 
@@ -52,7 +59,7 @@ export const pipelineEngine: SearchEngine = {
  * stage after the search (the spike never confirmed in-search filter placement in production), then newest first
  * again (so the order never depends on where stages keeping the search's sort), then the cap.
  */
-export function messagesPipeline(input: SearchMessagesInput): Pipeline {
+export function messagesPipeline(input: MessageQuery): Pipeline {
   const newestFirst = field('sentAt').descending();
   const searched = db.pipeline().collection('messages').search({ query: documentMatches(input.query), sort: newestFirst });
   return filtersOf(input)
@@ -63,11 +70,11 @@ export function messagesPipeline(input: SearchMessagesInput): Pipeline {
 
 // The message filters of a search: never a one-time code; only the chat, the sender (in any form their handle may be
 // stored in) and the sent-time range (after inclusive, before exclusive) asked for.
-function filtersOf({ chatGuid, person, after, before }: SearchMessagesInput): MessageFilter[] {
+function filtersOf({ chatGuid, person, after, before, region }: MessageQuery): MessageFilter[] {
   return [
     { field: 'isOtp', op: '==', value: false },
     ...(chatGuid === undefined ? [] : [{ field: 'chatGuid', op: '==', value: chatGuid } as const]),
-    ...(person === undefined ? [] : [{ field: 'senderHandle', op: 'in', value: storedHandleForms(person) } as const]),
+    ...(person === undefined ? [] : [{ field: 'senderHandle', op: 'in', value: storedHandleForms(person, region) } as const]),
     ...(after === undefined ? [] : [{ field: 'sentAt', op: '>=', value: Timestamp.fromDate(new Date(after)) } as const]),
     ...(before === undefined ? [] : [{ field: 'sentAt', op: '<', value: Timestamp.fromDate(new Date(before)) } as const]),
   ];

@@ -292,7 +292,7 @@ The owner stops every send with one switch and resumes when ready.
 
 ---
 
-### 🔵 F021 — Send History
+### 🟢 F021 — Send History
 
 The owner and agents can review every send and who asked for it.
 
@@ -349,7 +349,7 @@ The owner checks the Mac's permissions from the menu bar and is guided to fix an
 
 ---
 
-### 🔵 F025 — Settings
+### 🟢 F025 — Settings
 
 The owner adjusts how the bridge behaves from the menu bar.
 

@@ -1,13 +1,17 @@
 // The tray popover's Trusted People panel, main side (F018): the owner adds, edits and removes the people agents may
 // auto-respond to and act for. Its snapshot is the bridge's own list (trusted.list, through the core's bridge calls),
-// refetched as every bridge panel's is (bridge-panel.ts); only this Mac app writes the list, so nothing else changes it.
+// kept by bridge-list-feed.ts as every popover panel's is: refetched when the popover opens, on becoming linked, after
+// each change and on the page's Try Again, but not on changes to the open send requests (only this Mac app writes the
+// list, so nothing else changes it).
 // The page's add, update and remove are checked here (their shape: a full name, a phone number and an email as strings,
 // blank ones left out, and an update's or remove's id), never trusted, and answered with "Added", "Saved" or "Removed", or
 // why not: a fixed line for the bridge's refusal, which never quotes the input. The bridge normalizes and validates the
-// rest. Nothing here logs, so no name, phone number or email reaches a log.
+// rest (a phone number in the owner's default phone region). Nothing here logs, so no name, phone number or email reaches a log.
 import type { TrustedPeople } from '../../function/src/trusted-people.js';
 import type { TrustedPersonInput } from '../../function/src/router.js';
-import { BridgePanel, isRecord, isString, type BridgePanelCore, type BridgePanelSnapshot, type IntentAnswer } from './bridge-panel.js';
+import { BridgeListFeed, isRecord, isString, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
+import type { BridgeCallOptions } from './link.js';
+import type { IntentAnswer } from './pending-sends-panel.js';
 import type { PopoverPanel } from './popover-window.js';
 import { addTrustedPerson, listTrustedPeople, removeTrustedPerson, updateTrustedPerson } from './trpc.js';
 
@@ -20,7 +24,7 @@ export const TRUSTED_PEOPLE_CHANNELS = {
   refresh: 'trusted-people:refresh',
 } as const;
 /** What the panel shows: not linked, the first list loading, a list that couldn't be fetched, or the bridge's list. */
-export type TrustedPeopleSnapshot = BridgePanelSnapshot<TrustedPeople>;
+export type TrustedPeopleSnapshot = BridgeListSnapshot<TrustedPeople>;
 
 const CHECK_INPUT = 'Enter a full name and at least one valid phone number or email.';
 const NOT_SENT: IntentAnswer = { ok: false, message: CHECK_INPUT };
@@ -36,22 +40,23 @@ const REFUSALS: Readonly<Record<number, string>> = {
 };
 
 /** The Trusted People panel on this core, for the popover's controller (popover-window.ts). */
-export function trustedPeoplePanel(core: BridgePanelCore): PopoverPanel {
-  const panel = new BridgePanel(core, { fetch: (options) => listTrustedPeople(options), refusals: REFUSALS });
-  // Every answer the bridge gives a change is that change done (a refusal is an error).
-  const changed = (done: IntentAnswer) => () => done;
-  return panel.popoverPanel(TRUSTED_PEOPLE_CHANNELS, {
+export function trustedPeoplePanel(core: BridgeListCore): PopoverPanel {
+  const feed = new BridgeListFeed(core, (options) => listTrustedPeople(options), LOAD_FAILED, { refetchOnOutboxChange: false });
+  // A change through the feed: every answer the bridge gives is that change done (a refusal is an error); then a refetch.
+  const change = (call: (options: BridgeCallOptions) => Promise<unknown>, done: IntentAnswer) =>
+    feed.change({ call, answer: () => done, failed: (message): IntentAnswer => ({ ok: false, message }), refusals: REFUSALS });
+  return feed.panel(TRUSTED_PEOPLE_CHANNELS, {
     [TRUSTED_PEOPLE_CHANNELS.add]: (input) => {
       const person = personInput(input);
-      return person === undefined ? NOT_SENT : panel.change((options) => addTrustedPerson(options, person), changed(ADDED));
+      return person === undefined ? NOT_SENT : change((options) => addTrustedPerson(options, person), ADDED);
     },
     [TRUSTED_PEOPLE_CHANNELS.update]: (input) => {
       const [id, person] = [idOf(input), personInput(input)];
-      return id === undefined || person === undefined ? NOT_SENT : panel.change((options) => updateTrustedPerson(options, { id, ...person }), changed(SAVED));
+      return id === undefined || person === undefined ? NOT_SENT : change((options) => updateTrustedPerson(options, { id, ...person }), SAVED);
     },
     [TRUSTED_PEOPLE_CHANNELS.remove]: (input) => {
       const id = idOf(input);
-      return id === undefined ? NOT_SENT : panel.change((options) => removeTrustedPerson(options, id), changed(REMOVED));
+      return id === undefined ? NOT_SENT : change((options) => removeTrustedPerson(options, id), REMOVED);
     },
   });
 }

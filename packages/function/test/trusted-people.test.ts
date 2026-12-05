@@ -3,7 +3,8 @@
 // system/trustedUsers; an agent reads the list (list_trusted_people) but every write from a client that is not the Mac app
 // is refused by the bridge. Every message a read tool returns carries senderTrusted, computed from the list on each read
 // (the owner's own messages never trusted), and the list never limits sending. The Mac app's calls are made here as it
-// makes them (createCaller); messages are seeded as the sync stores them. TS001-TS006.
+// makes them (createCaller); messages are seeded as the sync stores them; a phone number is read in the owner's default
+// phone region (F025). TS001-TS006.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
@@ -25,12 +26,14 @@ import {
   requestTrpc,
   seedCloudCopy,
   systemDocument,
+  writeFirestoreDocument,
   writePlainDocument,
 } from './support.js';
 
 const JANE_PHONE = '+15551234567';
 const JANE_EMAIL = 'jane@example.com';
 const STRANGER = '+15559876543';
+const UK_MOBILE = '07700 900123';
 const CHAT = 'iMessage;+;chat-trusted';
 const MAX_TRUSTED_PEOPLE = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -131,6 +134,17 @@ test('entries need a full name and a valid phone number or email, and stay uniqu
   const { person: other } = await mac.trusted.add({ fullName: 'Someone Else', phone: '+15550003333' });
   await expect(mac.trusted.update({ id: other.id, fullName: 'Someone Else', phone: '1 555 123 4567' })).rejects.toMatchObject({ code: 'CONFLICT' });
 
+  // A phone number typed without its country code is read in the owner's default phone region (F025), as a send's is:
+  // a UK mobile is no phone number in the US, and is stored as its E.164 number once the region is the United Kingdom.
+  await expect(mac.trusted.add({ fullName: 'Uma Patel', phone: UK_MOBILE })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  const settingsBefore = await systemDocument('settings');
+  await mac.settings.update({ defaultPhoneRegion: 'GB' });
+  try {
+    expect((await mac.trusted.add({ fullName: 'Uma Patel', phone: UK_MOBILE })).person).toMatchObject({ phone: '+447700900123' });
+  } finally {
+    await restoreSystemDocument('settings', settingsBefore);
+  }
+
   // Jane's own entry keeps its phone and email when updated.
   expect((await mac.trusted.update({ id: person.id, ...JANE, fullName: 'Jane Doe-Smith' })).person).toMatchObject({ fullName: 'Jane Doe-Smith', phone: JANE_PHONE });
 
@@ -204,7 +218,7 @@ test('the trusted list never restricts sending @TS006', async () => {
   // And both requests are stored.
   const stored = (await outboxDocuments()).map(({ name }) => name.split('/').at(-1));
   expect(stored).toEqual(expect.arrayContaining([first['requestId'], second['requestId']]));
-  expect(API_VERSION).toBe(12);
+  expect(API_VERSION).toBeGreaterThanOrEqual(14);
 });
 
 /** The agent's list_trusted_people result's people, after checking it carries the untrusted notice. */
@@ -232,6 +246,21 @@ function senderTrust(result: Record<string, unknown>): Record<string, unknown> {
 function storedEntries(stored: FirestoreDocument | undefined): Record<string, unknown>[] {
   const data = stored?.fields?.['data'] as { mapValue?: { fields?: { entries?: { arrayValue?: { values?: { mapValue: { fields: Record<string, unknown> } }[] } } } } } | undefined;
   return (data?.mapValue?.fields?.entries?.arrayValue?.values ?? []).map(({ mapValue }) => mapValue.fields);
+}
+
+/**
+ * Puts system/<id> back exactly as it was before (`before`): deleted if it did not exist, else its fields rewritten and
+ * any field added since removed, so later suites sharing the emulator see no trace of this one.
+ */
+async function restoreSystemDocument(id: string, before: FirestoreDocument | undefined): Promise<void> {
+  const now = await systemDocument(id);
+  if (before === undefined) {
+    if (now !== undefined) await deleteDocuments([now]);
+    return;
+  }
+  const kept = before.fields ?? {};
+  const added = Object.keys(now?.fields ?? {}).filter((field) => !(field in kept));
+  await writeFirestoreDocument(`system/${id}`, kept, added);
 }
 
 async function clearTrustedPeople(): Promise<void> {

@@ -6,19 +6,18 @@
 // first, Keep being the default. A sheet's unsaved draft is kept per person (and one for a new person) until it is saved
 // or the person leaves the list, whatever closes the sheet; a live update never re-renders or closes an open dialog, and
 // disables its action, with a notice, once its person has left the list. Refusals show inside the open dialog, which
-// stays open; a change done is announced on the shell's status line. Main and the bridge check every intent; names,
-// phone numbers, emails and refusals are only ever set with textContent.
+// stays open; a change done is announced on the shell's status line. The list's frame, states and rows, the sheet, the
+// alert, a field, the dialog lines and notice, and focus return are the shell's shared parts (Popover.ui, popover.css's
+// panel- rules); this adds only
+// the header with Add Person…, the explainer and a person's row. Main and the bridge check every intent; names, phone
+// numbers, emails and refusals are only ever set with textContent.
 (() => {
   const api = window.popover.trustedPeople;
+  const { el, button, listView, returnFocus, field, showBlocked, alert, sheet } = Popover.ui;
   // The draft key of a person not on the list yet.
   const NEW_PERSON = 'new';
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="6.5" r="3.5"/><path d="M3.5 17.5c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5z"/></svg>';
   const FAILED_ANSWER = 'That didn’t work. Try again.';
-
-  // The shell's API (popover.js), with the building blocks every panel shares; set when the shell renders the panel.
-  let shell;
-  const el = (...args) => shell.el(...args);
-  const button = (...args) => shell.button(...args);
 
   Popover.addPanel({
     id: 'trusted-people',
@@ -29,25 +28,29 @@
     render: renderPanel,
   });
 
-  function renderPanel(section, given) {
-    shell = given;
-    const heading = el('h1', 'tp-heading', 'Trusted People');
-    heading.tabIndex = -1;
-    const header = el('div', 'tp-header');
+  function renderPanel(section, shell) {
+    const view = listView(section, {
+      title: 'Trusted People',
+      failedLine: 'Couldn’t load trusted people',
+      emptyLine: 'No trusted people yet.',
+      emptyDetail: 'Add the people agents may act for without asking.',
+      retry: () => api.refresh(),
+      items: (snapshot) => snapshot.people,
+    });
+    const panel = { section, shell, view, state: 'loading', people: new Map(), drafts: new Map() };
+    // The heading shares a header with Add Person…, and the explainer sits above the list's box.
     const add = button('Add Person…', 'panel-button', (event) => panel.sheet.open(undefined, event.currentTarget));
     add.dataset.focusKey = 'add';
-    header.append(heading, add);
-    const explainer = el('p', 'panel-muted tp-explainer', 'Agents may auto-reply to and act for these people without asking. This list never limits who the bridge can send to.');
-    const body = el('div', 'panel-group');
-    section.append(header, explainer, body);
-    const panel = { section, shell, heading, body, state: 'loading', people: new Map(), drafts: new Map(), loadingTimer: undefined };
+    const header = el('div', 'tp-header');
+    view.heading.before(header);
+    header.append(view.heading, add);
+    view.body.before(el('p', 'panel-muted tp-explainer', 'Agents may auto-reply to and act for these people without asking. This list never limits who the bridge can send to.'));
     panel.sheet = personSheet(panel);
     panel.removal = removeAlert(panel);
     api.onSnapshot((snapshot) => showSnapshot(panel, snapshot));
   }
 
   function showSnapshot(panel, snapshot) {
-    clearTimeout(panel.loadingTimer);
     panel.state = snapshot.state;
     // Only a loaded list replaces the people and drops the drafts of those who left it; a failed, loading or not-linked
     // snapshot keeps both, so a blip never throws away an unsaved edit.
@@ -55,22 +58,9 @@
       panel.people = new Map(snapshot.people.map((person) => [person.id, person]));
       for (const key of [...panel.drafts.keys()].filter((id) => id !== NEW_PERSON && !panel.people.has(id))) panel.drafts.delete(key);
     }
-    showBody(panel, snapshot);
+    if (panel.view.show(snapshot)) panel.view.rows(snapshot.people.map((person) => row(panel, person)));
     panel.sheet.refreshed();
     panel.removal.refreshed();
-  }
-
-  // The rows are replaced by id; the button that had focus keeps it when its row is still there.
-  function showBody(panel, snapshot) {
-    const { body } = panel;
-    if (snapshot.state === 'loading') {
-      panel.loadingTimer = shell.showLoading(body);
-      return;
-    }
-    if (snapshot.state === 'notLinked') return shell.showState(body, 'This Mac isn’t linked to a bridge', 'Link it from the menu bar menu.');
-    if (snapshot.state === 'failed') return shell.showState(body, 'Couldn’t load trusted people', snapshot.message, () => api.refresh());
-    if (snapshot.people.length === 0) return shell.showState(body, 'No trusted people yet.', 'Add the people agents may act for without asking.');
-    return shell.showList(body, snapshot.people.map((person) => row(panel, person)));
   }
 
   function row(panel, person) {
@@ -95,8 +85,8 @@
   }
 
   /** Focus goes back to the button that opened the dialog (Add Person… is in the header), or to the heading. */
-  function returnFocus(panel, opener) {
-    shell.returnFocus(panel.section, panel.heading, opener);
+  function focusBack(panel, opener) {
+    returnFocus(panel.section, panel.view.heading, opener);
   }
 
   /** Why the open dialog's person can't be changed now ('' while they can, and always for a new person). */
@@ -108,51 +98,17 @@
   // Disables the dialog's action, with a notice, once its person has left the list (or the Mac isn't linked).
   function checkStillOpen(panel, state, action) {
     if (!state.dialog.open) return;
-    const notice = blockedNotice(panel, state.id);
-    action.disabled = notice !== '' || state.busy;
-    state.lines.notice.hidden = notice === '';
-    state.lines.notice.textContent = notice;
-  }
-
-  /** A modal dialog of this kind (sheet or alert) in the panel's section, labelled by its title. */
-  function dialogOf(panel, kind, title, role) {
-    const dialog = el('dialog', `panel-dialog panel-${kind} tp-${kind}`);
-    title.id = `tp-${kind}-title`;
-    dialog.setAttribute('aria-labelledby', title.id);
-    if (role) dialog.setAttribute('role', role);
-    panel.section.append(dialog);
-    return dialog;
+    showBlocked(state.lines, action, blockedNotice(panel, state.id), state.busy);
   }
 
   function personSheet(panel) {
-    const title = el('h2', 'panel-dialog-title');
-    const dialog = dialogOf(panel, 'sheet', title);
-    const form = el('form', 'tp-form');
-    form.noValidate = true;
-    const inputs = {
-      fullName: field(form, 'tp-full-name', 'Full name', 'text'),
-      phone: field(form, 'tp-phone', 'Phone', 'tel'),
-      email: field(form, 'tp-email', 'Email', 'email'),
-    };
-    inputs.fullName.required = true;
-    inputs.fullName.autocomplete = 'off';
-    const hint = el('p', 'panel-muted tp-hint', 'At least one phone number or email.');
-    hint.id = 'tp-contact-hint';
-    inputs.phone.setAttribute('aria-describedby', hint.id);
-    inputs.email.setAttribute('aria-describedby', hint.id);
-    form.append(hint);
-    const lines = shell.dialogLines(form);
-    const save = el('button', 'panel-button panel-default', 'Save');
-    save.type = 'submit';
-    form.append(footer(button('Cancel', 'panel-button', () => dialog.close()), save));
-    form.prepend(title);
-    dialog.append(form);
+    const { dialog, form, heading, fields: inputs, lines, save } = sheet(panel.section, { id: 'tp-sheet', title: 'Add Person', addFields: personFields });
     const state = { dialog, lines, id: undefined, key: undefined, opener: undefined, busy: false };
 
     // A draft is kept only when it differs from the person as listed (or, for a new person, has anything in it).
     dialog.addEventListener('close', () => {
       if (state.key !== undefined) keepDraft(panel, state, inputs);
-      returnFocus(panel, state.opener);
+      focusBack(panel, state.opener);
       state.key = undefined;
     });
     form.addEventListener('submit', (event) => {
@@ -165,7 +121,7 @@
         if (id !== undefined && !person) return;
         const key = id ?? NEW_PERSON;
         Object.assign(state, { id, key, opener, busy: false });
-        title.textContent = person ? 'Edit Person' : 'Add Person';
+        heading.textContent = person ? 'Edit Person' : 'Add Person';
         fillDraft(inputs, panel.drafts.get(key) ?? draftOf(null, person));
         lines.error.textContent = '';
         dialog.showModal();
@@ -176,21 +132,26 @@
     };
   }
 
-  function field(form, id, label, type) {
-    const labelNode = el('label', 'panel-label', label);
-    labelNode.htmlFor = id;
-    const input = el('input', 'panel-input');
-    input.id = id;
-    input.type = type;
-    input.spellcheck = false;
-    form.append(labelNode, input);
-    return input;
+  /** The sheet's fields: the full name, phone number and email, and the hint that one of the last two is needed. */
+  function personFields(form) {
+    const inputs = {
+      fullName: field(form, 'tp-full-name', 'Full name', textInput('text')),
+      phone: field(form, 'tp-phone', 'Phone', textInput('tel')),
+      email: field(form, 'tp-email', 'Email', textInput('email')),
+    };
+    inputs.fullName.required = true;
+    inputs.fullName.autocomplete = 'off';
+    const hint = el('p', 'panel-muted tp-hint', 'At least one phone number or email.');
+    hint.id = 'tp-contact-hint';
+    inputs.phone.setAttribute('aria-describedby', hint.id);
+    inputs.email.setAttribute('aria-describedby', hint.id);
+    form.append(hint);
+    return inputs;
   }
 
-  function footer(...buttons) {
-    const node = el('div', 'panel-footer');
-    node.append(...buttons);
-    return node;
+  /** A sheet's text input of this type, unchecked for spelling. */
+  function textInput(type) {
+    return Object.assign(el('input', 'panel-input'), { type, spellcheck: false });
   }
 
   /** The form's values, or (with none) the person's own ('' for a new person). */
@@ -242,21 +203,13 @@
   }
 
   function removeAlert(panel) {
-    const title = el('h2', 'panel-dialog-title');
-    const dialog = dialogOf(panel, 'alert', title, 'alertdialog');
-    const detail = el('p', 'panel-muted', 'Agents will ask before acting for them.');
-    detail.id = 'tp-remove-detail';
-    dialog.setAttribute('aria-describedby', detail.id);
-    dialog.append(title, detail);
-    const lines = shell.dialogLines(dialog);
-    const keep = button('Keep', 'panel-button panel-default', () => dialog.close());
-    keep.autofocus = true;
-    const remove = button('Remove', 'panel-button panel-destructive');
-    dialog.append(footer(keep, remove));
+    const texts = { id: 'tp-remove', keepLabel: 'Keep', actionLabel: 'Remove' };
+    const { dialog, title, detail, lines, keep, action: remove } = alert(panel.section, texts);
+    detail.append(el('p', 'panel-muted', 'Agents will ask before acting for them.'));
     const state = { dialog, lines, id: undefined, opener: undefined, busy: false };
     remove.addEventListener('click', () => void removePerson(panel, state, remove));
     dialog.addEventListener('close', () => {
-      returnFocus(panel, state.opener);
+      focusBack(panel, state.opener);
       state.id = undefined;
     });
     return {

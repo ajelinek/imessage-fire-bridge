@@ -3,34 +3,23 @@
 // maxAttempts end it failed (attempts_exhausted); after imessageAttemptsBeforeSms failed attempts a phone number's claim
 // answers SMS, whatever service the rows that failed them were on. The Mac app's calls are made here as it makes them (createCaller); no text is ever sent.
 // TS002: the backoff, and a claim before nextAttemptAt. TS003: the SMS switch, never for an email or chat. TS004:
-// exhaustion. TS005: no_match and send_error retry too. TS006: a request keeps the limits it was created with. TS007: an
+// exhaustion. TS005: no_match and send_error retry too. TS006: a request keeps the limits it was created with (F025: its
+// backoff is the settings' at each failure, settings.test.ts). TS007: an
 // RCS attempt is recorded as RCS. F014 TS006 (tagged @F014-TS006): a claim answers the method of the request's previous
 // attempt (lastMethod), so the Mac app can escalate a new recipient to a new conversation (ui), and a ui attempt's
 // reasons are recorded; API 8 or later.
-import { randomUUID } from 'node:crypto';
-import { afterAll, beforeEach, expect, test, vi } from 'vitest';
+import { afterAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { retryDelayMs } from '../src/outbox-store.js';
-import { appRouter } from '../src/router.js';
-import { clearCloudCopy, clearOutbox, collectionDocuments, deleteDocuments, outboxDocuments, seedCloudCopy, writeSendSettings } from './support.js';
+import { agent, claimWhenDue, failAttempt, mac, outboxFields, queue, recordFailure, servicesClaimed } from './outbox-calls.js';
+import { clearCloudCopy, clearOutbox, collectionDocuments, deleteDocuments, seedCloudCopy, writeSendSettings } from './support.js';
 
-const TEXT = 'Running 10 min late, save me a seat';
 const PHONE = '+15551234567';
 const EMAIL = 'bob@example.com';
 const GROUP = 'iMessage;+;chat-soccer';
 const SENT_AT = Date.UTC(2026, 11, 3, 16, 30);
 // The small limits these tests run with: 1 s doubling to 2 s, 4 attempts, 2 of them as iMessage.
 const SMALL = { backoffBaseSeconds: 1, backoffMaxSeconds: 2, maxAttempts: 4, imessageAttemptsBeforeSms: 2 };
-// How long a due request may take to be claimed, past its nextAttemptAt.
-const DUE_WAIT_MS = 5_000;
-
-type Service = 'iMessage' | 'SMS' | 'RCS';
-type Method = 'chat' | 'participant' | 'ui';
-type Failure = { service?: Service; method?: Method; result?: 'error' | 'no_match'; reason?: string };
-
-const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
-const agent = appRouter.createCaller({ uid: 'owner', clientId: 'connector', macApp: false });
-
 beforeEach(clearAll);
 afterAll(clearAll);
 
@@ -130,22 +119,22 @@ test.each([
   expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'retry_wait', reason, nextAttemptAt: expect.any(String), attempts: [{ n: 1, result }] });
 });
 
-test('a request keeps the limits and backoff it was created with when the settings change later @TS006', { timeout: 30_000 }, async () => {
+test('a request keeps the limits it was created with when the settings change later @TS006', { timeout: 30_000 }, async () => {
   // Given a text queued under the default settings, and one under small limits.
   const byDefault = await queue(PHONE);
   await writeSendSettings(SMALL);
   const small = await queue(PHONE);
 
-  // When the settings change.
-  await writeSendSettings({ backoffBaseSeconds: 5, backoffMaxSeconds: 60, maxAttempts: 9, imessageAttemptsBeforeSms: 7 });
+  // When the settings' limits change (F025: the backoff is read at each failure, so it stays small here).
+  await writeSendSettings({ backoffBaseSeconds: SMALL.backoffBaseSeconds, backoffMaxSeconds: SMALL.backoffMaxSeconds, maxAttempts: 9, imessageAttemptsBeforeSms: 7 });
 
-  // Then each request keeps the limits it was created with.
-  const [first, second] = [byDefault, small].map((requestId) => outboxFields(requestId));
-  expect(await first).toMatchObject({ maxAttempts: 15, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 30, backoffMaxSeconds: 3_600 });
-  expect(await second).toMatchObject(SMALL);
+  // Then each request keeps the limits it was created with, and none copies the backoff.
+  const [first, second] = await Promise.all([byDefault, small].map((requestId) => outboxFields(requestId)));
+  expect(first).toMatchObject({ maxAttempts: 15, imessageAttemptsBeforeSms: 5 });
+  expect(second).toMatchObject({ maxAttempts: SMALL.maxAttempts, imessageAttemptsBeforeSms: SMALL.imessageAttemptsBeforeSms });
+  for (const fields of [first, second]) expect(Object.keys(fields ?? {})).not.toEqual(expect.arrayContaining(['backoffBaseSeconds']));
 
-  // And the small one retries after its own 1 s doubling to 2 s (not 5 s doubling), switches to SMS after its own 2
-  // attempts, and ends after its own 4.
+  // And the small one retries after 1 s doubling to 2 s, switches to SMS after its own 2 attempts, and ends after its own 4.
   const started = Date.now();
   expect(await servicesClaimed(small, 4)).toEqual(['iMessage', 'iMessage', 'SMS', 'SMS']);
   const elapsed = Date.now() - started;
@@ -195,58 +184,6 @@ test('a claim answers the previous attempt\'s method, none on the first, and a u
   const { attempts } = await agent.outbox.status({ requestId });
   expect(attempts.map(({ method }) => method)).toEqual(['participant', 'ui', 'ui']);
 });
-
-/** An agent queues a text to this recipient: its requestId. */
-async function queue(to: string): Promise<string> {
-  const requestId = randomUUID();
-  expect(await agent.outbox.create({ requestId, to, text: TEXT })).toMatchObject({ status: 'queued' });
-  return requestId;
-}
-
-/** The Mac app claims the request, marks it sending and records a failed attempt: the request's new status. */
-async function failAttempt(requestId: string, failure: Failure = {}): Promise<string> {
-  expect(await mac.outbox.claim({ requestId })).toMatchObject({ claimed: true });
-  await mac.outbox.markSending({ requestId });
-  return recordFailure(requestId, failure);
-}
-
-/** The Mac app records the sending request's failed attempt (osascript failed, unless given): its new status. */
-async function recordFailure(requestId: string, { service = 'iMessage', method = 'chat', result = 'error', reason = 'messages_error' }: Failure): Promise<string> {
-  const attempt = { service, method, at: Date.now(), result, ...(result === 'error' && { error: 'osascript exit 1 (-1728)' }) } as const;
-  return (await mac.outbox.recordAttempt({ requestId, attempt, outcome: 'failed', reason })).status;
-}
-
-/** The Mac app's claim of the request once it is due, retried until then. */
-function claimWhenDue(requestId: string) {
-  return vi.waitFor(
-    async () => {
-      const claimed = await mac.outbox.claim({ requestId });
-      if (!claimed.claimed) throw new Error('the request is not due yet');
-      return claimed;
-    },
-    { timeout: DUE_WAIT_MS, interval: 100 },
-  );
-}
-
-/** The service each of this many attempts was claimed for, each attempt failing on it. */
-async function servicesClaimed(requestId: string, attempts: number): Promise<string[]> {
-  const services: string[] = [];
-  for (let n = 1; n <= attempts; n += 1) {
-    const claimed = n === 1 ? await mac.outbox.claim({ requestId }) : await claimWhenDue(requestId);
-    if (!claimed.claimed) throw new Error('the request was not claimed');
-    services.push(claimed.service);
-    await mac.outbox.markSending({ requestId });
-    await recordFailure(requestId, { service: claimed.service });
-  }
-  return services;
-}
-
-/** The request's stored fields, as plain numbers where Firestore holds integers. */
-async function outboxFields(requestId: string): Promise<Record<string, unknown>> {
-  const document = (await outboxDocuments()).find(({ name }) => name.endsWith(`/outbox/${requestId}`));
-  const fields = Object.entries(document?.fields ?? {}) as [string, { integerValue?: string }][];
-  return Object.fromEntries(fields.flatMap(([field, value]) => (value.integerValue === undefined ? [] : [[field, Number(value.integerValue)]])));
-}
 
 async function clearAll(): Promise<void> {
   await clearOutbox();

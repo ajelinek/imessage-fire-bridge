@@ -14,6 +14,8 @@ type PanelChannels = { snapshot: string; intents: Readonly<Record<string, string
 
 const PANELS: Readonly<Record<string, PanelChannels>> = {
   pendingSends: { snapshot: 'pending-sends:snapshot', intents: { edit: 'pending-sends:edit', cancel: 'pending-sends:cancel', refresh: 'pending-sends:refresh' } },
+  sendHistory: { snapshot: 'send-history:snapshot', intents: { refresh: 'send-history:refresh' } },
+  settings: { snapshot: 'settings:snapshot', intents: { save: 'settings:save', refresh: 'settings:refresh' } },
   trustedPeople: {
     snapshot: 'trusted-people:snapshot',
     intents: { add: 'trusted-people:add', update: 'trusted-people:update', remove: 'trusted-people:remove', refresh: 'trusted-people:refresh' },

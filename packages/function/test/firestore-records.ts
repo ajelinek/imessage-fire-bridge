@@ -200,8 +200,8 @@ export function writeSendSettings(settings: Record<string, number> | null): Prom
   return writeFirestoreDocument('system/settings', { data: restValue(settings) });
 }
 
-/** These plain fields as Firestore REST field values. */
-function restFields(fields: PlainFields): FirestoreFields {
+/** These plain fields as Firestore REST field values (for writeFirestoreDocument). */
+export function restFields(fields: PlainFields): FirestoreFields {
   return Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, restValue(value)]));
 }
 
