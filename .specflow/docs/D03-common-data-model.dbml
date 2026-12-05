@@ -254,6 +254,21 @@ Table system {
     so changing the list never rewrites messages. Skills use that flag to decide whether to act without asking.
     Phone numbers match on the last 10 digits. Only the owner writes it, from the menu-bar app, inside a transaction.
     MCP can only read it, so an injected text cannot make an agent trust its sender. The list stays small, far below the 1 MiB document limit.
+    Built in F018 (API 14; trusted-people.ts). Stored as { data: { entries }, updatedAt (server time) }; a missing
+    document is an empty list. Each entry: id (a UUID the bridge makes), fullName (trimmed, non-empty, at most
+    MAX_NAME_LENGTH), phone and/or email normalized by api-contract.ts's normalizeRecipient (phone: a handle without "@",
+    read in the owner's defaultPhoneRegion from settings, in the same transaction, as outbox create reads a recipient, and
+    stored as E.164, a phone that is none in that region refused as BAD_REQUEST; email: a handle with "@", stored lowercase; a chat GUID or anything else is invalid in either), a
+    field it lacks left out (never null), and addedAt (the bridge's client time, Timestamp.now(): a server timestamp
+    cannot go inside an array). An update replaces fullName, phone and email (one left out is removed) and keeps id
+    and addedAt. Matching uses api-contract.ts's handleMatchKey, the one home of the rule: an email trimmed and
+    lowercased, else a handle's digits, the last 10 (all when fewer). Consequence, as specified: two numbers whose last
+    10 digits agree match (e.g. +44 5551234567 and +1 555 123 4567). A phone or email whose key equals another entry's
+    is refused as a duplicate (CONFLICT); an add beyond 200 entries is refused (PRECONDITION_FAILED); an unknown id is
+    NOT_FOUND. senderTrusted is computed from one read of this document per read call (read_thread, search_messages,
+    messages_since), never cached, and never stored on a message. The owner's own messages (from.isMe) are never
+    trusted: the owner is not an entry, and chat.db's is_from_me cannot tell the owner's typing from a text the bridge
+    sent for a (possibly injected) agent, so those never come back to agents as trusted input.
   The captioning command is never stored here. It stays in local daemon config, so a Firestore write cannot run code on the Mac.
   '''
 }

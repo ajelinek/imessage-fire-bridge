@@ -39,6 +39,7 @@ import { pendingSendsPanel } from './pending-sends-panel.js';
 import { POPOVER_HIDE_CHANNEL, PopoverWindow, type PopoverWindowView } from './popover-window.js';
 import { sendHistoryPanel } from './send-history-panel.js';
 import { settingsPanel } from './settings-panel.js';
+import { trustedPeoplePanel } from './trusted-people-panel.js';
 
 let tray: Tray | undefined;
 // The Captioning window's size, and the popover's, in points, and how far below the tray icon the popover sits.
@@ -75,11 +76,11 @@ async function start(): Promise<void> {
   // F025: keep-awake, which the Settings panel turns on or off as the bridge's setting says (off until then).
   const blocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number) => powerSaveBlocker.stop(id) };
   const keepAwake = new KeepAwake({ core, blocker, logger: consoleLogger });
-  // The popover's panels, in order: one entry per panel (F017, F021, F025).
+  // The popover's panels, in order: one entry per panel (F017, F021, F018, F025).
   const popover = new PopoverWindow({
     createWindow: popoverWindow,
     ipc: ipcMain,
-    panels: [pendingSendsPanel(core), sendHistoryPanel(core), settingsPanel(core, keepAwake)],
+    panels: [pendingSendsPanel(core), sendHistoryPanel(core), trustedPeoplePanel(core), settingsPanel(core, keepAwake)],
   });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),

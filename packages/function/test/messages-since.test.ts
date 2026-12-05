@@ -23,6 +23,7 @@ import {
   readToolAs,
   requestTrpc,
   seedCloudCopy,
+  systemDocument,
   type ToolResult,
   toolResultAs,
   toolText,
@@ -45,7 +46,7 @@ const FROM_JANE = { isFromMe: false, senderHandle: JANE, senderName: 'Jane Doe' 
 const FROM_BOB = { isFromMe: false, senderHandle: BOB, senderName: 'Bob Smith' };
 const FROM_ME = { isFromMe: true, senderHandle: null, senderName: null };
 const ME = { handle: null, name: null, isMe: true };
-const unchanged = { edited: null, unsent: false, replyToGuid: null };
+const unchanged = { senderTrusted: false, edited: null, unsent: false, replyToGuid: null };
 const GROUP_SUMMARY = { chatGuid: GROUP, name: 'Soccer Group', isGroup: true };
 const DM_SUMMARY = { chatGuid: DM_JANE, name: 'Jane Doe', isGroup: false };
 // The history stored before the agent first checks: three messages.
@@ -325,10 +326,6 @@ async function wipe(): Promise<{ deleted: number; done: boolean }> {
 /** Calls sync.wipe until it says the cloud copy is empty, as a rebuild does. */
 async function wipeUntilDone(): Promise<void> {
   for (let calls = 0; !(await wipe()).done && calls < 10; calls += 1);
-}
-
-async function systemDocument(id: string): Promise<FirestoreDocument | undefined> {
-  return (await collectionDocuments('system')).find(({ name }) => name.endsWith(`/system/${id}`));
 }
 
 function syncEpochOf(settings: FirestoreDocument | undefined): string | undefined {

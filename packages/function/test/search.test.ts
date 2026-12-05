@@ -65,7 +65,7 @@ const ME = { handle: null, name: null, isMe: true };
 const JANE_PERSON = { ...JANE_IN, isMe: false };
 const BOB_PERSON = { ...BOB_IN, isMe: false };
 const GROUP_SUMMARY = { chatGuid: GROUP, name: 'Soccer Group', isGroup: true };
-const unchanged = { edited: null, unsent: false, replyToGuid: null };
+const unchanged = { senderTrusted: false, edited: null, unsent: false, replyToGuid: null };
 const DINNER_FRIDAY = [
   { messageGuid: 'd3-me-dm', sentAt: iso(5), service: 'iMessage', from: ME, text: 'dinner friday with the kids', ...unchanged, reactions: [], chat: { chatGuid: DM_JANE, name: 'Jane Doe', isGroup: false } },
   { messageGuid: 'd2-bob-group', sentAt: iso(3), service: 'iMessage', from: BOB_PERSON, text: 'Friday works. Dinner at 7', ...unchanged, reactions: [], chat: GROUP_SUMMARY },

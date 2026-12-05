@@ -151,7 +151,8 @@ button {
   outline-offset: 2px;
 }
 
-/* The parts every list panel shares (F021, moved from the Pending Sends panel). */
+/* The parts every list panel shares (F021, moved from the Pending Sends panel; F018 moved its destructive button and
+   alert width here too, on their second use). */
 .panel-count {
   color: var(--muted);
   font-weight: 400;
@@ -308,6 +309,10 @@ button {
   }
 }
 
+.panel-destructive {
+  color: var(--error);
+}
+
 /* The panels' sheets and alerts: modal dialogs over a dimmed window. */
 .panel-dialog {
   box-sizing: border-box;
@@ -325,6 +330,10 @@ button {
 
 .panel-sheet {
   width: 440px;
+}
+
+.panel-alert {
+  width: 320px;
 }
 
 .panel-dialog-title {

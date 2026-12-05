@@ -286,7 +286,7 @@ test('whichever of a claim and a cancel commits first wins @TS007', async () => 
   expect(await storedFields(claimedFirst)).toMatchObject({ status: { stringValue: 'claimed' } });
 });
 
-test('the Mac app lists, edits and cancels through the same procedures, and the bridge speaks API 11 @TS008', async () => {
+test('the Mac app lists, edits and cancels through the same procedures, and the bridge speaks at least API 11 @TS008', async () => {
   expect(API_VERSION).toBeGreaterThanOrEqual(11);
   await writeOwnerTimezone(CHICAGO);
   const requestId = await queue({ sendAt: `${AHEAD}T09:00` });

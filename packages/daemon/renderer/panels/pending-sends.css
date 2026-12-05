@@ -1,15 +1,7 @@
-/* The Pending Sends panel (F017): the Edit sheet's fields and the Cancel alert, and its destructive button. Its list of
-   the open sends (a grouped inset list, each row with its status mark: a shape and a word, never colour alone) is the
-   shell's shared panel- rules (popover.css, F021), as are the dialogs, their lines and the default button (F025). Uses
-   the shell's tokens. */
-.ps-destructive {
-  color: var(--error);
-}
-
-.ps-alert {
-  width: 320px;
-}
-
+/* The Pending Sends panel (F017): the Edit sheet's fields and the Cancel alert's detail. Its list of the open sends (a
+   grouped inset list, each row with its status mark: a shape and a word, never colour alone) is the shell's shared
+   panel- rules (popover.css, F021), as are the dialogs, their lines and the default button (F025), and the alert's width
+   and destructive button (F018). Uses the shell's tokens. */
 .ps-mono {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
 }

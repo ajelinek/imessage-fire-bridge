@@ -4,7 +4,7 @@
 // with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
-// the app.
+// the app. F018 adds the trusted people's list, add, update and remove, for the popover's Trusted People panel.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { Claimed, Recovered } from '../../function/src/outbox-store.js';
@@ -20,8 +20,11 @@ import type {
   RecordAttemptInput,
   RecoverInput,
   SettingsPatchInput,
+  TrustedPersonInput,
+  UpdateTrustedPersonInput,
   WipeResult,
 } from '../../function/src/router.js';
+import type { TrustedPeople, TrustedPersonAnswer, TrustedPersonRemoved } from '../../function/src/trusted-people.js';
 import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 
 const TRPC_PATH = '/trpc';
@@ -118,6 +121,26 @@ export function getSettings(options: BridgeCallOptions): Promise<OwnerSettings> 
  */
 export function updateSettings(options: BridgeCallOptions, patch: SettingsPatchInput): Promise<SettingsAnswer> {
   return mutation(undefined, () => bridgeClient(options).settings.update.mutate(patch));
+}
+
+/** trusted.list (F018): the owner's trusted people, sorted by full name. */
+export function listTrustedPeople(options: BridgeCallOptions): Promise<TrustedPeople> {
+  return mutation(undefined, () => bridgeClient(options).trusted.list.query());
+}
+
+/** trusted.add (F018): adds a trusted person; resolves with the entry as stored, or rejects with the bridge's refusal. */
+export function addTrustedPerson(options: BridgeCallOptions, input: TrustedPersonInput): Promise<TrustedPersonAnswer> {
+  return mutation(undefined, () => bridgeClient(options).trusted.add.mutate(input));
+}
+
+/** trusted.update (F018): replaces a trusted person's name, phone number and email; resolves with the entry as stored. */
+export function updateTrustedPerson(options: BridgeCallOptions, input: UpdateTrustedPersonInput): Promise<TrustedPersonAnswer> {
+  return mutation(undefined, () => bridgeClient(options).trusted.update.mutate(input));
+}
+
+/** trusted.remove (F018): removes a trusted person. */
+export function removeTrustedPerson(options: BridgeCallOptions, id: string): Promise<TrustedPersonRemoved> {
+  return mutation(undefined, () => bridgeClient(options).trusted.remove.mutate({ id }));
 }
 
 // Makes the call (a query too) unless the signal is aborted already; a refusal rejects as itself.

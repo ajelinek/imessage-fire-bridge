@@ -7,11 +7,14 @@
 // closes an open dialog, and disables its action, with a notice, once its request can no longer be changed. Refusals show
 // inside the open dialog, which stays open; a change done is announced on the shell's status line. Main checks every
 // intent; untrusted text (recipients, messages, refusals) is only ever set with textContent. The list's frame, states,
-// rows and status chips, and the sheet and dialog lines, are the shell's shared parts (Popover.ui, popover.css's panel-
-// rules).
+// rows and status chips, the sheet, the alert, a field, the dialog lines and notice are the shell's shared parts
+// (Popover.ui, popover.css's panel- rules).
 (() => {
   const api = window.popover.pendingSends;
-  const { el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView, dialogLines, sheet } = Popover.ui;
+  const {
+    el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView, returnFocus: focusBack,
+    field, showBlocked, alert, sheet,
+  } = Popover.ui;
   const CONFIRM_PREVIEW = 80;
   const MAX_TEXT = 100000;
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M3 4.5h14v9H8l-4 3v-3H3z"/><path d="M10 7v3l2 1"/></svg>';
@@ -92,9 +95,7 @@
 
   /** Focus goes back to the button that opened the dialog, or to the heading when its row is gone. */
   function returnFocus(panel, opener) {
-    const key = opener?.dataset.focusKey;
-    const again = key && panel.view.body.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
-    (again || panel.view.heading).focus();
+    focusBack(panel.view.body, panel.view.heading, opener);
   }
 
   /** Why the open dialog's request can't be changed now ('' while it can). */
@@ -107,10 +108,7 @@
   // Disables the dialog's action, with a notice, once its request has left the list or can no longer be changed.
   function checkStillOpen(panel, state, can, action) {
     if (!state.requestId || !state.dialog.open) return;
-    const notice = blockedNotice(panel, panel.sends.get(state.requestId), can);
-    action.disabled = notice !== '' || state.busy;
-    state.lines.notice.hidden = notice === '';
-    state.lines.notice.textContent = notice;
+    showBlocked(state.lines, action, blockedNotice(panel, panel.sends.get(state.requestId), can), state.busy);
   }
 
   function editSheet(panel) {
@@ -162,14 +160,6 @@
     text.setAttribute('aria-describedby', counter.id);
     form.append(counter);
     return { to, text, when: whenFields(form), counter };
-  }
-
-  function field(form, id, label, input) {
-    const labelNode = el('label', 'panel-label', label);
-    labelNode.htmlFor = id;
-    input.id = id;
-    form.append(labelNode, input);
-    return input;
   }
 
   /** The time choice: send now, or at a local date-time (in the request's zone, shown beside it). */
@@ -267,26 +257,12 @@
   }
 
   function cancelAlert(panel) {
-    const dialog = el('dialog', 'panel-dialog ps-alert');
-    dialog.setAttribute('role', 'alertdialog');
-    dialog.setAttribute('aria-labelledby', 'ps-cancel-title');
-    dialog.setAttribute('aria-describedby', 'ps-cancel-detail');
-    const title = el('h2', 'panel-dialog-title', 'Cancel this send?');
-    title.id = 'ps-cancel-title';
-    const detail = el('div', 'ps-cancel-detail');
-    detail.id = 'ps-cancel-detail';
+    const texts = { id: 'ps-cancel', title: 'Cancel this send?', keepLabel: 'Keep Send', actionLabel: 'Cancel Send' };
+    const { dialog, detail, lines, keep, action: cancel } = alert(panel.section, texts);
     const recipient = el('p', 'panel-recipient');
     const preview = el('p', 'panel-muted');
+    detail.className = 'ps-cancel-detail';
     detail.append(recipient, preview);
-    dialog.append(title, detail);
-    const lines = dialogLines(dialog);
-    const footer = el('div', 'panel-footer');
-    const keep = button('Keep Send', 'panel-button panel-default', () => dialog.close());
-    keep.autofocus = true;
-    const cancel = button('Cancel Send', 'panel-button ps-destructive');
-    footer.append(keep, cancel);
-    dialog.append(footer);
-    panel.section.append(dialog);
     const state = { dialog, lines, requestId: undefined, opener: undefined, busy: false };
     cancel.addEventListener('click', () => void cancelSend(panel, state, cancel));
     dialog.addEventListener('close', () => {
@@ -317,6 +293,8 @@
     const answer = await api.cancel({ requestId: state.requestId });
     state.busy = false;
     if (answer?.ok) {
+      // Cancelled: its row is about to go, so focus goes to the heading rather than back to the row's button.
+      state.opener = undefined;
       state.dialog.close();
       panel.shell.announce('Send cancelled.');
     } else {

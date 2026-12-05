@@ -16,7 +16,10 @@
 // F021 (API 12): outbox.history: the send history, newest first, with each request's requesting app and attempts.
 // F025 (API 13): the owner's settings (settings.get and settings.update, the Mac app's only), and the recipient rule reads
 // a phone number typed without a country code in the owner's default phone region (PHONE_REGIONS).
-export const API_VERSION = 13;
+// F018 (API 14): trusted people: the trusted namespace lists the owner's trusted people to any client and takes adds,
+// updates and removes from the Mac app only; every message a read returns carries senderTrusted, matched by
+// handleMatchKey (a phone number's last 10 digits, an email case-folded).
+export const API_VERSION = 14;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -184,6 +187,19 @@ function internationalForm(digits: string, callingCode: string, trunkPrefix: str
   if (callingCode === NANP_CALLING_CODE) return undefined;
   const national = trunkPrefix !== '' && digits.startsWith(trunkPrefix) ? digits.slice(trunkPrefix.length) : digits;
   return `+${callingCode}${national}`;
+}
+
+/**
+ * The key a handle matches a trusted person's phone number or email by (F018, D03), the one home of that rule: an email
+ * (it has an "@") trimmed and lowercased; otherwise the handle's digits, the last 10 (all of them when fewer), so
+ * "+15551234567", "5551234567" and "(555) 123-4567" match. Undefined for a handle with no "@" and no digits. Two numbers
+ * whose last 10 digits agree match, whatever their country codes.
+ */
+export function handleMatchKey(handle: string): string | undefined {
+  const trimmed = handle.trim();
+  if (trimmed.includes('@')) return trimmed.toLowerCase();
+  const digits = trimmed.replace(/\D/g, '');
+  return digits === '' ? undefined : digits.slice(-10);
 }
 
 /** The lowercase hex SHA-256 of this text's UTF-8 bytes: what the bridge stores and the Mac app matches its sent row by. */

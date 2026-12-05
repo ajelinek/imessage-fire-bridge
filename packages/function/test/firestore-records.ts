@@ -176,6 +176,16 @@ export async function seedCloudCopy(chats: Record<string, PlainFields>, messages
   }
 }
 
+/** The bridge's system/<id> document (F011 settings, F018 trustedUsers), as the emulator lists it; undefined when absent. */
+export async function systemDocument(id: string): Promise<FirestoreDocument | undefined> {
+  return (await collectionDocuments('system')).find(({ name }) => name.endsWith(`/system/${id}`));
+}
+
+/** Writes these plain fields into a document as the Admin SDK would (F018: a trusted list written directly). */
+export function writePlainDocument(path: string, fields: PlainFields): Promise<void> {
+  return writeFirestoreDocument(path, restFields(fields));
+}
+
 /** Deletes every message, then every chat, in the cloud copy. */
 export async function clearCloudCopy(): Promise<void> {
   await deleteDocuments([...(await collectionDocuments('messages')), ...(await collectionDocuments('chats'))]);

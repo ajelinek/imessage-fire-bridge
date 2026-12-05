@@ -31,7 +31,10 @@
 // reason only. F021: any signed-in client reads the send history (history): every request, newest first, with its
 // attempts, its text and the app that requested it (send-history.ts), a page at a time; a read, so it logs nothing.
 // F025: the settings namespace's get and update, the Mac app's only (no MCP tool), read and change the owner's settings
-// (settings.ts); a value its rules refuse is a normal answer naming each problem, logged by field name.
+// (settings.ts); a value its rules refuse is a normal answer naming each problem, logged by field name. F018 adds the
+// trusted namespace (trusted-people.ts): any signed-in client lists the owner's trusted people;
+// only the Mac app adds, updates and removes one (macAppProcedure), so no agent ever writes the list, whatever its tools.
+// Its logs carry the entry's id and the client, never a name, phone number or email.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -57,6 +60,15 @@ import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recover
 import { cancelSend, editSend, listPendingSends } from './pending-sends.js';
 import { sendHistory } from './send-history.js';
 import { getOwnerSettings, updateOwnerSettings } from './settings.js';
+import {
+  addTrustedPerson,
+  listTrustedPeople,
+  removeTrustedPerson,
+  trustedEmail,
+  updateTrustedPerson,
+  type TrustedPersonAnswer,
+  type TrustedPersonRefusal,
+} from './trusted-people.js';
 
 /** Who made the call: the verified access token's owner UID and OAuth client, and whether that client is the Mac app. */
 export type Context = { uid: string; clientId: string; macApp: boolean };
@@ -79,6 +91,8 @@ export type ListPendingInput = z.infer<typeof listPendingInput>;
 export type EditSendInput = z.infer<typeof editSendInput>;
 export type SendHistoryInput = z.infer<typeof sendHistoryInput>;
 export type SettingsPatchInput = z.infer<typeof settingsPatchInput>;
+export type TrustedPersonInput = z.infer<typeof trustedPersonInput>;
+export type UpdateTrustedPersonInput = z.infer<typeof updateTrustedPersonInput>;
 /** What sync.pushMessages answers: counts only (message-store.ts's Stored). */
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
@@ -298,6 +312,21 @@ const settingsPatchInput = z
   })
   .refine((patch) => Object.values(patch).some((value) => value !== undefined));
 
+// A trusted person (F018): a full name with a word in it, and a phone number and an email, each optional (at least one);
+// the email as normalizeRecipient takes one. The phone number is checked by trusted-people.ts, in the owner's default
+// phone region (F025), refused there as a BAD_REQUEST. An update or remove names the entry by its id.
+const trustedPersonFields = z.object({
+  fullName: utf16Max(MAX_NAME_LENGTH).refine((value) => value.trim().length > 0),
+  phone: utf16Max(MAX_HANDLE_LENGTH).optional(),
+  email: utf16Max(MAX_HANDLE_LENGTH).refine((value) => trustedEmail(value) !== undefined).optional(),
+});
+const hasContact = ({ phone, email }: { phone?: string; email?: string }) => phone !== undefined || email !== undefined;
+const trustedPersonId = z.object({ id: z.uuid() });
+const trustedPersonInput = trustedPersonFields.refine(hasContact);
+const updateTrustedPersonInput = trustedPersonFields.extend(trustedPersonId.shape).refine(hasContact);
+// A refused add or update, by its error code.
+const TRUSTED_REFUSALS: Record<TrustedPersonRefusal, TRPCError['code']> = { invalid_phone: 'BAD_REQUEST', duplicate: 'CONFLICT', full: 'PRECONDITION_FAILED' };
+
 const t = initTRPC.context<Context>().create({
   // Only the code leaves the bridge: a zod issue or a Firestore error can quote the input (text, handles, GUIDs).
   errorFormatter: ({ shape }) => ({ code: shape.code, message: shape.data.code, data: { code: shape.data.code, httpStatus: shape.data.httpStatus } }),
@@ -400,6 +429,19 @@ export const appRouter = t.router({
       return answer;
     }),
   }),
+  // F018: the owner's trusted people. Any client reads the list; only the Mac app changes it. A phone number that is none
+  // in the owner's default region is a BAD_REQUEST, a phone number or email on another entry a CONFLICT, an add to a full
+  // list a PRECONDITION_FAILED, an unknown id NOT_FOUND.
+  trusted: t.router({
+    list: t.procedure.query(() => listTrustedPeople()),
+    add: macAppProcedure.input(trustedPersonInput).mutation(async ({ input, ctx }) => trustedChange('add', await addTrustedPerson(input), ctx)),
+    update: macAppProcedure.input(updateTrustedPersonInput).mutation(async ({ input, ctx }) => trustedChange('update', await updateTrustedPerson(input), ctx, input.id)),
+    remove: macAppProcedure.input(trustedPersonId).mutation(async ({ input, ctx }) => {
+      const removed = (await removeTrustedPerson(input.id)) ?? notFound();
+      logTrusted('removed', input.id, ctx);
+      return removed;
+    }),
+  }),
 });
 
 /**
@@ -424,6 +466,23 @@ function conflict(): never {
 // A send request's log line: what happened to it, its status, and the client; never its recipient or text.
 function logSend(event: string, requestId: string, status: OutboxStatus | 'unchanged', { clientId }: Context): void {
   console.log(`outbox ${event}: requestId=${requestId} status=${status} client=${clientId}`);
+}
+
+// A trusted add's or update's answer, logged: the person as stored, or its refusal (or an unknown id) as an error.
+function trustedChange(change: 'add' | 'update', answer: TrustedPersonAnswer | TrustedPersonRefusal | undefined, ctx: Context, id?: string): TrustedPersonAnswer {
+  if (answer === undefined) return notFound();
+  if (typeof answer === 'string') {
+    logTrusted(`${change} refused (${answer})`, id, ctx);
+    throw new TRPCError({ code: TRUSTED_REFUSALS[answer] });
+  }
+  logTrusted(change === 'add' ? 'added' : 'updated', answer.person.id, ctx);
+  return answer;
+}
+
+// A trusted list change's log line: what happened, the entry's id (none for a refused add) and the client; never a name,
+// phone number or email.
+function logTrusted(event: string, id: string | undefined, { clientId }: Context): void {
+  console.log(`trusted ${event}: id=${id ?? 'none'} client=${clientId}`);
 }
 
 export type AppRouter = typeof appRouter;
