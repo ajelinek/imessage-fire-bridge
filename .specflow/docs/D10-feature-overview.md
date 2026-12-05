@@ -265,7 +265,7 @@ The owner and agents see pending and scheduled sends and can change or cancel th
 
 _Keeps agents acting only for the people the owner trusts, and gives the owner a stop switch and a full record._
 
-### 🔵 F018 — Trusted People
+### 🟢 F018 — Trusted People
 
 The owner keeps a list of people agents may auto-respond to and act for, and agents see who is trusted.
 

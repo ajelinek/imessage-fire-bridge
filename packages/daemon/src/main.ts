@@ -34,6 +34,7 @@ import { consoleLogger, failureLine } from './logger.js';
 import { MENU_ICON_FILES, menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
 import { pendingSendsPanel } from './pending-sends-panel.js';
 import { POPOVER_HIDE_CHANNEL, PopoverWindow, type PopoverWindowView } from './popover-window.js';
+import { trustedPeoplePanel } from './trusted-people-panel.js';
 
 let tray: Tray | undefined;
 // The Captioning window's size, and the popover's, in points, and how far below the tray icon the popover sits.
@@ -68,7 +69,7 @@ async function start(): Promise<void> {
   });
   const captioning = new CaptioningWindow({ setting: () => core.captioning, createWindow: captioningWindow, ipc: ipcMain });
   // The popover's panels, in order: one entry per panel.
-  const popover = new PopoverWindow({ createWindow: popoverWindow, ipc: ipcMain, panels: [pendingSendsPanel(core)] });
+  const popover = new PopoverWindow({ createWindow: popoverWindow, ipc: ipcMain, panels: [pendingSendsPanel(core), trustedPeoplePanel(core)] });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),
     signIn: () => void core.signIn().catch(logFailure('sign in')),
