@@ -2,10 +2,9 @@
 // state of its own: whether the app is linked (app-status), the link's open send requests (every one, unpaged, kept live
 // by the link's listener; not the Pending Sends panel's list, which is paged and refetched), whether every send is paused
 // (send-pause.ts), the sync's health (sync-health.ts), the unseen failed sends (failed-sends.ts) and (F024) whether a
-// permission seen granted in this run is lost (permissions.ts). The menu (status-menu.ts) and the popover's Status panel
-// (status-panel.ts) both read it. This is the seam an attention source joins (F024's permission lost joined first): its
-// variant in AttentionSource, its line in attentionOf, its subscription in onStatusViewChange, and its copy in
-// status-menu.ts and renderer/panels/status.js.
+// permission seen granted in this run is lost (permissions.ts). The menu (status-menu.ts) reads it. An attention source
+// joins with its variant in AttentionSource, its line in attentionOf, its subscription in onStatusViewChange, and its
+// copy in status-menu.ts.
 import type { BridgeApp } from './app.js';
 
 /** What needs the owner's attention, most blocking first. */

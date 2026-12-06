@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { CAPTIONING_FILE, CaptioningSetting, MAX_CUSTOM_COMMAND_LENGTH, type CaptioningChoice } from '../src/captioning-setting.js';
 import { CAPTIONING_CHANNELS } from '../src/captioning-window.js';
 import { captioningWindowStandIn } from './captioning-support.js';
-import { CAPTIONING_ITEM, chooseFromMenu, cloudCopySectionShown, SCHEDULE_ITEM, syncedWithinBudget, waitForMenuLines, waitForUpToDate } from './support.js';
+import { CAPTIONING_ITEM, chooseFromMenu, cloudCopySectionShown, RESET_ITEM, syncedWithinBudget, waitForMenuLines, waitForUpToDate } from './support.js';
 import { stopAndStart, withRecordedLinkedApp } from './sync-call-record.js';
 
 // The snapshot of the choice with nothing saved: Off, and no custom command.
@@ -42,11 +42,11 @@ test.each([
     withRecordedLinkedApp(async ({ launched, keychain, options, mac, jane }) => {
       const { app } = launched;
       await waitForUpToDate(app, UP_TO_DATE_WAIT_MS);
-      // Then the Linked menu's cloud-copy section ends with "Attachment Captioning…", after "Rebuild Schedule", and it
+      // Then the Linked menu's cloud-copy section ends with "Attachment Captioning…", after "Reset Cloud Copy…", and it
       // can be chosen.
       const section = cloudCopySectionShown(app).map(({ line, canBeChosen }) => ({ line, canBeChosen }));
       expect(section.slice(-2)).toEqual([
-        { line: SCHEDULE_ITEM, canBeChosen: true },
+        { line: RESET_ITEM, canBeChosen: true },
         { line: CAPTIONING_ITEM, canBeChosen: true },
       ]);
 

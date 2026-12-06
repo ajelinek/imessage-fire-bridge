@@ -52,7 +52,7 @@ export type ThreadPage = { chat: Chat; messages: Message[]; nextBefore: string |
 
 /**
  * The messages stored after a cursor, in ROWID order, and the cursor to pass next; hasMore when the page was full. Stale
- * (no cursor, no messages) when the cursor is from before a rebuild.
+ * (no cursor, no messages) when the cursor is from before a reset.
  */
 export type MessagesSincePage = { cursor: string; messages: MessageHit[]; hasMore: boolean; stale?: never } | { stale: true; cursor: null; messages: []; hasMore: false };
 
@@ -128,7 +128,7 @@ export async function readThread({ chatGuid, limit, before }: ReadThreadInput): 
  * in ROWID order, one atomic call at a time, so a later page never holds a ROWID before this one's. With no cursor, a
  * starting cursor (the newest stored ROWID) and no messages. A one-time code, or a message whose chat isn't stored, is
  * left out but still moves the cursor past it, so a page may hold fewer than `limit` messages, even none, while hasMore.
- * Known limitation: a starting cursor taken while a rebuild's reload is still running sees the rest of the reload as new.
+ * Known limitation: a starting cursor taken while a reset's reload is still running sees the rest of the reload as new.
  */
 export async function messagesSince({ cursor, limit }: MessagesSinceInput): Promise<MessagesSincePage> {
   const epoch = await syncEpoch();
@@ -140,7 +140,7 @@ export async function messagesSince({ cursor, limit }: MessagesSinceInput): Prom
   return { cursor: last === undefined ? cursor : cursorOf(epoch, last.get('rowid')), messages: await hitsOf(docs.filter(isNotOtp)), hasMore: docs.length === limit };
 }
 
-// The current syncEpoch: system/settings' data.syncEpoch, 0 when not stored (no rebuild yet).
+// The current syncEpoch: system/settings' data.syncEpoch, 0 when not stored (no reset yet).
 async function syncEpoch(): Promise<number> {
   const epoch: unknown = (await settingsDocument().get()).get('data.syncEpoch');
   return typeof epoch === 'number' ? epoch : 0;

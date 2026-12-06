@@ -20,7 +20,7 @@
 // disabled action) are shared by the Pending Sends and Trusted People panels. Their CSS is popover.css's panel- rules.
 // F023: the shell's API also selects a panel's tab by its id (shell.select), which main asks for, once, when it opens the
 // popover on a panel (window.popover.onSelect); an unknown id is ignored. Popover.ui's time wording grows (moved here from
-// the Send History panel on the Status panel's second use) a short time, a full date and a <time> element built from them.
+// the Send History panel) a short time, a full date and a <time> element built from them.
 // It also labels a send's requesting app (appLabel, moved here from the Send History panel on the Pending Sends panel's
 // second use).
 (() => {

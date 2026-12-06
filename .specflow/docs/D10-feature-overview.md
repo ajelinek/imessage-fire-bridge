@@ -1,7 +1,7 @@
 # D10 — Feature Overview
 
 **Product**: iMessage Fire Bridge
-**Last updated**: 2026-12-05
+**Last updated**: 2026-12-06
 
 ---
 
@@ -106,12 +106,14 @@ Changes to an existing message update its cloud copy instead of creating new one
 
 ### 🟢 F007 — History Load and Rebuild
 
-The owner loads full history on first run and can wipe and reload the cloud copy on demand or on a schedule.
+The owner loads full history on first run and can wipe and reload the cloud copy on demand.
 
 - First run loads the whole existing history, with progress shown in the menu bar
-- A rebuild, started from the menu bar or on a schedule the owner sets there, replaces all messages and chats with a fresh copy from the Mac
-- A rebuild never touches send requests, settings, the trusted list or connected apps
-- A message history that moved backwards, such as after a restore or a new Mac, prompts the owner to rebuild
+- "Reset Cloud Copy…" in the menu bar, after a confirmation, replaces all messages and chats with a fresh copy from the Mac
+- A reset never touches send requests, settings, the trusted list or connected apps
+- A reset that fails or is interrupted keeps recommending a reset until one finishes
+- A message history that moved backwards, such as after a restore or a new Mac, reloads from the start and prompts the owner to reset
+- Simplified 2026-12-06: the rebuild schedule and the resumable rebuild were removed
 
 **Dependencies**: F005
 
@@ -171,7 +173,7 @@ An agent fetches every message since its last check, with no gaps and no duplica
 
 - Calling with no cursor returns a starting cursor; each call returns the messages after the given cursor, in order, and the next cursor
 - Large backlogs come back in pages, and paging through them never skips or repeats a message
-- After a rebuild, an old cursor is reported as stale so the agent knows to restart
+- After a cloud copy reset, an old cursor is reported as stale so the agent knows to restart
 - Messages flagged as one-time codes are left out, and the cursor still moves past them
 
 **Dependencies**: F007, F009
@@ -241,7 +243,7 @@ The owner schedules a text for a future time in their own time zone.
 - A scheduled send takes a local time, read in the owner's time zone unless the caller names another, and shows that zone back
 - The Mac fires it at that time; if the Mac was offline or asleep, it goes out as soon as the Mac returns
 - Scheduled sends have no horizon limit and never expire
-- The owner's time zone is kept in step with the Mac automatically
+- The owner's time zone is sent from the Mac each time the Mac app links to the bridge
 - When it fires, a scheduled send is handled exactly like a send-now request
 
 **Dependencies**: F012
@@ -328,9 +330,9 @@ _Gets a new owner running in one sitting and keeps the Mac side healthy and visi
 The menu bar shows at a glance whether the bridge is working and flags anything that needs the owner.
 
 - Status shows last sync time, pending and scheduled send counts, and whether sending is paused
-- A badge appears for a failed send or a sync error, and clears when resolved
+- A badge appears for a failed send or a sync error, and clears when resolved; a failed send's badge clears when the owner opens History
 - The app keeps running in the menu bar when its window closes
-- The window is keyboard-usable and announces status changes to assistive technology
+- Simplified 2026-12-06: the popover's Status tab was removed; the menu shows the status
 
 **Dependencies**: F003, F005, F012, F013, F016, F019
 
@@ -342,7 +344,6 @@ The owner checks the Mac's permissions from the menu bar and is guided to fix an
 
 - The check reports Full Disk Access, Automation for Messages and Accessibility, each as granted or missing
 - Each missing permission links to the right System Settings page with a one-line reason it is needed
-- After the app is rebuilt from source, the check explains that permissions must be granted again
 - A permission lost while running raises the menu-bar badge
 
 **Dependencies**: F023
@@ -379,12 +380,13 @@ A new owner follows one guide to create their Firebase project, deploy the bridg
 
 ### 🟢 F027 — End-to-End Health Check
 
-One check confirms the whole bridge works, from sync through search to a test send.
+One check confirms the bridge can send: one test text, followed through the bridge until it is delivered.
 
-- The check runs from the menu bar and reports each step as pass or fail with a fix hint
-- It covers sign-in, the live link, permissions, a message reaching the cloud copy, search finding it, and a test send to a handle the owner controls reaching delivered
-- A failing step names the part of the system to look at
+- The check runs from the Bridge Panel's Health tab (the menu's "Run Health Check…" opens it) and sends one fixed test text to a handle the owner types
+- It shows the text's live status until it is delivered, fails, or runs out of time
+- It sends nothing while signed out or while sending is paused, and cancels a text that never went out
 - The check never sends to anyone the owner did not name
+- Simplified 2026-12-06: the step list (sign-in, link, permissions, cloud copy, search) was removed
 
 **Dependencies**: F010, F012, F024
 

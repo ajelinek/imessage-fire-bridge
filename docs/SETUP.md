@@ -280,7 +280,7 @@ The LaunchAgent from step 10 starts the app every time you log in. It also resta
 5. Finish step 6: disable **Email/Password** and check that **Users** lists only you.
 
 Once linked, the app starts copying your Messages history into Firestore, unencrypted, in your own project. The menu
-shows its progress.
+shows its progress (**Loading history… N%**), then **Cloud copy up to date**.
 
 ## 14. Check your setup
 
@@ -290,16 +290,14 @@ allowed**. A permission that isn't allowed says why the app needs it and has an 
 opens its pane. Allow the app there, then choose **Check Again**. Automation shows **Not checked yet** until Messages
 is open; open Messages, choose **Check Again**, and allow the app if macOS asks.
 
-After a rebuild, the tab says the app was rebuilt and which permissions to allow again. If macOS takes away a
-permission while the app runs, the menu-bar icon shows its attention badge and the menu shows **A permission was
-lost — Check Permissions…**, which opens the Permissions tab.
+If macOS takes away a permission while the app runs, the menu-bar icon shows its attention badge and the menu shows
+**A permission was lost — Check Permissions…**, which opens the Permissions tab.
 
-Then check the whole bridge end to end. Choose **Run Health Check…** from the bridge's menu (it's there whatever the
-menu shows, signed in or not), then **Run Check…**. Enter a phone number or email you control: the check sends it one
-test text, and the sheet shows the exact text before anything is sent. It checks sign-in, the live link, the
-permissions, the test send, the message reaching the cloud copy, search finding it, and its delivery, and marks each
-step **Passed**, **Failed** or **Skipped**. A failed step says which part of the system to look at and how to fix it.
-Leave the field empty to run without the test send: the steps that need it are skipped, and nothing is sent.
+Then check that the bridge can send. Choose **Run Health Check…** from the bridge's menu (it's there whatever the
+menu shows, signed in or not). Enter a phone number or email you control and choose **Run**. The tab shows the exact
+text before anything is sent. The check sends that one test text through the bridge and shows its status until it is
+delivered, fails, or runs out of time after 3 minutes. It sends nothing if you're signed out, if **Pause All Sends**
+is on, or if the field is empty. A text that never went out is cancelled, so it can't go out later.
 
 The menu shows **Linked**. After step 15, ask your AI client to send you a test text.
 
@@ -335,7 +333,7 @@ pnpm --dir packages/daemon run build:app --target prod
 ```
 
 The rebuild stops the running app and starts the new one. macOS may take back permissions from a rebuilt app: open
-the bridge panel's **Permissions** tab and allow again any permission it lists (see step 14).
+the bridge panel's **Permissions** tab and allow again any permission it shows as **Not allowed** (see step 14).
 
 If the menu shows **Needs attention: update the app**, the bridge is newer than the app: run the app build. If it shows
 **Needs attention: redeploy the bridge**, the app is newer than the bridge: run `pnpm run deploy`.

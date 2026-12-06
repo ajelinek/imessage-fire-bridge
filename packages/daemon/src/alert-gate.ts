@@ -1,5 +1,5 @@
-// One confirmation alert at a time (F004, shared with F007's rebuild alert), lifted out of connected-apps-section.ts so
-// the revoke alerts and the rebuild alert share it: a click that would show an alert while another is open is ignored,
+// One confirmation alert at a time (F004, shared with F007's reset alert), lifted out of connected-apps-section.ts so
+// the revoke alerts and the reset alert share it: a click that would show an alert while another is open is ignored,
 // and an alert that must be shown (a failed revoke's) waits until the open one has closed.
 import type { AppOptions } from './app-options.js';
 import type { ConfirmAlert } from './menu.js';

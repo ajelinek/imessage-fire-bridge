@@ -152,11 +152,6 @@ export class ChatDb {
     return row?.seq;
   }
 
-  /** The Messages ID of the message row with this ROWID (F007), or undefined when there is none. */
-  guidAt(rowid: number): string | undefined {
-    return (this.db.prepare('SELECT guid FROM message WHERE ROWID = ?').get(rowid) as { guid: string } | undefined)?.guid;
-  }
-
   /** Up to `limit` message rows with ROWID above `watermark`, in ROWID order. */
   rowsAfter(watermark: number, limit: number): ChatDbRow[] {
     return this.db.prepare(this.statements.rowsAfter).all(watermark, limit) as ChatDbRow[];

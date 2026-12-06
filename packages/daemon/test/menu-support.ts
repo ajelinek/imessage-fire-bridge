@@ -1,9 +1,8 @@
 // Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
-// the owner sees it (lines, whether each can be chosen, whether a radio item is selected, submenus, icon, tooltip), and
+// the owner sees it (lines, whether each can be chosen, whether a checkbox is checked, submenus, icon, tooltip), and
 // choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it (or
-// anything else read from the menu then), whether "Rebuild Cloud Copy…" can be chosen, the "Rebuild Schedule" submenu
-// with its selected choice, the cloud-copy section's lines, whether the rebuild prompt line shows, and the line outside
-// Linked while a rebuild is unfinished; (F008) the Linked menu's "Attachment Captioning…" item, last in the cloud-copy
+// anything else read from the menu then), whether "Reset Cloud Copy…" can be chosen, the cloud-copy section's lines and
+// whether the reset prompt line shows; (F008) the Linked menu's "Attachment Captioning…" item, last in the cloud-copy
 // section; (F017) its "Open Bridge Panel…" item, right after the "Bridge: <host>" line; and (F019) its "Pause All
 // Sends" checkbox right after that, checked while the app holds sending as paused, wired to the app's send pause; and
 // (F023) the Linked menu's status section right after it (its last-synced and counts lines and a line per attention
@@ -18,7 +17,7 @@ import { menuFor, menuSectionsFor, type MenuIcon, type MenuIntents, type MenuVie
 
 /**
  * One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen,
- * whether it is selected (radio and checkbox items only), its shortcut and its submenu.
+ * whether it is selected (checkbox items only), its shortcut and its submenu.
  */
 export type MenuLine = { line: string; canBeChosen?: boolean; selected?: boolean; shortcut?: string; submenu?: MenuLine[] };
 /** Intents that do nothing, for reading a menu (F027: and for a test to override the one it chooses). */
@@ -28,25 +27,13 @@ export const NO_INTENTS: MenuIntents = {
   reopenSignIn: () => {},
   unlockKeychain: () => {},
   revoke: () => {},
-  rebuild: () => {},
-  setRebuildSchedule: () => {},
+  resetCloudCopy: () => {},
   openCaptioning: () => {},
   openPopover: () => {},
   setSendsPaused: () => {},
 };
-/** The "Rebuild Schedule" submenu's choices (F007), in order. */
-export type ScheduleChoice = (typeof SCHEDULE_CHOICES)[number];
-const SCHEDULE_CHOICES = ['Off', 'Weekly', 'Monthly'] as const;
-/** The Linked menu's rebuild schedule submenu (F007). */
-export const SCHEDULE_ITEM = 'Rebuild Schedule';
-/** The "Rebuild Schedule" submenu with this choice selected (F007): "Off", "Weekly" and "Monthly", each of which can be chosen. */
-export function scheduleSubmenu(selected: ScheduleChoice): MenuLine[] {
-  return SCHEDULE_CHOICES.map((line) => ({ line, canBeChosen: true, selected: line === selected }));
-}
-/** The "Rebuild Schedule" submenu with no schedule chosen (F007): "Off", selected, then "Weekly" and "Monthly". */
-export const DEFAULT_SCHEDULE_SUBMENU: MenuLine[] = scheduleSubmenu('Off');
-/** The Linked menu's rebuild item (F007). */
-export const REBUILD_ITEM = 'Rebuild Cloud Copy…';
+/** The Linked menu's reset item (F007). */
+export const RESET_ITEM = 'Reset Cloud Copy…';
 /** The Linked menu's item that opens the Captioning window (F008), last in the cloud-copy section. */
 export const CAPTIONING_ITEM = 'Attachment Captioning…';
 /** The Linked menu's item that opens the tray popover (F017), right after the "Bridge: <host>" line. */
@@ -71,38 +58,20 @@ export function countsLine(pending: number, scheduled: number): string {
 }
 /** The cloud-copy line once the cloud copy is up to date (F007). */
 export const UP_TO_DATE = 'Cloud copy up to date';
-/** The cloud-copy line while a rebuild removes the old copy (F007); a count of documents removed may follow. */
-export const REMOVING = 'Rebuilding: removing old copy…';
+/** The cloud-copy line while a reset's wipe runs (F007). */
+export const RESETTING = 'Resetting cloud copy…';
 /** The cloud-copy line while a history load runs (F007); capture group 1 is the percent. */
 export const LOADING_LINE = /^Loading history… (\d+)%$/;
-/** The cloud-copy line while a rebuild reloads the history (F007); capture group 1 is the percent. */
-export const RELOADING_LINE = /^Rebuilding: reloading… (\d+)%$/;
-/** The cloud-copy line while a rebuild removes the old copy, with a count (F007); capture group 1 is the en-US formatted count. */
-export const REMOVED_LINE = /^Rebuilding: removing old copy… ([\d,]+) removed$/;
-/** The number a cloud-copy line of this pattern shows in capture group 1 (a removed count, or a percent); NaN for a line of another kind. */
-export function numberShown(line: string | undefined, pattern: RegExp): number {
-  return Number((pattern.exec(line ?? '')?.[1] ?? 'NaN').replaceAll(',', ''));
-}
 /** The Linked menu's cloud-copy section when the cloud copy is up to date (F007, F008), after the Bridge line's separator. */
 export const UP_TO_DATE_LINES: MenuLine[] = [
   { line: UP_TO_DATE, canBeChosen: false },
-  { line: REBUILD_ITEM, canBeChosen: true },
-  { line: SCHEDULE_ITEM, canBeChosen: true, submenu: DEFAULT_SCHEDULE_SUBMENU },
+  { line: RESET_ITEM, canBeChosen: true },
   { line: CAPTIONING_ITEM, canBeChosen: true },
 ];
-// The cloud-copy line's texts (F007): a history load's percent, a rebuild's phase and progress, an unfinished rebuild
-// resuming, or up to date.
-const CLOUD_COPY_LINE =
-  /^(?:Loading history… \d+%|Rebuilding: removing old copy…(?: [\d,]+ removed)?|Rebuilding: reloading… \d+%|Rebuild unfinished: resuming…|Cloud copy up to date)$/;
-/** The Linked menu's prompt line while a rebuild is recommended (F007 overview "Menu"). */
-export const REBUILD_PROMPT = 'Messages on this Mac changed. Rebuild recommended.';
-/** The menu's line outside Linked while a rebuild is unfinished (F007 overview "Outside Linked", TS014). */
-export const RESUMES_WHEN_LINKED = 'Rebuild unfinished: resumes when linked';
-/**
- * The cloud-copy line in Linked while a rebuild is unfinished and waits: a saved phase found at start or resume with no
- * call confirmed since, or a failed wipe or push call waiting to retry (F007, TS005, TS012, TS013, TS014).
- */
-export const RESUMING = 'Rebuild unfinished: resuming…';
+// The cloud-copy line's texts (F007): a history load's percent, a reset's wipe, or up to date.
+const CLOUD_COPY_LINE = /^(?:Loading history… \d+%|Resetting cloud copy…|Cloud copy up to date)$/;
+/** The Linked menu's prompt line while a reset is recommended (F007 TS007). */
+export const RESET_PROMPT = 'Cloud copy may be out of date. Reset recommended.';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */
@@ -144,7 +113,7 @@ export function menuLines(items: MenuItemConstructorOptions[]): MenuLine[] {
   return items.map((item): MenuLine => {
     if (item.type === 'separator') return { line: '(separator)' };
     const line: MenuLine = { line: item.label ?? '', canBeChosen: item.enabled !== false };
-    if (item.type === 'radio' || item.type === 'checkbox') line.selected = item.checked === true;
+    if (item.type === 'checkbox') line.selected = item.checked === true;
     if (item.accelerator !== undefined) line.shortcut = String(item.accelerator);
     if (Array.isArray(item.submenu)) line.submenu = menuLines(item.submenu);
     return line;
@@ -173,8 +142,7 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
     reopenSignIn: () => actions.push(app.reopenSignIn()),
     unlockKeychain: () => actions.push(app.unlockKeychain()),
     revoke: (connected) => actions.push(app.revoke(connected)),
-    rebuild: () => actions.push(app.rebuild()),
-    setRebuildSchedule: (schedule) => app.rebuildSchedule?.choose(schedule),
+    resetCloudCopy: () => actions.push(app.resetCloudCopy()),
     openCaptioning: () => window?.open(),
     openPopover: (panelId) => window?.open(panelId),
     setSendsPaused: (paused) => actions.push(app.sendPause.set(paused)),
@@ -256,19 +224,14 @@ export function waitForUpToDate(app: BridgeApp, timeoutMs: number): Promise<void
   return vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: timeoutMs, interval: 50 });
 }
 
-/** Whether the menu's "Rebuild Cloud Copy…" can be chosen (F007); undefined when the menu shows none. */
-export function rebuildCanBeChosen(app: BridgeApp): boolean | undefined {
-  return menuLinesShown(app).find(({ line }) => line === REBUILD_ITEM)?.canBeChosen;
+/** Whether the menu's "Reset Cloud Copy…" can be chosen (F007); undefined when the menu shows none. */
+export function resetCanBeChosen(app: BridgeApp): boolean | undefined {
+  return menuLinesShown(app).find(({ line }) => line === RESET_ITEM)?.canBeChosen;
 }
 
-/** The "Rebuild Schedule" submenu the menu shows (F007), read as the owner sees it; undefined when the menu shows none. */
-export function scheduleSubmenuShown(app: BridgeApp): MenuLine[] | undefined {
-  return menuLinesShown(app).find(({ line }) => line === SCHEDULE_ITEM)?.submenu;
-}
-
-/** Whether the menu shows the rebuild prompt line (F007 TS007). */
-export function rebuildPromptShown(app: BridgeApp): boolean {
-  return menuLinesShown(app).some(({ line }) => line === REBUILD_PROMPT);
+/** Whether the menu shows the reset prompt line (F007 TS007). */
+export function resetPromptShown(app: BridgeApp): boolean {
+  return menuLinesShown(app).some(({ line }) => line === RESET_PROMPT);
 }
 
 /** The Linked menu's cloud-copy section (F007): from its cloud-copy line up to the next separator; none when it shows none. */

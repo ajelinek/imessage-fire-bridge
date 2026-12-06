@@ -7,11 +7,9 @@
 // send's trace in place: its times, the app (with its full id, as the menu names it) and each attempt (number, time,
 // service, method, outcome; never a body). The heading counts the sends and sums up the failures. The list's frame,
 // states, rows and open-status chips are the shell's shared parts (Popover.ui); this adds only what is history's own.
-// Untrusted text (recipients, messages, app names, reasons) is only ever set with textContent. F023: while the owner
-// can see a failure in the list (the window visible, its tab selected, a loaded list holding one), it tells main,
-// through its seen intent, the newest failure's time, which clears the menu bar's failed-send badge; checked after each
-// loaded list, on the window's visibility change and when its tab is selected (its own section's hidden attribute). The
-// failed mark is the shell's panel-mark-failed; F027: the delivered dot and the cancelled dash are the shell's
+// Untrusted text (recipients, messages, app names, reasons) is only ever set with textContent. F023: while the tab is
+// shown in a visible window, it sends the payload-free seen intent (after each loaded list, on visibility change and on
+// tab select), which clears the menu bar's failed-send badge. The failed mark is the shell's panel-mark-failed; F027: the delivered dot and the cancelled dash are the shell's
 // panel-mark-passed and panel-mark-skipped.
 (() => {
   const api = window.popover.sendHistory;
@@ -26,7 +24,7 @@
     unconfirmed: ['Unconfirmed', 'panel-mark-failed'],
     cancelled: ['Cancelled', 'panel-mark-skipped'],
   };
-  // The statuses shown as failures (highlighted, summed up, and acknowledged for the badge).
+  // The statuses shown as failures (highlighted and summed up).
   const FAILURES = new Set(['failed', 'unconfirmed']);
   // A failed, unconfirmed or retrying row's scan cue and reason line.
   const ATTENTION = {
@@ -53,38 +51,27 @@
       emptyDetail: 'Sends from your connected apps appear here.',
       retry: () => api.refresh(),
     });
-    // The requestIds whose trace is open, kept across snapshots; and (F023) the newest failure the list shows.
-    const panel = { section, view, expanded: new Set(), newestFailed: undefined };
+    // The requestIds whose trace is open, kept across snapshots.
+    const panel = { section, view, expanded: new Set() };
     api.onSnapshot((snapshot) => showSnapshot(panel, snapshot));
-    // F023: the owner may see the list once the window shows or this panel's tab is selected (its section shown).
+    // F023: the owner sees the list once the window shows or this panel's tab is selected (its section shown).
     document.addEventListener('visibilitychange', () => reportSeen(panel));
     new MutationObserver(() => reportSeen(panel)).observe(section, { attributes: true, attributeFilter: ['hidden'] });
   }
 
   function showSnapshot(panel, snapshot) {
-    panel.newestFailed = undefined;
     if (!panel.view.show(snapshot)) return;
     const { sends, hasMore } = snapshot;
     panel.view.count.textContent += failureSummary(sends);
     panel.view.rows(sends.map((send) => row(panel, send)));
     if (hasMore) panel.view.body.append(el('p', 'panel-muted sh-more', `Showing the ${sends.length} most recent sends.`));
-    panel.newestFailed = newestFailure(sends);
     reportSeen(panel);
   }
 
-  /** The newest failure's time as the bridge wrote it (its updatedAt, else its createdAt); undefined with none. */
-  function newestFailure(sends) {
-    const times = sends.filter(({ status }) => FAILURES.has(status)).map((send) => send.updatedAt ?? send.createdAt).filter(Boolean);
-    return times.reduce((newest, at) => (newest === undefined || Date.parse(at) > Date.parse(newest) ? at : newest), undefined);
-  }
-
-  /**
-   * F023: while the owner can see a failure in the list (the window shown, this panel's tab selected, a loaded list
-   * holding one), tells main the failures up to the newest have been seen, which clears the menu bar's badge.
-   */
+  /** F023: while this tab is shown in a visible window, tells main History was opened, which clears the badge. */
   function reportSeen(panel) {
-    if (panel.newestFailed === undefined || panel.section.hidden || document.visibilityState !== 'visible') return;
-    void api.seen({ through: panel.newestFailed });
+    if (panel.section.hidden || document.visibilityState !== 'visible') return;
+    void api.seen();
   }
 
   /** The heading's failure summary, e.g. " · 2 failed, 1 unconfirmed, 1 retrying"; '' with none. */

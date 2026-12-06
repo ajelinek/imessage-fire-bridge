@@ -1,34 +1,16 @@
-// The failed-send attention source (F023): whether the bridge's newest page of send history (F021, which the Send History
-// panel fetches) holds a failed (or unconfirmed) request the owner hasn't seen yet. The acknowledgment is kept on this
-// Mac, in its own file in the app's data folder (failed-sends.json: the bridge's URL and a time, nothing else), and
-// moves forward only when the Send History page says it has shown failures up to a time, never past the newest failure
-// main last gave it. A file for another bridge, missing or unreadable, acknowledges nothing; with no data folder it is
-// kept in memory. A later failure raises it again. Each change of whether one is unseen reaches every listener. Nothing
-// here logs.
-import { join } from 'node:path';
+// The failed-send attention source (F023): whether the bridge's newest page of send history holds a failed (or
+// unconfirmed) request newer than the last time the owner opened History. Memory only: after a restart the page's
+// failures show again until History is opened. Nothing here logs.
 import type { SendHistory } from '../../function/src/send-history.js';
-import { readJsonFile, safeInteger, writeJsonFile } from './json-file.js';
 
-export type FailedSendsOptions = {
-  /** The app's data folder; memory only when omitted. */
-  userDataDir?: string | undefined;
-  /** The bridge the acknowledgment belongs to. */
-  bridgeUrl: URL;
-};
-
-const FAILED_SENDS_FILE = 'failed-sends.json';
 // The statuses that count as a failure here: failed, and unconfirmed (it may have been sent; the owner checks Messages).
 const NEEDS_ATTENTION: ReadonlySet<string> = new Set(['failed', 'unconfirmed']);
 
 export class FailedSends {
   // Failures up to this time (epoch ms) have been seen; and when each failure on the last page observed failed.
-  private seenThrough: number;
+  private seenThrough = 0;
   private failedAt: number[] = [];
   private readonly listeners = new Set<() => void>();
-
-  constructor(private readonly options: FailedSendsOptions) {
-    this.seenThrough = this.read();
-  }
 
   /** Whether the last page observed holds a failure the owner hasn't seen. */
   get active(): boolean {
@@ -48,17 +30,10 @@ export class FailedSends {
     });
   }
 
-  /**
-   * The Send History page says it has shown failures up to this time (an ISO date, untrusted): acknowledged up to it, or
-   * to the newest failure observed if earlier, and saved when that moves the acknowledgment forward.
-   */
-  seen(through: unknown): void {
-    const shown = typeof through === 'string' ? Date.parse(through) : Number.NaN;
-    const acknowledged = Math.min(shown, Math.max(...this.failedAt));
-    if (!(acknowledged > this.seenThrough)) return;
+  /** The owner opened History: every failure on the last page observed is seen. */
+  seen(): void {
     this.changing(() => {
-      this.seenThrough = acknowledged;
-      this.save();
+      this.seenThrough = Math.max(this.seenThrough, ...this.failedAt);
     });
   }
 
@@ -67,23 +42,6 @@ export class FailedSends {
     const before = this.active;
     change();
     if (this.active !== before) for (const listener of this.listeners) listener();
-  }
-
-  // The acknowledgment saved for this bridge; nothing acknowledged for a missing, unreadable or other bridge's file.
-  private read(): number {
-    const path = this.path();
-    const saved = path === undefined ? undefined : readJsonFile(path);
-    return (saved?.['bridge'] === this.options.bridgeUrl.href ? safeInteger(saved['seenThrough']) : undefined) ?? 0;
-  }
-
-  private save(): void {
-    const path = this.path();
-    if (path !== undefined) writeJsonFile(path, { bridge: this.options.bridgeUrl.href, seenThrough: this.seenThrough });
-  }
-
-  private path(): string | undefined {
-    const { userDataDir } = this.options;
-    return userDataDir === undefined ? undefined : join(userDataDir, FAILED_SENDS_FILE);
   }
 }
 

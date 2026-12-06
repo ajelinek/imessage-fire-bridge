@@ -1,5 +1,5 @@
 // The owner's attachment captioning choice (F008), kept on this Mac in its own file in the app's data folder
-// (captioning.json, written readable by the owner only), as the rebuild schedule is (rebuild-schedule.ts): which
+// (captioning.json, written readable by the owner only): which
 // captioner runs, Off (the default, also for a missing, unreadable or invalid file), the Claude, Codex or OpenCode preset, or the
 // owner's own command (Custom), with that command. A choice is checked here, wherever it comes from (main checks the
 // Captioning window's every save through it): Custom needs a command that is not blank, at most

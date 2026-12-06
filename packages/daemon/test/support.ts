@@ -20,7 +20,8 @@ import {
   writeClientRecord,
   writeFirestoreDocument,
 } from '../../function/test/support.js';
-import { BridgeApp, type AppOptions } from '../src/app.js';
+import type { AppOptions } from '../src/app-options.js';
+import { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
 import type { RunProcess } from '../src/keychain.js';
 import type { OutboxChange } from '../src/link.js';

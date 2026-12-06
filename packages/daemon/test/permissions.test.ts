@@ -1,11 +1,10 @@
-// F024 TS001-TS006: the permissions check, on a fake macOS so no test reads the real TCC state, runs the real osascript
+// F024 TS001-TS003, TS005, TS006: the permissions check, on a fake macOS so no test reads the real TCC state, runs the real osascript
 // or opens System Settings. Full Disk Access is read from a fixture chat.db (sync-support's withMacFixture) or a stand-in
 // answer, Accessibility from a stand-in for systemPreferences.isTrustedAccessibilityClient(false), and Automation from a
 // stand-in osascript runner that answers only the fixed probe script (and fails the test on any other command). The
-// Permissions panel and the Status panel run on the popover's controller stand-ins (popover-support.ts), the menu as the
-// other menu tests read it (menu-support.ts); the menu and Status parts run on the emulator bridge with the app linked.
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+// Permissions panel runs on the popover's controller stand-ins (popover-support.ts), the menu as the other menu tests
+// read it (menu-support.ts); the menu parts run on the emulator bridge with the app linked.
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,7 +14,6 @@ import { PERMISSIONS_CHANNELS, PERMISSIONS_PANEL_ID, permissionsPanel, type Perm
 import { AUTOMATION_PROBE_SCRIPT, PermissionCheck, SETTINGS_URLS, type PermissionCheckOptions, type PermissionId } from '../src/permissions.js';
 import { INTENT_REFUSED, POPOVER_SELECT_CHANNEL } from '../src/popover-window.js';
 import { OSASCRIPT } from '../src/send-core.js';
-import { STATUS_CHANNELS, statusPanel, type StatusSnapshot } from '../src/status-panel.js';
 import { attentionOf } from '../src/status-view.js';
 import { latestSnapshot, openedPopover, popoverStandIn, type PopoverStandIn } from './popover-support.js';
 import {
@@ -36,7 +34,7 @@ const LINKED_TOOLTIP = 'iMessage Fire Bridge: Linked';
 const POLL_MS = 100;
 const FOLLOW_MS = 5_000;
 const IDS: PermissionId[] = ['fullDiskAccess', 'automation', 'accessibility'];
-const ALL_GRANTED = IDS.map((id) => ({ id, status: 'granted', regrant: false }));
+const ALL_GRANTED = IDS.map((id) => ({ id, status: 'granted' }));
 
 /** What the fake osascript answers the Automation probe: Messages allows it, refuses it (-1743, or -1744), isn't running, another error, or osascript fails to run. */
 type AutomationAnswer = 'allows' | 'refuses' | 'wouldPrompt' | 'notRunning' | 'otherError' | 'doesNotRun';
@@ -106,8 +104,8 @@ test('with every permission allowed, opening the Permissions panel checks and li
         const stand = openedPopover([permissionsPanel(launched.app.permissions, (url) => void mac.opened.push(url))]);
 
         // Then its snapshot lists Full Disk Access, Automation for Messages and Accessibility, in that order, each allowed,
-        // with when it was checked, and no rebuild notice.
-        await vi.waitFor(() => expect(permissionsSnapshot(stand)).toMatchObject({ state: 'loaded', checking: false, rebuilt: false, permissions: ALL_GRANTED }), { timeout: FOLLOW_MS });
+        // with when it was checked.
+        await vi.waitFor(() => expect(permissionsSnapshot(stand)).toMatchObject({ state: 'loaded', checking: false, permissions: ALL_GRANTED }), { timeout: FOLLOW_MS });
         expect(Date.parse(permissionsSnapshot(stand)?.checkedAt ?? '')).not.toBeNaN();
         // And the Linked menu shows no permission line, and its icon stays solid.
         expect(statusSectionShown(launched.app).slice(2)).toEqual([]);
@@ -127,7 +125,7 @@ test('each missing permission is shown missing and opens exactly its System Sett
   const stand = openedPopover([permissionsPanel(check, (url) => void mac.opened.push(url))]);
 
   // Then the snapshot shows each one missing.
-  await vi.waitFor(() => expect(permissionsSnapshot(stand)).toMatchObject({ checking: false, permissions: IDS.map((id) => ({ id, status: 'missing', regrant: false })) }), { timeout: FOLLOW_MS });
+  await vi.waitFor(() => expect(permissionsSnapshot(stand)).toMatchObject({ checking: false, permissions: IDS.map((id) => ({ id, status: 'missing' })) }), { timeout: FOLLOW_MS });
 
   // When the owner chooses Open System Settings for each, exactly that permission's pane opens.
   for (const id of IDS) expect(await stand.intent(PERMISSIONS_CHANNELS.openSettings, { id })).toEqual({ ok: true });
@@ -196,46 +194,11 @@ test('the Automation probe\'s outcomes map to allowed, missing, not checked, or 
   expect(await after('doesNotRun')).toBe('unknown');
 });
 
-test('a permission granted under an earlier build and missing now says to allow it again, until it is seen allowed @TS004 @happyPath', async () => {
-  const mac = fakeMac();
-  const userDataDir = await tempDir();
-  const built = (buildId: string | undefined) => permissionCheck({ ...probesOf(mac), userDataDir, ...(buildId !== undefined && { buildId }) });
-
-  // Given Full Disk Access seen allowed under build A.
-  await built('A').check();
-  expect(savedBuild(userDataDir, 'fullDiskAccess')).toBe('A');
-
-  // When the app is rebuilt (build B) and Full Disk Access is missing.
-  mac.fullDiskAccess = false;
-  const rebuilt = built('B');
-  const stand = openedPopover([permissionsPanel(rebuilt, () => {})]);
-
-  // Then the snapshot marks Full Disk Access to allow again, and says the app was rebuilt.
-  await vi.waitFor(() => expect(permissionsSnapshot(stand)).toMatchObject({ checking: false, rebuilt: true }), { timeout: FOLLOW_MS });
-  expect(permissionsSnapshot(stand)?.permissions[0]).toEqual({ id: 'fullDiskAccess', status: 'missing', regrant: true });
-
-  // When it is seen allowed under build B, the notice clears, and permissions.json holds B.
-  mac.fullDiskAccess = true;
-  await rebuilt.check();
-  expect(permissionsSnapshot(stand)).toMatchObject({ rebuilt: false, permissions: ALL_GRANTED });
-  expect(savedBuild(userDataDir, 'fullDiskAccess')).toBe('B');
-
-  // When it goes missing again after a restart of the same build, or of an app with no build id (unpackaged), it never says rebuilt.
-  mac.fullDiskAccess = false;
-  for (const buildId of ['B', undefined]) {
-    const restarted = built(buildId);
-    await restarted.check();
-    expect(restarted.view.permissions.map(({ regrant }) => regrant)).toEqual([false, false, false]);
-  }
-  // And an unpackaged app stores nothing.
-  expect(savedBuild(userDataDir, 'fullDiskAccess')).toBe('B');
-});
-
 test('a permission lost while the app runs raises the menu-bar badge first, opening the Permissions panel; allowing it again clears it @TS005 @happyPath', { timeout: 60_000 }, async () => {
-  // Given the app linked with every permission allowed, and the popover's controller with the Status and Permissions panels.
+  // Given the app linked with every permission allowed, and the popover's controller with the Permissions panel.
   const mac = fakeMac();
   await withLinkedApp(mac, async ({ app }) => {
-    const stand = popoverStandIn([statusPanel(app), permissionsPanel(app.permissions, () => {})]);
+    const stand = popoverStandIn([permissionsPanel(app.permissions, () => {})]);
     await vi.waitFor(() => expect(app.permissions.view.permissions.find(({ id }) => id === 'accessibility')?.status).toBe('granted'), { timeout: FOLLOW_MS });
 
     // When Accessibility is revoked.
@@ -253,14 +216,11 @@ test('a permission lost while the app runs raises the menu-bar badge first, open
     if (window === undefined) throw new Error('the popover did not open');
     window.ready();
     expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual([PERMISSIONS_PANEL_ID]);
-    // And the Status panel's attention lists the lost permission.
-    expect(statusSnapshot(stand)).toMatchObject({ state: 'loaded', attention: [{ id: 'permissionLost' }] });
 
     // When Accessibility is allowed again, all of it clears.
     mac.accessibility = true;
     await vi.waitFor(() => expect(menuIconShown(app)).toBe('solid'), { timeout: FOLLOW_MS });
     expect([statusSectionShown(app).slice(2), menuShown(app).tooltip]).toEqual([[], LINKED_TOOLTIP]);
-    await vi.waitFor(() => expect(statusSnapshot(stand)).toMatchObject({ state: 'loaded', attention: [] }), { timeout: FOLLOW_MS });
   });
 });
 
@@ -277,26 +237,11 @@ test('a permission missing since launch is shown missing but raises no badge @TS
     const stand = openedPopover([permissionsPanel(app.permissions, () => {})]);
 
     // Then the panel shows it missing.
-    await vi.waitFor(() => expect(permissionsSnapshot(stand)?.permissions[2]).toEqual({ id: 'accessibility', status: 'missing', regrant: false }), { timeout: FOLLOW_MS });
+    await vi.waitFor(() => expect(permissionsSnapshot(stand)?.permissions[2]).toEqual({ id: 'accessibility', status: 'missing' }), { timeout: FOLLOW_MS });
     // And after several polls there is no badge, line or lost permission.
     await pollsPass(app.permissions, 3);
     expect([app.permissions.lost, menuIconShown(app), statusSectionShown(app).slice(2), menuShown(app).tooltip]).toEqual([false, 'solid', [], LINKED_TOOLTIP]);
   });
-});
-
-test('a data folder that cannot be written never fails a check or stopping it @TS004', async () => {
-  // Given a data folder path that is a file, so permissions.json cannot be written.
-  const notAFolder = join(await tempDir(), 'not-a-folder');
-  await writeFile(notAFolder, '');
-  const check = new PermissionCheck({ ...probesOf(fakeMac()), userDataDir: notAFolder, buildId: 'A' });
-
-  // When a check moves Full Disk Access's build id, and the poll is started and stopped.
-  await expect(check.check()).resolves.toBeUndefined();
-  check.start();
-  await expect(check.stop()).resolves.toBeUndefined();
-
-  // Then the check still shows every permission allowed.
-  expect(check.view.permissions).toEqual(ALL_GRANTED);
 });
 
 /** Runs the body with the app launched on this fake Mac (no message sync) and linked. */
@@ -328,16 +273,6 @@ function statusOf(check: PermissionCheck, id: PermissionId): string | undefined 
   return check.view.permissions.find((permission) => permission.id === id)?.status;
 }
 
-/** The build id permissions.json holds for this permission. */
-function savedBuild(userDataDir: string, id: PermissionId): unknown {
-  const saved = JSON.parse(readFileSync(join(userDataDir, 'permissions.json'), 'utf8')) as { builds?: Record<string, unknown> };
-  return saved.builds?.[id];
-}
-
 function permissionsSnapshot(stand: PopoverStandIn): PermissionsSnapshot | undefined {
   return latestSnapshot(stand, PERMISSIONS_CHANNELS.snapshot) as PermissionsSnapshot | undefined;
-}
-
-function statusSnapshot(stand: PopoverStandIn): StatusSnapshot | undefined {
-  return latestSnapshot(stand, STATUS_CHANNELS.snapshot) as StatusSnapshot | undefined;
 }

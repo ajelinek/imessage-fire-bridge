@@ -4,34 +4,24 @@
 // the app's sync calls are read from the stand-in's record of each (sync-call-record's TSM004 setup), the menu's
 // cloud-copy line is recorded at each change the core publishes, and the cloud copy is read as an administrator and
 // compared with the cloud copy the fixture's rows should give (HistoryWriter). A load interrupted by a stop resumes on
-// the next start after the last confirmed row (TS002), with the app stopped as history-support's stand-in has it. An
-// app updated from F006 (its watermark file replaced by one F006 wrote) loads the history once, with a test reader on
-// the cloud copy's chats checking that no chat's lastMessageAt moves back (TS003).
+// the next start after the last confirmed row (TS002), with the app stopped as history-support's stand-in has it.
 import { expect, test, vi } from 'vitest';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
-import { clearClientRecords } from '../../function/test/support.js';
-import { afterQuietRestart, heldAfterConfirmedCalls, HistoryWriter, linkedWithFixtureHistory, withChatsReader, type FixtureHistory } from './history-support.js';
+import { heldAfterConfirmedCalls, HistoryWriter, linkedWithFixtureHistory, type FixtureHistory } from './history-support.js';
 import {
   caughtUp,
   clearCloudCopy,
   cloudCopy,
   cloudCopyLineShown,
-  DEFAULT_SCHEDULE_SUBMENU,
-  deleteFromCloudCopy,
   expectEachStoredOnceInOrder,
-  HOUR_MS,
   LIST_WAIT_MS,
   LOADING_LINE,
   menuIconShown,
-  menuLinesShown,
   menuShown,
-  MINUTE_MS,
-  REBUILD_PROMPT,
   recordCloudCopyLines,
   remainingBudgetMs,
-  scheduleSubmenuShown,
+  resetPromptShown,
   SYNC_BUDGET_MS,
-  syncedWithinBudget,
   THIS_MAC_ROW,
   UP_TO_DATE,
   waitForLinkedMenu,
@@ -40,14 +30,7 @@ import {
   type CloudCopyReader,
   type WrittenMessage,
 } from './support.js';
-import {
-  ANSWERED_STATUS,
-  replaceWatermark,
-  stopAndStart,
-  withRecordedLinkedApp,
-  type RecordedLinkedApp,
-  type SyncCall,
-} from './sync-call-record.js';
+import { ANSWERED_STATUS, stopAndStart, type RecordedLinkedApp, type SyncCall } from './sync-call-record.js';
 
 // From the link, the menu shows the cloud copy up to date within this long.
 const LOAD_BUDGET_MS = 60_000;
@@ -60,13 +43,6 @@ const FIRST_ANSWER_POLL_MS = 5;
 const MAX_LOADING_PERCENT = 99;
 // The app is stopped after this many confirmed push calls (TS002).
 const CONFIRMED_BEFORE_STOP = 3;
-// From the start after the update, the menu shows the cloud copy up to date within this long (TS003).
-const UPGRADE_BUDGET_MS = 30_000;
-// The texts not in the cloud copy, a minute apart and the newest an hour before the test, then the texts synced live
-// after them, a second apart up to now (TS003).
-const EARLIER_TEXTS = 300;
-const LIVE_TEXTS = 20;
-const LIVE_TEXT_GAP_MS = 1_000;
 
 /**
  * What the test sets up before the app first links: the history as written, its writer, the menu's recorded cloud-copy
@@ -109,12 +85,9 @@ test(
 
       // When the owner opens the menu-bar menu.
       // Then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>, a separator, "Cloud copy up to
-      // date", "Rebuild Cloud Copy…", "Rebuild Schedule", a separator, Connected Apps, this Mac's row, a separator,
-      // Quit (only the rebuild items, the row and Quit can be chosen).
+      // date", "Reset Cloud Copy…", "Attachment Captioning…", a separator, Connected Apps, this Mac's row, a separator,
+      // Quit (only those two items, the row and Quit can be chosen).
       await waitForLinkedMenu(app, [[THIS_MAC_ROW, true]], LIST_WAIT_MS);
-      // And "Rebuild Schedule" opens a submenu reading "Off", selected, then "Weekly" and "Monthly", each of which
-      // can be chosen.
-      expect(scheduleSubmenuShown(app)).toEqual(DEFAULT_SCHEDULE_SUBMENU);
       // And the menu-bar tooltip reads "iMessage Fire Bridge: Linked" and the icon is the solid envelope.
       expect(menuShown(app).tooltip).toBe('iMessage Fire Bridge: Linked');
       expect(menuIconShown(app)).toBe('solid');
@@ -122,9 +95,8 @@ test(
       // When "+15551234567" texts the owner "After the load".
       // Then within 5 seconds the cloud copy holds "After the load" exactly once.
       await expectTextStoredOnce(reader, history.text(jane, { text: 'After the load' }));
-      // And the menu still shows "Cloud copy up to date" and no rebuild prompt.
-      expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE);
-      expect(menuLinesShown(app).map(({ line }) => line)).not.toContain(REBUILD_PROMPT);
+      // And the menu still shows "Cloud copy up to date" and no reset prompt.
+      expect([cloudCopyLineShown(app), resetPromptShown(app)]).toEqual([UP_TO_DATE, false]);
     }),
 );
 
@@ -167,8 +139,8 @@ test(
             expect(rowids.length - new Set(rowids).size).toBe(0);
             // And at no point did the test reader see a message stored without every message of a lower ROWID.
             expectEachStoredOnceInOrder(reader, messages, history.texts);
-            // And the menu shows no rebuild prompt.
-            expect(menuLinesShown(app).map(({ line }) => line)).not.toContain(REBUILD_PROMPT);
+            // And the menu shows no reset prompt.
+            expect(resetPromptShown(app)).toBe(false);
 
             // When "+15551234567" texts the owner "After the resume".
             // Then within 5 seconds the cloud copy holds "After the resume" exactly once.
@@ -177,84 +149,6 @@ test(
         },
       );
     }),
-);
-
-test(
-  "after updating, an app that already synced live under F006 loads the earlier history once, without moving a chat's last-message time back @TS003 @happyPath",
-  { timeout: TEST_TIMEOUT_MS },
-  async () => {
-    await clearClientRecords();
-    // Given the bridge is running on the emulator suite behind its public address.
-    await withRecordedLinkedApp(async ({ mac, jane, syncCalls, launched, keychain, options }) => {
-      // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567" with 300 texts that are
-      // not in the cloud copy (synced live once the app is linked, then deleted from the cloud copy as an
-      // administrator).
-      const history = new HistoryWriter(mac.messages);
-      const firstSentAtMs = Date.now() - HOUR_MS - EARLIER_TEXTS * MINUTE_MS;
-      const earlier = mac.messages.transaction(() =>
-        Array.from({ length: EARLIER_TEXTS }, (_, index) => history.text(jane, { text: `Earlier text ${index + 1}`, sentAtMs: firstSentAtMs + index * MINUTE_MS })),
-      );
-      // And "+15551234567" then texted the owner 20 texts, which are in the cloud copy, the newest "Latest live text".
-      const liveFromMs = Date.now() - LIVE_TEXTS * LIVE_TEXT_GAP_MS;
-      const live = mac.messages.transaction(() =>
-        Array.from({ length: LIVE_TEXTS }, (_, index) =>
-          history.text(jane, { text: index === LIVE_TEXTS - 1 ? 'Latest live text' : `Live text ${index + 1}`, sentAtMs: liveFromMs + (index + 1) * LIVE_TEXT_GAP_MS }),
-        ),
-      );
-      const latest = live.at(-1) as WrittenMessage;
-      await syncedWithinBudget('messages', latest.guid, latest.writtenAtMs);
-      await deleteFromCloudCopy('messages', ...earlier.map(({ guid }) => guid));
-      // And the test records every field of those 20 messages and of the chat.
-      const recorded = await cloudCopy('messages');
-      expect([...recorded.keys()].sort()).toEqual(live.map(({ guid }) => guid).sort());
-      expect((await cloudCopy('chats')).get(jane.guid)?.['lastMessageAt']).toEqual(new Date(latest.sentAtMs));
-
-      // And a test reader is watching the cloud copy's chats.
-      await withChatsReader(async (chatsSeen) => {
-        let lines: (string | undefined)[] = [];
-        // And the app's main process is stopped.
-        await stopAndStart(
-          { launched, keychain, options },
-          {
-            // And the app's watermark file is replaced by a watermark file from F006 whose rowid is that of "Latest live
-            // text" (the newest row, which the app has synced).
-            whilePaused: () => Promise.resolve(expect(replaceWatermark(options, 'from F006')).toBe(latest.rowid)),
-            beforeStart: ({ app }) => (lines = recordCloudCopyLines(app)),
-            // When the app's main process is started again.
-            resumed: async (resumedAtMs, restarted) => {
-              // Then the cloud-copy lines the menu shows include "Loading history… <p>%".
-              // And within 30 seconds the menu shows "Cloud copy up to date".
-              await waitForUpToDate(restarted.app, remainingBudgetMs(resumedAtMs, UPGRADE_BUDGET_MS));
-              expect(lines.filter((line) => LOADING_LINE.test(line ?? ''))).not.toEqual([]);
-              // And the cloud copy holds the 300 earlier texts, each exactly once under its Messages ID, and holds
-              // exactly 320 messages (each with the fields its row gives, and the chat with its own).
-              const messages = await cloudCopy('messages');
-              expect([...messages.keys()].sort()).toEqual([...earlier, ...live].map(({ guid }) => guid).sort());
-              await history.expectCloudCopyMatches();
-              // And the 20 messages have every field as recorded, updatedAt included.
-              expect(new Map(live.map(({ guid }) => [guid, messages.get(guid)]))).toEqual(recorded);
-              // And the chat's lastMessageAt is "Latest live text"'s sent time, and the test reader never saw it
-              // earlier than that.
-              expect((await cloudCopy('chats')).get(jane.guid)?.['lastMessageAt']).toEqual(new Date(latest.sentAtMs));
-              expect(chatsSeen.get(jane.guid)?.filter((at) => at === null || at < latest.sentAtMs)).toEqual([]);
-              // And the menu shows no rebuild prompt.
-              expect(menuLinesShown(restarted.app).map(({ line }) => line)).not.toContain(REBUILD_PROMPT);
-
-              // When the app is restarted.
-              await afterQuietRestart({ launched: restarted, keychain, options }, syncCalls, async () => {
-                // When "+15551234567" texts the owner "After the update".
-                // Then within 5 seconds the cloud copy holds "After the update", and the cloud copy holds exactly 321
-                // messages.
-                const after = history.text(jane, { text: 'After the update' });
-                await syncedWithinBudget('messages', after.guid, after.writtenAtMs);
-                expect((await cloudCopy('messages')).size).toBe(EARLIER_TEXTS + LIVE_TEXTS + 1);
-              });
-            },
-          },
-        );
-      });
-    });
-  },
 );
 
 /**

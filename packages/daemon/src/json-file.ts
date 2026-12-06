@@ -1,5 +1,5 @@
-// The app's small JSON files in its data folder (F007, split from history-state.ts): the watermark file, the rebuild
-// schedule's file and (F008) the captioning file are each read whole, and written whole to a temporary file renamed
+// The app's small JSON files in its data folder (F007, split from history-state.ts): the watermark file and (F008) the
+// captioning file are each read whole, and written whole to a temporary file renamed
 // over it, so a crash mid-write leaves the old file.
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 

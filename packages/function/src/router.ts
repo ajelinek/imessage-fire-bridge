@@ -4,7 +4,7 @@
 // chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write; F006
 // adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and retractedAt;
 // a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same
-// write (message-store.ts). F007 adds sync.wipe for a rebuild: each call deletes up to 400 documents of the cloud copy,
+// write (message-store.ts). F007 adds sync.wipe for a reset: each call deletes up to 400 documents of the cloud copy,
 // messages first, then chats (message-store.ts), and takes no input, so no caller can name another collection. F008 adds
 // a message's attachments: each one's Messages attachment ID, name, MIME type and the caption the Mac made for it (the
 // bridge composes the stored text from the body and the captions, message-store.ts, and never captions); no field
@@ -13,7 +13,7 @@
 // codes left out. Its procedures are what the MCP read tools call (mcp.ts). F010 adds the search procedures to it: the
 // messages with a query's words (by chat, sender or sent time), newest first, and the chats by name (message-search.ts).
 // F011 adds read.messagesSince: the messages stored after an opaque cursor, in chat.db ROWID order, a page at a time,
-// one-time codes left out; a cursor from before a rebuild (sync.wipe increments syncEpoch) is stale (message-reads.ts).
+// one-time codes left out; a cursor from before a reset (sync.wipe increments syncEpoch) is stale (message-reads.ts).
 // F012 adds the outbox namespace (outbox-store.ts): any signed-in client queues a text (create) and reads a request's
 // status; only the Mac app claims a request, marks it sending and records its attempt, as only it syncs (macAppOnly).
 // Its logs carry the requestId, status and client, never the recipient or text. F013 retries a failed attempt: its record

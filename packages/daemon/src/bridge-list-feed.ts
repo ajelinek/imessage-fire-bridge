@@ -8,7 +8,8 @@
 // change through the bridge is answered from its result or with a fixed line (not linked, the panel's line for the
 // bridge's refusal status, else "couldn't reach"). Also the shape checks of the page's untrusted input. Nothing here
 // logs.
-import type { AppStatus, BridgeApp } from './app.js';
+import type { AppStatus } from './app-status.js';
+import type { BridgeApp } from './app.js';
 import { BridgeRefusalError, type BridgeCallOptions } from './link.js';
 import type { PopoverPanel } from './popover-window.js';
 

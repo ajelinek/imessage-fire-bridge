@@ -3,7 +3,7 @@
 // records each start and stop, as main.ts gives it Electron's powerSaveBlocker. Off by default; one assertion at most,
 // stopped exactly once when any of the three ends.
 import { expect, test } from 'vitest';
-import type { AppStatus } from '../src/app.js';
+import type { AppStatus } from '../src/app-status.js';
 import { KeepAwake } from '../src/keep-awake.js';
 import type { OutboxChange } from '../src/link.js';
 

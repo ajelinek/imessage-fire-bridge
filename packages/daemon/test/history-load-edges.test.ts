@@ -2,10 +2,10 @@
 // written before the app first links) in place of the fixture history. A text Messages never filed under a chat, at or
 // below the load's target, is skipped and counted rather than waited for, and deleting the newest texts while the load
 // runs (the bridge's answer to the app's first push call held meanwhile, as sync-call-record's holdNthAnswer has it)
-// still lets it finish, with no rebuild prompt; after a restart the finished load is not rerun (history-support's
+// still lets it finish, with no reset prompt; after a restart the finished load is not rerun (history-support's
 // afterQuietRestart), and a new text with no chat link still holds back the texts after it until its link is written
 // (TS009). A text whose own Messages ID is over the bridge's 1,500-byte limit (a two-byte ID, sentinels.ts) is left out
-// and counted by ROWID, so the load carries on, and a reply naming it is stored without it; the same over-long ID sent
+// and counted, so the load carries on, and a reply naming it is stored without it; the same over-long ID sent
 // straight to the bridge (sync-call-record's well-formed call, with the app's test token) is refused before any write,
 // while an ID of exactly 1,500 bytes is stored (TS010); a text in a chat whose chat GUID is over 1,500 bytes is left out
 // and counted the same way. A Messages folder watch that failed at start (the folder set aside while the app links) is
@@ -27,15 +27,14 @@ import {
   expectEachStoredOnceInOrder,
   expectNoSecretRunsInLogs,
   LOG_WAIT_MS,
-  menuLinesShown,
-  REBUILD_PROMPT,
   remainingBudgetMs,
+  resetPromptShown,
   SYNC_BUDGET_MS,
   waitForUpToDate,
   withCloudCopyReader,
   type WrittenMessage,
 } from './support.js';
-import { appTestCredential, expectNotPushed, holdNthAnswer, PUSH_PROCEDURE, sendSyncCall, wellFormedSyncCall, withRecordedLinkedApp, type AnswerHold } from './sync-call-record.js';
+import { appTestCredential, expectNotPushed, holdNthAnswer, passCounts, PUSH_PROCEDURE, sendSyncCall, total, wellFormedSyncCall, withRecordedLinkedApp, type AnswerHold } from './sync-call-record.js';
 
 // The small history's texts, the one written with no chat link (by its place, 1 for the first), and how many of the
 // newest are deleted while the load runs (TS009).
@@ -74,7 +73,7 @@ test(
       // When the owner links the app to the bridge.
       linkedWithSmallHistory<{ firstAnswer: AnswerHold }>(
         { texts: SMALL_HISTORY_TEXTS, each: (nth) => (nth === UNFILED_TEXT ? { chatLink: false } : {}) },
-        async ({ mac, jane, syncCalls, launched, keychain, options }, { history, fixture, firstAnswer }) => {
+        async ({ mac, jane, syncCalls, launched, keychain, options }, { history, firstAnswer }) => {
           // And the newest 2 texts are deleted from the Mac's Messages database while the bridge's answer to the app's
           // 1st push call is held, and that answer is then released.
           await firstAnswer.reached;
@@ -91,11 +90,10 @@ test(
           // And at no point did the test reader see a message stored without every message of a lower ROWID that the
           // cloud copy ends up holding.
           expectEachStoredOnceInOrder(reader, messages, history.texts);
-          // And the app's log holds a line counting 1 skipped row, with its ROWID and no text.
-          const unfiled = fixture.written[UNFILED_TEXT - 1] as WrittenMessage;
-          expect(launched.logs).toContain(`message sync skipped 1 message with no chat link: rows ${unfiled.rowid}`);
-          // And the menu shows no rebuild prompt.
-          expect(menuLinesShown(launched.app).map(({ line }) => line)).not.toContain(REBUILD_PROMPT);
+          // And the app's log counts 1 message skipped with no chat link.
+          await vi.waitFor(() => expect(total(passCounts(launched.logs), 'noChatLink')).toBe(1), { timeout: LOG_WAIT_MS });
+          // And the menu shows no reset prompt.
+          expect(resetPromptShown(launched.app)).toBe(false);
 
           // When the app is restarted.
           // Then 10 seconds after the menu shows "Linked" again, the cloud-copy lines the menu showed since the restart
@@ -144,7 +142,6 @@ test(
           await waitForUpToDate(launched.app, LOAD_BUDGET_MS);
           // And the cloud copy holds the other 299 texts, each exactly once under its Messages ID, and no message for
           // "Long ID".
-          const longIdText = fixture.written[LONG_ID_TEXT - 1] as WrittenMessage;
           const reply = fixture.written[REPLY_TEXT - 1] as WrittenMessage;
           const others = history.texts.filter(({ guid }) => guid !== longId);
           expect(others).toHaveLength(LONG_ID_HISTORY_TEXTS - 1);
@@ -152,14 +149,13 @@ test(
           expectEachStoredOnceInOrder(reader, messages, others);
           // And "Reply to it" has text "Reply to it" and replyToGuid null.
           expect(messages.get(reply.guid)).toMatchObject({ text: 'Reply to it', replyToGuid: null });
-          // And the app's log holds a line counting 1 message left out, with its ROWID, and a line counting 1 reply
-          // stored without the message it answers, with its ROWID.
-          expect(launched.logs).toContain(`message sync left out 1 message with a Messages ID the bridge would refuse: rows ${longIdText.rowid}`);
-          expect(launched.logs).toContain(`message sync stored 1 reply without the message it answers: rows ${reply.rowid}`);
+          // And the app's log counts 1 message left out for its Messages ID, and 1 reply stored without the message it
+          // answers.
+          await vi.waitFor(() => expect(['refusedMessageId', 'replyWithheld'].map((kind) => total(passCounts(launched.logs), kind))).toEqual([1, 1]), { timeout: LOG_WAIT_MS });
           // And neither the app's log nor the bridge's log contains any part of "Long ID"'s Messages ID.
           await expectNoSecretRunsInLogs(launched.logs, logOffset, [longId]);
-          // And the menu shows no rebuild prompt.
-          expect(menuLinesShown(launched.app).map(({ line }) => line)).not.toContain(REBUILD_PROMPT);
+          // And the menu shows no reset prompt.
+          expect(resetPromptShown(launched.app)).toBe(false);
 
           // When the test sends, with the app's test token at the bridge's API version, a well-formed sync call of a
           // new message whose Messages ID is a two-byte ID of 751 characters.
@@ -221,8 +217,8 @@ test(
           const messages = await caughtUp(reader, history.texts, Date.now(), SYNC_BUDGET_MS);
           expectEachStoredOnceInOrder(reader, messages, history.texts);
           expect(messages.has(refusedText.guid)).toBe(false);
-          // And the app's log holds a line counting 1 message left out, with its ROWID.
-          expect(launched.logs).toContain(`message sync left out 1 message with a chat ID the bridge would refuse: rows ${refusedText.rowid}`);
+          // And the app's log counts 1 message left out for its chat ID.
+          await vi.waitFor(() => expect(total(passCounts(launched.logs), 'refusedChatId')).toBe(1), { timeout: LOG_WAIT_MS });
           // And neither the app's log nor the bridge's log contains any part of that chat GUID.
           await expectNoSecretRunsInLogs(launched.logs, logOffset, [identifier]);
         },

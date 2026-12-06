@@ -1,9 +1,10 @@
 // F011: an MCP agent fetches every message stored since its last check, with an opaque cursor, from the cloud copy
-// (no Mac is involved: messages are seeded as the sync stores them, with chat.db ROWIDs, and a rebuild's wipe is called
+// (no Mac is involved: messages are seeded as the sync stores them, with chat.db ROWIDs, and a reset's wipe is called
 // through /trpc as the Mac app calls it). TS001: a starting cursor, then exactly the new messages, in ROWID order.
 // TS002: paging a backlog with no gaps or repeats. TS003: one-time codes left out while the cursor moves past them.
-// TS004: a rebuild makes old cursors stale. TS005: bad cursors and limits are tool errors. TS006: the untrusted-content
-// notice. TS007: every wipe call increments system/settings' syncEpoch and still deletes only messages and chats.
+// TS004: a reset makes old cursors stale (from no stored syncEpoch). TS005: bad cursors and limits are tool errors.
+// TS006: the untrusted-content notice. TS007: every wipe call increments system/settings' syncEpoch and still deletes
+// only messages and chats.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
 import {
@@ -189,12 +190,12 @@ test('a page of only one-time codes gives no messages, and its cursor moves past
   expect(JSON.stringify([codes, rest])).not.toContain('77310');
 });
 
-test('a rebuild makes an old cursor stale; a fresh cursor then works @TS004 @errorPath', async () => {
-  // Given the agent took a cursor.
+test('a reset makes an old cursor stale; a fresh cursor then works @TS004 @errorPath', async () => {
+  // Given the agent took a cursor (no syncEpoch stored yet).
   await seedCloudCopy(CHATS, OLD_HISTORY);
   const old = await readTool({});
 
-  // When the owner's Mac app rebuilds the cloud copy: it wipes it through /trpc until done, then reloads it.
+  // When the owner's Mac app resets the cloud copy: it wipes it through /trpc until done, then reloads it.
   await wipeUntilDone();
   await seedCloudCopy(CHATS, OLD_HISTORY);
 
@@ -204,12 +205,12 @@ test('a rebuild makes an old cursor stale; a fresh cursor then works @TS004 @err
   // When the agent takes a fresh cursor, and then a message is stored.
   const fresh = await readTool({});
   expect(fresh['cursor']).not.toBe(old['cursor']);
-  await seedCloudCopy(CHATS, { 'after-rebuild': { ...FROM_JANE, chatGuid: DM_JANE, rowid: 7, text: 'After the rebuild', sentAt: at(40) } });
+  await seedCloudCopy(CHATS, { 'after-reset': { ...FROM_JANE, chatGuid: DM_JANE, rowid: 7, text: 'After the reset', sentAt: at(40) } });
 
   // Then the fresh cursor gives that message.
   const page = await readTool({ cursor: fresh['cursor'] });
   expect(page).not.toHaveProperty('stale');
-  expect(messageGuids(page)).toEqual(['after-rebuild']);
+  expect(messageGuids(page)).toEqual(['after-reset']);
 });
 
 test.each([
@@ -282,15 +283,6 @@ test("each sync.wipe call increments system/settings' syncEpoch, and deletes onl
   expect([await collectionDocuments('messages'), await collectionDocuments('chats')]).toEqual([[], []]);
 });
 
-test('a sync.wipe with no system/settings stored starts syncEpoch at 1 @TS007 @happyPath', async () => {
-  // Given no system/settings document is stored (syncEpoch 0).
-  // When the Mac app calls sync.wipe once.
-  await wipe();
-
-  // Then system/settings holds syncEpoch 1.
-  expect(syncEpochOf(await systemDocument('settings'))).toBe('1');
-});
-
 /** Calls messages_since as the agent and expects a successful result: its structured content. */
 function readTool(args: Record<string, unknown>): Promise<Record<string, unknown>> {
   return readToolAs(agent, 'messages_since', args);
@@ -323,7 +315,7 @@ async function wipe(): Promise<{ deleted: number; done: boolean }> {
   return ((await response.json()) as { result: { data: { deleted: number; done: boolean } } }).result.data;
 }
 
-/** Calls sync.wipe until it says the cloud copy is empty, as a rebuild does. */
+/** Calls sync.wipe until it says the cloud copy is empty, as a reset does. */
 async function wipeUntilDone(): Promise<void> {
   for (let calls = 0; !(await wipe()).done && calls < 10; calls += 1);
 }

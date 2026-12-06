@@ -1,10 +1,8 @@
-// Message sync's log lines (F005-F007), built for sync.ts to log once the bridge has confirmed the call they belong
-// to, never while a chunk that may be retried is read, and for history-state.ts to log at a history load's or rebuild's
-// transitions (F007). They carry counts, ROWIDs, kinds, phases and durations only: never text, handles, names, GUIDs or
-// emoji.
+// Message sync's log lines (F005-F007): sync.ts logs a call's line once the bridge confirms it and one counts line per
+// pass; history-state.ts logs a load's or reset's transitions. Counts, ROWIDs, kinds and durations only: never text,
+// handles, names, GUIDs or emoji.
 import { isDocumentId } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, PushMessagesResult, WipeResult } from '../../function/src/router.js';
-import type { ChatDbRow } from './chat-db.js';
 import type { LinkedRow, RowTrims, SentRow } from './sync-payload.js';
 
 /** The first and last ROWIDs a call covers. */
@@ -36,108 +34,65 @@ export function wipedLine({ deleted, done }: WipeResult, durationMs: number): st
   return `message sync wiped: deleted=${deleted} done=${done} in ${durationMs}ms`;
 }
 
-/** A history load's start (F007): its kind (fresh, upgrade, catchup or reload) and the ROWIDs it loads. */
-export function loadStartedLine(kind: string, range: RowRange): string {
-  return `message sync history load started: kind=${kind} ${rowsOf(range)}`;
+/** A history load's start (F007): the ROWIDs it loads, from 0 up to its target. */
+export function loadStartedLine(target: number): string {
+  return `message sync history load started: rows 0-${target}`;
 }
 
-/** A history load resumed from the watermark file (F007 TS019): its kind, the ROWIDs it loads, and the ROWID saved. */
-export function loadResumedLine(kind: string, range: RowRange, fromRowid: number): string {
-  return `message sync history load resumed: kind=${kind} ${rowsOf(range)} from row ${fromRowid}`;
+/** A history load resumed from the watermark file: the ROWIDs it loads, and the ROWID saved. */
+export function loadResumedLine(target: number, fromRowid: number): string {
+  return `message sync history load resumed: rows 0-${target} from row ${fromRowid}`;
 }
 
-/** A history load's finish: its kind, the ROWIDs it loaded, and how long it ran in this run. */
-export function loadFinishedLine(kind: string, range: RowRange, durationMs: number): string {
-  return `message sync history load finished: kind=${kind} ${rowsOf(range)} in ${durationMs}ms`;
+/** A history load's finish: the ROWIDs it loaded, and how long it ran in this run. */
+export function loadFinishedLine(target: number, durationMs: number): string {
+  return `message sync history load finished: rows 0-${target} in ${durationMs}ms`;
 }
 
-/** A rebuild's start, in its removing phase. */
-export const REBUILD_STARTED_LINE = 'message sync rebuild started: phase=removing';
+/** The owner's reset starts (F007): its wipe calls follow, then a fresh load. */
+export const RESET_STARTED_LINE = 'message sync reset started';
 
-/** A rebuild resumed from the watermark file in its removing phase (F007 TS019). */
-export const REBUILD_RESUMED_LINE = 'message sync rebuild resumed: phase=removing';
+/** History moved backwards (F007 TS007): a reset is recommended, and a catch-up load starts. */
+export const MOVED_BACK_LINE = 'message sync history moved back: reset recommended';
 
-/** A rebuild's removing phase is done: the documents its wipe calls deleted in this run, and how long it took in it. */
-export function oldCopyRemovedLine(deleted: number, durationMs: number): string {
-  return `message sync rebuild removed the old copy: deleted=${deleted} in ${durationMs}ms`;
-}
-
-/** History moved backwards (F007 TS007): a rebuild is recommended, and a catch-up load starts. */
-export const MOVED_BACK_LINE = 'message sync history moved back: rebuild recommended';
+/** What a pass skipped, left out, cut or withheld so that nothing stalls sync, by kind (zero or absent: none). */
+export type SyncCounts = Partial<Record<CountKind, number>>;
+const COUNT_KINDS = ['unknownService', 'refusedMessageId', 'refusedChatId', 'noChatLink', 'tapbacksOverLimits', 'textWithheld', 'replyWithheld', 'handlesLeftOut', 'namesCut', 'participantsLeftOut'] as const;
+type CountKind = (typeof COUNT_KINDS)[number];
 
 /**
- * A message on no service the cloud copy stores, or a tapback the bridge would refuse, is skipped (the watermark still
- * passes it), so it never holds up later ones; they are counted (none: no line).
+ * The linked messages a call covers but does not carry (sentRow gave none): left out for a Messages ID, or else a chat
+ * GUID, the bridge would refuse; any other is on no service the cloud copy stores.
  */
-export function skippedLines(count: number, why: string, range: RowRange, kind = 'message'): string[] {
-  return count === 0 ? [] : [`message sync skipped ${counted(count, kind, `${kind}s`)} ${why} in ${rowsOf(range)}`];
+export function unsentCounts(linked: LinkedRow[], sent: SentRow[]): SyncCounts {
+  const refusedMessageId = linked.filter(({ guid }) => !isDocumentId(guid)).length;
+  const refusedChatId = linked.filter(({ guid, chatGuid }) => isDocumentId(guid) && !isDocumentId(chatGuid)).length;
+  return { refusedMessageId, refusedChatId, unknownService: linked.length - refusedMessageId - refusedChatId - sent.length };
 }
 
-/**
- * The linked messages a call covers but does not carry (sync-payload's sentRow gave none for them), so no kind stalls
- * sync and the watermark passes them all: one whose own Messages ID, or else its chat GUID, the bridge would refuse is
- * left out, counted by ROWID for each (F007); any other is on no service the cloud copy stores, skipped and counted
- * (none: no line).
- */
-export function unsentLines(linked: LinkedRow[], sent: SentRow[], range: RowRange): string[] {
-  const refusedIds: [LinkedRow[], string][] = [
-    [linked.filter(({ guid }) => !isDocumentId(guid)), 'a Messages ID'],
-    [linked.filter(({ guid, chatGuid }) => isDocumentId(guid) && !isDocumentId(chatGuid)), 'a chat ID'],
-  ];
-  const leftOut = refusedIds.flatMap(([refused, id]) => (refused.length === 0 ? [] : [`message sync left out ${counted(refused.length, 'message', 'messages')} with ${id} the bridge would refuse: rows ${rowidsOf(refused)}`]));
-  const refusedCount = refusedIds.reduce((sum, [refused]) => sum + refused.length, 0);
-  return [...skippedLines(linked.length - refusedCount - sent.length, 'with an unknown service', range), ...leftOut];
+/** The messages sent with their text, or the message they answer (F006), withheld as null. */
+export function withheldCounts(rows: Pick<SentRow, 'textWithheld' | 'replyWithheld'>[]): SyncCounts {
+  return { textWithheld: rows.filter((row) => row.textWithheld).length, replyWithheld: rows.filter((row) => row.replyWithheld).length };
 }
 
-/**
- * A message still with no chat link past its wait is skipped (the watermark passes it), so it never stalls sync; it is
- * counted by ROWID (none: no line).
- */
-export function unlinkedLines(rows: ChatDbRow[]): string[] {
-  return rows.length === 0 ? [] : [`message sync skipped ${counted(rows.length, 'message', 'messages')} with no chat link: rows ${rowidsOf(rows)}`];
+/** The handles and participants left out, and names cut, to the bridge's limits (Q1). */
+export function trimmedCounts(trims: RowTrims[]): SyncCounts {
+  const sum = (kind: 'handles' | 'names' | 'participants'): number => trims.reduce((total, rowTrims) => total + rowTrims[kind], 0);
+  return { handlesLeftOut: sum('handles'), namesCut: sum('names'), participantsLeftOut: sum('participants') };
 }
 
-/**
- * A message whose text, or the message it answers (F006), is withheld is still sent (with it null), so it never stalls
- * sync; each is counted by ROWID.
- */
-export function withheldLines(rows: SentRow[]): string[] {
-  const withheld: [SentRow[], string, string][] = [
-    [rows.filter((row) => row.textWithheld), 'message without its text', 'messages without their text'],
-    [rows.filter((row) => row.replyWithheld), 'reply without the message it answers', 'replies without the messages they answer'],
-  ];
-  return withheld.flatMap(([withheldRows, one, many]) => (withheldRows.length === 0 ? [] : [`message sync stored ${counted(withheldRows.length, one, many)}: rows ${rowidsOf(withheldRows)}`]));
+/** Adds these counts into the pass's total. */
+export function addCounts(total: SyncCounts, counts: SyncCounts): void {
+  for (const kind of COUNT_KINDS) total[kind] = (total[kind] ?? 0) + (counts[kind] ?? 0);
 }
 
-/**
- * A message whose sender's handle the bridge would refuse, a name over its limit, or a chat's participants beyond its
- * limits (Q1) are left out or cut, so the message never stalls sync; each kind is counted, with the ROWIDs of the
- * messages it was left out or cut for (none: no line).
- */
-export function trimmedLines(trims: RowTrims[]): string[] {
-  const kinds: [Exclude<keyof RowTrims, 'rowid'>, string, string, string][] = [
-    ['handles', 'left out', 'handle', 'the bridge would refuse'],
-    ['names', 'cut', 'name', "to the bridge's limit"],
-    ['participants', 'left out', 'participant', 'the bridge would refuse'],
-  ];
-  return kinds.flatMap(([kind, done, one, why]) => {
-    const trimmed = trims.filter((rowTrims) => rowTrims[kind] > 0);
-    const count = trimmed.reduce((sum, rowTrims) => sum + rowTrims[kind], 0);
-    return count === 0 ? [] : [`message sync ${done} ${counted(count, one, kind)} ${why}: rows ${rowidsOf(trimmed)}`];
-  });
+/** A pass's one counts line, from its confirmed calls (none when every count is zero). */
+export function countsLine(counts: SyncCounts): string | undefined {
+  const nonzero = COUNT_KINDS.filter((kind) => (counts[kind] ?? 0) > 0);
+  return nonzero.length === 0 ? undefined : `message sync pass counts: ${nonzero.map((kind) => `${kind}=${counts[kind]}`).join(' ')}`;
 }
 
 /** A ROWID range, as "rows 12-15". */
 export function rowsOf({ firstRowid, lastRowid }: RowRange): string {
   return `rows ${firstRowid}-${lastRowid}`;
-}
-
-// ROWIDs, as "12, 14".
-function rowidsOf(rows: { rowid: number }[]): string {
-  return rows.map(({ rowid }) => rowid).join(', ');
-}
-
-// A count with its noun, as "1 message" or "3 messages".
-function counted(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
 }

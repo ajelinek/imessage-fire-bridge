@@ -11,7 +11,7 @@
 // pass (the app restarted with its watermark set back, or its last sync call sent again) writes nothing (TS011). A
 // take-back that matches no stored tapback (another kind, another emoji, another sender's, or none at all) writes
 // nothing, and the next text still syncs (TS012). A tapback the bridge would refuse (an emoji over its limit, or a
-// Messages ID with "/") is left out and counted by ROWID range in the app's log, names nothing of itself in either log,
+// Messages ID with "/") is left out and counted in the app's log, names nothing of itself in either log,
 // and the next text still syncs (TS013).
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
@@ -36,6 +36,7 @@ import {
   ANSWERED_STATUS,
   appTestCredential,
   carriedCounts,
+  passCounts,
   REPLAY_BUDGET_MS,
   resendLastSyncCall,
   rewindWatermark,
@@ -365,9 +366,6 @@ test.each(UNMATCHED_TAKE_BACKS)(
   },
 );
 
-// The app's line counting a chunk's tapbacks beyond the bridge's limits, with the chunk's ROWID range.
-const SKIPPED_TAPBACK_LINE = /^message sync skipped 1 tapback beyond the bridge's limits in rows (\d+)-(\d+)$/;
-
 /** One row of @TS013's examples: the tapback the bridge would refuse, made of this sentinel, on "Sounds good". */
 type RefusedTapback = { problem: string; secret: () => string; reacting: (soundsGood: WrittenMessage, secret: string) => { target: WrittenMessage; kind: TapbackKind; emoji?: string } };
 
@@ -406,7 +404,7 @@ test.each(REFUSED_TAPBACKS)(
 
       // When "+15551234567" <tapback>.
       const { target, kind, emoji } = reacting(soundsGood, secret);
-      const tapback = mac.messages.tapback(jane, JANE, target, { quoting: SOUNDS_GOOD, kind, emoji });
+      mac.messages.tapback(jane, JANE, target, { quoting: SOUNDS_GOOD, kind, emoji });
       // And "+15551234567" then texts the owner "Next".
       const next = mac.messages.write(jane, { text: 'Next' });
       // Then within 5 seconds the cloud copy holds "Next".
@@ -417,19 +415,8 @@ test.each(REFUSED_TAPBACKS)(
       // And the cloud copy holds exactly 2 messages, and none of them is the tapback.
       expect([...messages.keys()].sort()).toEqual([soundsGood.guid, next.guid].sort());
 
-      // And the app's log holds a line counting 1 skipped tapback with its ROWID range.
-      const ranges = await vi.waitFor(
-        () => {
-          const skipped = launched.logs.slice(logsBefore).flatMap((line) => {
-            const match = SKIPPED_TAPBACK_LINE.exec(line);
-            return match === null ? [] : [{ first: Number(match[1]), last: Number(match[2]) }];
-          });
-          expect(skipped).toHaveLength(1);
-          return skipped;
-        },
-        { timeout: LOG_WAIT_MS },
-      );
-      expect(ranges.map(({ first, last }) => first <= tapback.rowid && tapback.rowid <= last)).toEqual([true]);
+      // And the app's log counts 1 skipped tapback, in one pass's line.
+      await vi.waitFor(() => expect(passCounts(launched.logs.slice(logsBefore))).toEqual([{ tapbacksOverLimits: 1 }]), { timeout: LOG_WAIT_MS });
 
       // And neither the app's log nor the bridge's log contains any part of the sentinel (read once the bridge has
       // logged a sync call's request).

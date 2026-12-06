@@ -2,7 +2,7 @@
 // replyToGuid the answered message's Messages ID (thread_originator_guid), while a plain text after it, linked by
 // Messages only to the chat's previous message (reply_to_guid), is stored with replyToGuid null, and the older messages
 // are left as they were (TS008). An inline reply naming a Messages ID the bridge would refuse as a document ID (one with
-// "/", or one over its length limit) is stored with replyToGuid null and counted by ROWID in the app's log, names
+// "/", or one over its length limit) is stored with replyToGuid null and counted in the app's log, names
 // nothing of that ID in either log, and the text after it still syncs (TS019). On an older macOS's chat.db, without
 // F006's columns, texts, a later text, a tapback and a receipt still sync, with no reply link, edit time or unsend time,
 // and nothing is logged as an error (TS020). The Mac is a fixture (sync-call-record's TSM004 setup); the cloud copy is
@@ -24,7 +24,7 @@ import {
   syncedWithinBudget,
   withCloudCopyReader,
 } from './support.js';
-import { withRecordedLinkedApp } from './sync-call-record.js';
+import { passCounts, withRecordedLinkedApp } from './sync-call-record.js';
 
 // Linking, the two earlier texts and the two new ones within their budgets, with room to spare.
 const TEST_TIMEOUT_MS = 30_000;
@@ -67,9 +67,6 @@ test(
   },
 );
 
-// The app's line counting the replies stored without the message they answer, by ROWID.
-const REPLY_WITHHELD_LINE = /^message sync stored (\d+) repl(?:y|ies) without the messages? (?:it|they) answers?: rows (.+)$/;
-
 /** @TS019's examples: the Messages ID an inline reply names, made of a sentinel, that the bridge would refuse. */
 const REFUSED_REFERENCES: { reference: string; secret: () => string }[] = [
   { reference: 'a Messages ID that contains "/"', secret: () => `${sentinel()}/${sentinel()}` },
@@ -110,14 +107,8 @@ test.each(REFUSED_REFERENCES)(
         // And "Great" has replyToGuid null.
         expect(messages.get(great.guid)?.['replyToGuid']).toBeNull();
 
-        // And the app's log holds a line counting 1 reply stored without the message it answers, with its ROWID.
-        await vi.waitFor(
-          () => {
-            const counted = launched.logs.slice(logsBefore).flatMap((line) => REPLY_WITHHELD_LINE.exec(line)?.slice(1) ?? []);
-            expect(counted).toEqual(['1', String(yes.rowid)]);
-          },
-          { timeout: LOG_WAIT_MS },
-        );
+        // And the app's log counts 1 reply stored without the message it answers, in one pass's line.
+        await vi.waitFor(() => expect(passCounts(launched.logs.slice(logsBefore))).toEqual([{ replyWithheld: 1 }]), { timeout: LOG_WAIT_MS });
       });
 
       // And neither the app's log nor the bridge's log contains any part of the sentinel (read once the bridge has

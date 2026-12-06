@@ -2,8 +2,8 @@
 // (send-support.ts), so no test runs the real osascript. A request scheduled ahead waits on the app's timer until its
 // sendAt, is then claimed (the bridge decides it is due by its own clock) and sent as any queued text; one whose time
 // passed while the app was not running is sent as soon as the app starts; one far ahead is never sent early, and no timer
-// past Node's limit is ever set. The app keeps the owner's time zone on the bridge in step with the Mac's: it sends it
-// when it links and again when it changes (the zone read through the app's seam, checked often).
+// past Node's limit is ever set. The app sends the Mac's time zone to the bridge as the owner's once each time it links
+// (the zone read through the app's seam).
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { collectionDocuments, recordingFetch, writeSendSettings } from '../../function/test/support.js';
@@ -20,8 +20,8 @@ const FAR_AHEAD_MS = 40 * 24 * 60 * 60 * 1_000;
 // How long the app runs with a far-ahead request before the test checks that nothing happened.
 const FAR_AHEAD_RUN_MS = 3_000;
 const CLAIM_PATH = '/trpc/outbox.claim';
-// The zone check the app runs with in TS013, and how long the bridge's settings take to follow a change.
-const ZONE_CHECK_MS = 200;
+// How long TS013 waits to see a zone change not sent while linked, and how long the bridge's settings take to follow.
+const ZONE_QUIET_MS = 1_000;
 const ZONE_WAIT_MS = 5_000;
 
 test('a text scheduled a few seconds ahead is not sent before its sendAt, then is claimed, sent and recorded sent @TS010 @happyPath', { timeout: 60_000 }, () =>
@@ -80,21 +80,25 @@ test('a text scheduled beyond the longest timer is never sent early, and no time
   );
 });
 
-test('the app sends the Mac\'s time zone to the bridge when it links, and again when it changes @TS013', { timeout: 60_000 }, async () => {
-  // Given the Mac's zone is America/Chicago, checked often.
+test('the app sends the Mac\'s time zone to the bridge once each time it links @TS013', { timeout: 60_000 }, async () => {
   let zone = 'America/Chicago';
   onTestFinished(() => writeSendSettings(null));
   await withSendingApp(
-    async ({ launched }) => {
-      // Then once linked, the bridge holds it as the owner's zone.
+    async (sending) => {
+      // Once linked, the bridge holds the Mac's zone as the owner's.
       await ownerTimezoneReaches('America/Chicago');
 
-      // When the Mac's zone changes, the bridge follows within the check.
+      // A change while linked waits for the next link open: nothing sends it meanwhile.
       zone = 'Europe/London';
-      await ownerTimezoneReaches('Europe/London');
-      expect(launched.logs.filter((line) => line.startsWith('owner time zone sent'))).toHaveLength(2);
+      await delay(ZONE_QUIET_MS);
+      await ownerTimezoneReaches('America/Chicago');
+      expect(sending.launched.logs.filter((line) => line.startsWith('owner time zone sent'))).toHaveLength(1);
+
+      // The next link open (the app started again) sends the new zone.
+      await sending.launched.app.stop();
+      await whenRestarted(sending, () => ownerTimezoneReaches('Europe/London'));
     },
-    { ownerTimezone: { read: () => zone, checkMs: ZONE_CHECK_MS } },
+    { ownerTimezone: { read: () => zone } },
   );
 });
 
