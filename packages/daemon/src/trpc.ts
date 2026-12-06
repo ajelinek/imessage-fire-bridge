@@ -7,6 +7,7 @@
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
 // the app. F018 adds the trusted people's list, add, update and remove, for the popover's Trusted People panel. F027 adds
 // what the health check calls: a send's create and status, the messages stored since a cursor, and a message search.
+// The connected apps' list and revoke serve the popover's Connected Apps panel.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { MessageHit, MessagesSincePage } from '../../function/src/message-reads.js';
@@ -16,12 +17,14 @@ import type { SendHistory } from '../../function/src/send-history.js';
 import type { OwnerSettings, SettingsAnswer } from '../../function/src/settings.js';
 import type {
   AppRouter,
+  ConnectedAppsResult,
   EditSendInput,
   MarkSendingInput,
   PushMessagesInput,
   PushMessagesResult,
   RecordAttemptInput,
   RecoverInput,
+  RevokedApp,
   SettingsPatchInput,
   TrustedPersonInput,
   UpdateTrustedPersonInput,
@@ -124,9 +127,12 @@ export function cancelSend(options: BridgeCallOptions, requestId: string): Promi
   return mutation(undefined, () => bridgeClient(options).outbox.cancel.mutate({ requestId }));
 }
 
-/** outbox.create (F027's test send): queues this text to this recipient under this requestId; resolves with its status. */
+/**
+ * outbox.create (F027's test send): queues this text to this recipient under this requestId, as the owner's own send
+ * (askedBy owner: the owner asks for it in the Mac app); resolves with its status.
+ */
 export function createSend(options: BridgeCallOptions, input: { requestId: string; to: string; text: string }): Promise<Created> {
-  return mutation(undefined, () => bridgeClient(options).outbox.create.mutate(input));
+  return mutation(undefined, () => bridgeClient(options).outbox.create.mutate({ ...input, askedBy: { kind: 'owner' } }));
 }
 
 /** outbox.status (F027): where the request is (never its text); a requestId the bridge does not hold is refused (NOT_FOUND). */
@@ -178,6 +184,16 @@ export function updateTrustedPerson(options: BridgeCallOptions, input: UpdateTru
 /** trusted.remove (F018): removes a trusted person. */
 export function removeTrustedPerson(options: BridgeCallOptions, id: string): Promise<TrustedPersonRemoved> {
   return mutation(undefined, () => bridgeClient(options).trusted.remove.mutate({ id }));
+}
+
+/** apps.list: the owner's connected apps, this Mac marked isThisCaller. */
+export function listConnectedApps(options: BridgeCallOptions): Promise<ConnectedAppsResult> {
+  return mutation(undefined, () => bridgeClient(options).apps.list.query());
+}
+
+/** apps.revoke: signs the connected app with this record id out everywhere; the answer says whether it was this Mac. */
+export function revokeConnectedApp(options: BridgeCallOptions, id: string): Promise<RevokedApp> {
+  return mutation(undefined, () => bridgeClient(options).apps.revoke.mutate({ id }));
 }
 
 // Makes the call (a query too) unless the signal is aborted already; a refusal rejects as itself.

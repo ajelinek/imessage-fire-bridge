@@ -3,24 +3,22 @@
 // session before each access token expires (retrying, as a restart does, while the network or the bridge is down, and
 // holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, publish the status the menu
 // shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
-// (app-status.ts), the options (app-options.ts), the connected apps (F004, connected-apps-section.ts), the sync with its
-// cloud-copy view, rebuild and schedule (F007) and captioning choice (F008, linked-sync.ts), and the one-alert gate they
-// share (alert-gate.ts), (F012) the sender of the queued texts (sender.ts), and (F016) the owner's time zone kept in step
-// with the bridge (owner-timezone.ts). The status is a latest-value snapshot with listeners; the link's open send requests
-// and their changes pass through, and to the sender. F017: the tray popover's panels make their bridge calls through
-// callBridge, as the sync and the sender do. F019: whether every send is paused is held by sendPause (send-pause.ts),
-// read on becoming linked and cleared on leaving; the sender holds every send while it says paused, and resumes on its
-// change to not paused. F023: the sync's health and the unseen failed sends (failed-sends.ts) pass through for the
-// menu-bar status (status-view.ts). F024: the permissions check (permissions.ts) polls from start() until stop(), in
-// every state, and its lost permission is the status's first attention source.
+// (app-status.ts), the options (app-options.ts), the sync with its cloud-copy view, rebuild and schedule (F007) and
+// captioning choice (F008, linked-sync.ts), and its one-alert gate (alert-gate.ts), (F012) the sender of the queued texts
+// (sender.ts), and (F016) the owner's time zone kept in step with the bridge (owner-timezone.ts). The status is a
+// latest-value snapshot with listeners; the link's open send requests and their changes pass through, and to the
+// sender. F017: the tray popover's panels make their bridge calls through callBridge, as the sync and the sender do.
+// F019: whether every send is paused is held by sendPause (send-pause.ts), read on becoming linked and cleared on
+// leaving; the sender holds every send while it says paused, and resumes on its change to not paused. F023: the sync's
+// health and the unseen failed sends (failed-sends.ts) pass through for the menu-bar status (status-view.ts). F024: the
+// permissions check (permissions.ts) polls from start() until stop(), in every state, and its lost permission is the
+// status's first attention source.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
 import { OUTAGE_RETRY_DELAY_MS, SIGN_IN_TIMEOUT_MS, type AppOptions, type SendRequestFields } from './app-options.js';
 import { apiMismatchStatus, heldStartStatus, isBridgeRefusal, isExpiredSession, unusableCredentialState, type AppStatus, type SignedOutStatus } from './app-status.js';
 import { refreshStoredSession, startSession, type SignInOptions } from './bridge-auth.js';
-import { ConnectedAppsSection } from './connected-apps-section.js';
-import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 import { FailedSends } from './failed-sends.js';
 import type { CloudCopyView } from './history-state.js';
 import { Keychain } from './keychain.js';
@@ -57,9 +55,8 @@ export class BridgeApp {
   private readonly listeners = new Set<StatusListener>();
   private readonly outboxListeners = new Set<OutboxListener>();
   private latest: AppStatus | undefined;
-  // While linked only: the latest bridge access token (memory only, never logged); and the menu's connected apps.
+  // While linked only: the latest bridge access token (memory only, never logged).
   private accessToken: string | undefined;
-  private readonly connectedAppsSection: ConnectedAppsSection;
   private link: Link | undefined;
   // The message sync while linked, its cloud-copy view (also outside Linked) and the rebuild schedule (linked-sync.ts).
   private readonly messageSync: LinkedSync;
@@ -88,14 +85,6 @@ export class BridgeApp {
     // One item per bridge: the account is the bridge's host.
     this.keychain = new Keychain({ ...options.keychain, account: options.bridge.baseUrl.host });
     const alerts = new AlertGate(options.confirm);
-    this.connectedAppsSection = new ConnectedAppsSection({
-      ...options,
-      alerts,
-      call: (accessToken, request) => this.withRenewedSession(accessToken, (token) => request(this.bridgeCall(token))),
-      accessToken: () => this.accessToken,
-      isLinked: () => this.running && this.latest?.state === 'linked',
-      endRevokedSignIn: () => this.endRevokedSignIn(),
-    });
     this.messageSync = new LinkedSync({ ...options, alerts, bridgeUrl: options.bridge.baseUrl, syncCall: (request) => this.syncCall(request) });
     const { messageSync, send, logger } = options;
     this.sendPause = new SendPause({ logger, call: (request) => this.syncCall(request) });
@@ -121,16 +110,6 @@ export class BridgeApp {
   /** The Firebase user the link is signed in as, or null while unlinked. */
   get firebaseUser(): User | null {
     return this.link?.auth.currentUser ?? null;
-  }
-
-  /** What the menu's Connected Apps section shows while linked; undefined while not linked. */
-  get connectedApps(): ConnectedAppsView | undefined {
-    return this.connectedAppsSection.view;
-  }
-
-  /** The ids of the connected apps whose revoke is in flight; the menu shows their rows as revoking. */
-  get revoking(): ReadonlySet<string> {
-    return this.connectedAppsSection.revoking;
   }
 
   /** What the menu's cloud-copy line shows (F007): see LinkedSync.cloudCopy, also outside Linked (TS014). */
@@ -166,14 +145,6 @@ export class BridgeApp {
   onStatus(listener: StatusListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
-  }
-
-  /**
-   * Each change to the connected-apps view while linked (a fetch's result, or a revoke starting or ending); a status
-   * change publishes the rest.
-   */
-  onConnectedApps(listener: (view: ConnectedAppsView) => void): () => void {
-    return this.connectedAppsSection.onChange(listener);
   }
 
   /** Each change to the cloud-copy view while linked (F007). */
@@ -263,22 +234,6 @@ export class BridgeApp {
     }
   }
 
-  /**
-   * The menu opened (and, from refreshSession, a bridge-session refresh succeeded): while linked, fetches the connected
-   * apps again, unless a fetch is in flight or the last one started less than the least gap ago.
-   */
-  refreshConnectedApps(): void {
-    this.connectedAppsSection.refresh();
-  }
-
-  /**
-   * The owner chose "Revoke…" on a connected app's row: asks to confirm, and on Revoke revokes it on the bridge; a
-   * failed revoke is not tried again, and an alert says why (see ConnectedAppsSection.revoke).
-   */
-  revoke(app: ConnectedApp): Promise<void> {
-    return this.connectedAppsSection.revoke(app);
-  }
-
   /** The owner chose "Rebuild Cloud Copy…" (F007): asks to confirm, and on Rebuild rebuilds (see LinkedSync.rebuild). */
   rebuild(): Promise<void> {
     return this.messageSync.rebuild();
@@ -302,7 +257,7 @@ export class BridgeApp {
     await this.refreshing;
     this.ownerTimezone?.stop();
     await Promise.all([this.messageSync.stop(), this.sender?.stop(), this.permissions.stop()]);
-    // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
+    // No bridge call is made once stopped (a popover panel opened after stop finds no token).
     this.accessToken = undefined;
     await this.closeLink();
   }
@@ -380,8 +335,7 @@ export class BridgeApp {
   }
 
   // The first refresh that succeeds makes the app Linked; a restart that got no answer has no link yet, so the retry
-  // that succeeds opens it. Any other that succeeds refetches the connected apps, as refreshConnectedApps allows. A
-  // failed refresh ends as afterFailedRefresh says.
+  // that succeeds opens it. A failed refresh ends as afterFailedRefresh says.
   private async refreshSession(): Promise<void> {
     const { bridge, logger, fetch } = this.options;
     try {
@@ -393,7 +347,6 @@ export class BridgeApp {
       if (!this.running) return;
       this.accessToken = tokens.access_token;
       if (this.latest?.state !== 'linked') this.publishLinked();
-      else this.refreshConnectedApps();
       this.scheduleRefresh(tokens, receivedAtMs);
     } catch (error) {
       logger.error(failureLine('refreshing the bridge session', error));
@@ -431,9 +384,10 @@ export class BridgeApp {
     if (this.running) this.updateStatus(status);
   }
 
-  // This Mac's own registration was revoked. A refresh in progress settles first: it either fails now, ending the sign-in
-  // itself, or got tokens the revoke already killed and must not open a link once the sign-in has ended.
-  private async endRevokedSignIn(): Promise<void> {
+  /** Signs out as when the bridge ends the sign-in, once this Mac's own registration was revoked (the Connected Apps panel). */
+  async endRevokedSignIn(): Promise<void> {
+    // A refresh in progress settles first: it either fails now, ending the sign-in itself, or got tokens the revoke
+    // already killed and must not open a link once the sign-in has ended.
     await this.refreshing;
     await this.endSignIn({ state: 'signedOut', reason: 'bridgeEnded' });
   }
@@ -483,12 +437,10 @@ export class BridgeApp {
     return openLink({ bridge, accessToken: access_token, logger, fetch, apiVersion, onChange: (change) => this.publishOutboxChange(change) });
   }
 
-  // Becoming Linked (the first link, or a relink) shows the list loading and fetches it.
+  // Becoming Linked (the first link, or a relink) starts what runs while linked.
   private publishLinked(): void {
-    this.connectedAppsSection.showLoading();
     this.updateStatus({ state: 'linked', host: this.options.bridge.baseUrl.host });
     this.options.logger.info('linked');
-    this.connectedAppsSection.load();
     this.messageSync.start();
     void this.sendPause.refresh();
     this.sender?.start();
@@ -542,11 +494,10 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
-  // Leaving Linked drops the connected-apps view and the access token kept for it, stops the message sync, the sender and
-  // the owner's time zone sync, and (F019) forgets whether sending is paused.
+  // Leaving Linked drops the access token, stops the message sync, the sender and the owner's time zone sync, and (F019)
+  // forgets whether sending is paused.
   private updateStatus(status: AppStatus): void {
     if (status.state !== 'linked') {
-      this.connectedAppsSection.clear();
       this.accessToken = undefined;
       void this.messageSync.stop();
       void this.sender?.stop();

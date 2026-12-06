@@ -7,9 +7,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
-import { UNTRUSTED_NOTICE } from '../src/mcp.js';
+import { TRUST_NOTICE } from '../src/mcp.js';
 import { appRouter } from '../src/router.js';
 import {
+  ASKED_BY_OWNER,
   clearCloudCopy,
   clearOutbox,
   clientRecordId,
@@ -38,6 +39,7 @@ const AHEAD = `${new Date().getUTCFullYear() + 2}-01-15`;
 const SENT_AT = Date.parse('2026-12-01T15:41:07.000Z');
 // The keys of a history entry, and of an attempt in it.
 const ENTRY_KEYS = [
+  'askedBy',
   'attempts',
   'createdAt',
   'deliveredAt',
@@ -89,10 +91,10 @@ test('an agent reads the send history newest first, every status, with attempts,
   // When an agent reads the send history.
   const history = await readToolAs(agentOne, 'list_send_history', {});
 
-  // Then every request is listed, newest first by creation, with the untrusted notice and no more to read.
+  // Then every request is listed, newest first by creation, with the trust notice and no more to read.
   const sends = history['sends'] as Entry[];
   expect(sends.map(({ requestId }) => requestId)).toEqual([...created].reverse());
-  expect(history).toMatchObject({ notice: UNTRUSTED_NOTICE, hasMore: false });
+  expect(history).toMatchObject({ notice: TRUST_NOTICE, hasMore: false });
   const entry = (status: string) => sends.find(({ requestId }) => requestId === ids[status]);
 
   // And a sent one carries its recipient, own text, times, Messages ID, its attempt and the agent that asked for it.
@@ -113,6 +115,7 @@ test('an agent reads the send history newest first, every status, with attempts,
     timezone: null,
     attempts: [{ n: 1, service: 'iMessage', method: 'chat', at: new Date(SENT_AT).toISOString(), result: 'sent' }],
     requestedBy: { id: clientRecordId(agentOne.clientId), name: 'Agent One', revoked: false },
+    askedBy: ASKED_BY_OWNER,
   });
   // And a delivered one its delivery time; a failed one its reason and every attempt in order, the SMS one included.
   expect(entry('delivered')).toMatchObject({ status: 'delivered', deliveredAt: expect.any(String), sentMessageGuid: 'guid-delivered' });
@@ -165,7 +168,7 @@ test('an unexplained send traces to the app that created it, revoked or gone @TS
   const idToken = await ownerIdToken();
   const mystery = await connectWith(idToken, MCP_URL, 'Mystery Agent');
   const app = await connectWith(idToken, PUBLIC_BASE_URL);
-  const { requestId } = (await readToolAs(mystery, 'send_text', { to: PHONE, text: TEXT })) as { requestId: string };
+  const { requestId } = (await readToolAs(mystery, 'send_text', { to: PHONE, text: TEXT, askedBy: ASKED_BY_OWNER })) as { requestId: string };
 
   // When the owner reads the history, its entry names that app by the id the Connected Apps list has for it.
   const traced = await entryOf(requestId);
@@ -246,7 +249,7 @@ async function seedHistory(): Promise<Seeded> {
 /** This client queues a text to PHONE (scheduled with a sendAt), as outbox.create takes it: its requestId. */
 async function queueAs(clientId: string, schedule: { sendAt?: string; timezone?: string } = {}): Promise<string> {
   const requestId = randomUUID();
-  await callerFor(clientId).outbox.create({ requestId, to: PHONE, text: TEXT, ...schedule });
+  await callerFor(clientId).outbox.create({ requestId, to: PHONE, text: TEXT, ...schedule, askedBy: ASKED_BY_OWNER });
   return requestId;
 }
 

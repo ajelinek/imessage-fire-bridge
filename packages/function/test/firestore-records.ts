@@ -110,8 +110,12 @@ export function timestampMillis(fields: FirestoreFields | undefined, name: strin
   return value === undefined ? undefined : Date.parse(value);
 }
 
+/** A Firestore REST timestamp value for this time. */
+export function timestamp(epochMs: number): { timestampValue: string } {
+  return { timestampValue: new Date(epochMs).toISOString() };
+}
 
-/** The id of a client's `oauthClients` record, as the connected-apps list names it: its client id's SHA-256, so CIMD URLs work as document ids. */
+/** The id of a client's `oauthClients` record, as apps.list names it: its client id's SHA-256, so CIMD URLs work as document ids. */
 export function clientRecordId(clientId: string): string {
   return createHash('sha256').update(clientId).digest('hex');
 }

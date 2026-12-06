@@ -1,5 +1,5 @@
 // The `api` function: Express wiring for OAuth discovery, the authorization server, the MCP endpoint and the
-// Mac app's calls: the /firebase-token exchange, the connected-apps list and revoke, and the tRPC router (/trpc).
+// Mac app's calls: the /firebase-token exchange and the tRPC router (/trpc).
 // Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
@@ -15,11 +15,10 @@ import {
   INCOMPATIBLE_API_VERSION_ERROR,
   INCOMPATIBLE_API_VERSION_STATUS,
 } from './api-contract.js';
-import { connectedApps, revokeConnectedApp } from './connected-apps.js';
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
-import { clientRef, hashClientSecret, isClientRecordId } from './oauth/clients.js';
+import { clientRef, hashClientSecret } from './oauth/clients.js';
 import { appRouter, contextOf, type Context } from './router.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
@@ -87,8 +86,6 @@ function buildServer(): Express {
   // Stateless: legacy GET/DELETE get 405 from the handler. Firebase has already parsed the JSON body.
   server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
   server.post('/firebase-token', noStore, express.json(), appBearer, mintFirebaseToken);
-  server.get('/connected-apps', noStore, appBearer, listConnectedApps);
-  server.post('/connected-apps/revoke', noStore, express.json(), appBearer, revokeApp);
   server.use('/trpc', noStore, trpcBodyLimit, express.json({ limit: TRPC_BODY_LIMIT_BYTES }), appBearer, trpcApiVersion, createExpressMiddleware({ router: appRouter, createContext }));
   server.use((_req, res) => {
     res.status(404).send('Not found');
@@ -114,32 +111,6 @@ async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
   res.json({ customToken, apiVersion: API_VERSION });
 }
 
-// F004: the owner's connected apps for the Mac app's menu, the caller marked. apiVersion is a query parameter here.
-async function listConnectedApps(req: Request, res: Response): Promise<void> {
-  if (!acceptsApiVersion(res, integerText(req.query['apiVersion']))) return;
-  const clientId = req.auth?.clientId;
-  if (clientId === undefined) throw new Error('verified access token has no client id');
-  res.json({ apiVersion: API_VERSION, apps: await connectedApps(db, clientId) });
-}
-
-// F004: the owner revokes a connected app from the Mac app's menu. apiVersion is a JSON body field, as at /firebase-token.
-async function revokeApp(req: Request, res: Response): Promise<void> {
-  const body = req.body as { apiVersion?: unknown; id?: unknown } | undefined;
-  if (!acceptsApiVersion(res, body?.apiVersion)) return;
-  const id = body?.id;
-  if (typeof id !== 'string' || !isClientRecordId(id)) {
-    res.status(400).json({ error: 'invalid_request', error_description: 'id must be a connected app id' });
-    return;
-  }
-  const revoked = await revokeConnectedApp(db, id);
-  if (revoked === undefined) {
-    res.status(404).json({ error: 'not_found' });
-    return;
-  }
-  console.log(`connected app revoked: client=${revoked.clientId ?? '-'} record=${id} by=${req.auth?.clientId ?? '-'}`);
-  res.json({ revoked: id });
-}
-
 // The Functions framework has already read and parsed the body, so express.json's limit may never apply: a /trpc body
 // over the limit, by the bytes read (rawBody) or else as declared, gets 413 before anything reads it, signed in or not.
 function trpcBodyLimit(req: Request, res: Response, next: NextFunction): void {
@@ -159,7 +130,7 @@ function createContext({ req }: { req: Request }): Context {
   return contextOf(req.auth, { macApp: true });
 }
 
-// A query parameter or header holding an integer, as that number; any other value is left as it is, for
+// A header holding an integer, as that number; any other value is left as it is, for
 // acceptsApiVersion to refuse.
 function integerText(value: unknown): unknown {
   return typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value;

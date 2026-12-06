@@ -7,9 +7,10 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { localOfInstant } from '../src/local-time.js';
-import { UNTRUSTED_NOTICE } from '../src/mcp.js';
+import { TRUST_NOTICE } from '../src/mcp.js';
 import { agent as agentCaller, mac, queue, queueRetryWait } from './outbox-calls.js';
 import {
+  ASKED_BY_OWNER,
   clearOutbox,
   collectionDocuments,
   connectAsOwner,
@@ -44,7 +45,7 @@ test('the owner pauses all sends, agents see it, and resuming clears it, other s
   await writeFirestoreDocument('system/settings', {
     data: { mapValue: { fields: { ownerTimezone: { stringValue: 'America/Chicago' }, maxAttempts: { integerValue: '7' } } } },
   });
-  expect(await readToolAs(agent, 'sending_paused', {})).toEqual({ notice: UNTRUSTED_NOTICE, ...NOT_PAUSED });
+  expect(await readToolAs(agent, 'sending_paused', {})).toEqual({ notice: TRUST_NOTICE, ...NOT_PAUSED });
 
   // When the Mac app pauses sending.
   const before = Date.now();
@@ -55,7 +56,7 @@ test('the owner pauses all sends, agents see it, and resuming clears it, other s
   const pausedAt = Date.parse(paused.pausedAt ?? '');
   expect(pausedAt).toBeGreaterThanOrEqual(before - CLOCK_SLACK_MS);
   expect(pausedAt).toBeLessThanOrEqual(Date.now() + CLOCK_SLACK_MS);
-  expect(await readToolAs(agent, 'sending_paused', {})).toEqual({ notice: UNTRUSTED_NOTICE, ...paused });
+  expect(await readToolAs(agent, 'sending_paused', {})).toEqual({ notice: TRUST_NOTICE, ...paused });
   expect(await agentCaller.settings.sendsPaused()).toEqual(paused);
 
   // When it pauses again, the pause keeps its first pausedAt.
@@ -63,7 +64,7 @@ test('the owner pauses all sends, agents see it, and resuming clears it, other s
 
   // When it resumes, sending is not paused, with no pausedAt, for the agent too.
   expect(await mac.settings.setSendsPaused({ paused: false })).toEqual(NOT_PAUSED);
-  expect(await readToolAs(agent, 'sending_paused', {})).toEqual({ notice: UNTRUSTED_NOTICE, ...NOT_PAUSED });
+  expect(await readToolAs(agent, 'sending_paused', {})).toEqual({ notice: TRUST_NOTICE, ...NOT_PAUSED });
 
   // And the other settings are kept.
   const settings = (await collectionDocuments('system')).find(({ name }) => name.endsWith('/system/settings'));
@@ -97,8 +98,8 @@ test('while paused, requests are accepted and wait; the claim takes nothing unti
   await mac.settings.setSendsPaused({ paused: true });
 
   // When an agent sends a text and schedules one an hour ahead.
-  const queued = await readToolAs(agent, 'send_text', { to: PHONE, text: TEXT });
-  const scheduled = await readToolAs(agent, 'send_text', { to: PHONE, text: TEXT, sendAt: localOfInstant(Date.now() + HOUR_MS, UTC), timezone: UTC });
+  const queued = await readToolAs(agent, 'send_text', { to: PHONE, text: TEXT, askedBy: ASKED_BY_OWNER });
+  const scheduled = await readToolAs(agent, 'send_text', { to: PHONE, text: TEXT, sendAt: localOfInstant(Date.now() + HOUR_MS, UTC), timezone: UTC, askedBy: ASKED_BY_OWNER });
 
   // Then both are accepted, queued and scheduled.
   expect(queued).toMatchObject({ status: 'queued' });
@@ -129,8 +130,9 @@ test('a pause stops a send already in retry and holds a scheduled send come due;
   expect(await agentCaller.outbox.status({ requestId: retrying })).toMatchObject({ status: 'retry_wait', attempts: [{ n: 1 }] });
   expect(await agentCaller.outbox.status({ requestId: due })).toMatchObject({ status: 'scheduled', attempts: [] });
 
-  // And while paused the agent can still cancel one; a request that is not due is declined as before, not as paused.
-  expect(await readToolAs(agent, 'cancel_send', { requestId: retrying })).toMatchObject({ changed: true, status: 'cancelled' });
+  // And while paused the agent that queued it can still cancel one; a request that is not due is declined as before, not
+  // as paused.
+  expect(await agentCaller.outbox.cancel({ requestId: retrying })).toMatchObject({ changed: true, status: 'cancelled' });
   expect(await mac.outbox.claim({ requestId: retrying })).toEqual({ claimed: false });
 
   // When the owner resumes, the scheduled one is claimed.

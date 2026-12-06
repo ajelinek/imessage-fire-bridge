@@ -6,13 +6,15 @@
 // CONFLICT for the rest. TS005: delivery and send errors from synced messages. TS006: only the Mac app claims, sends and
 // syncs. TS007: no text in a status, an error or a log line; the outbox needs the current API version (API 6 or later).
 // Since F013 a failed attempt waits to retry (retries.test.ts), so TS004's failed attempt leaves the request in
-// retry_wait.
+// retry_wait. Every send names who asked (askedBy, the owner here; trusted-people.test.ts cites a trusted message): its
+// status and the history show it, and a send naming none is invalid input.
 import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS, textHash } from '../src/api-contract.js';
 import { appRouter } from '../src/router.js';
 import {
+  ASKED_BY_OWNER,
   clearSendState,
   connectAsOwner,
   connectMcp,
@@ -28,6 +30,7 @@ import {
   seedCloudCopy,
   toolResultAs,
   toolText,
+  writeFirestoreDocument,
 } from './support.js';
 
 const TEXT = 'Running 10 min late, save me a seat';
@@ -42,6 +45,21 @@ const CHATS: Record<string, PlainFields> = {
 };
 const ATTEMPT = { service: 'iMessage', method: 'chat', at: SENT_AT, result: 'sent' } as const;
 const NOT_SENT = { reason: null, sentAt: null, deliveredAt: null, sentMessageGuid: null, attempts: [] };
+// The tools that queue or change a send, and every other tool (each only reads).
+const CHANGES_A_SEND = ['send_text', 'edit_send', 'cancel_send'];
+const READ_ONLY_TOOLS = [
+  'whoami',
+  'list_chats',
+  'read_thread',
+  'search_messages',
+  'search_chats',
+  'messages_since',
+  'list_trusted_people',
+  'send_status',
+  'list_pending_sends',
+  'list_send_history',
+  'sending_paused',
+];
 // Procedures only the Mac app may call, with input each would otherwise take.
 const MAC_APP_ONLY = [
   { procedure: 'outbox.claim', call: (caller: Caller) => caller.outbox.claim({ requestId: randomUUID() }) },
@@ -71,7 +89,7 @@ afterAll(clearSendState);
 
 test('send_text to a phone number in any form queues it at once, normalized, and send_status shows it queued @TS001 @happyPath', async () => {
   // When the agent asks to send a text to a phone number written as people write it, with no requestId.
-  const sent = await readToolAs(agent, 'send_text', { to: '(555) 123-4567', text: TEXT });
+  const sent = await readToolAs(agent, 'send_text', { to: '(555) 123-4567', text: TEXT, askedBy: ASKED_BY_OWNER });
 
   // Then it is queued at once, under a requestId the bridge made.
   expect(sent).toMatchObject({ requestId: expect.stringMatching(/^[0-9a-f-]{36}$/), status: 'queued' });
@@ -88,6 +106,7 @@ test('send_text to a phone number in any form queues it at once, normalized, and
     textHash: { stringValue: await textHash(TEXT) },
     status: { stringValue: 'queued' },
     createdBy: { stringValue: agent.clientId },
+    askedBy: { mapValue: { fields: { kind: { stringValue: 'owner' } } } },
     maxAttempts: { integerValue: '15' },
     imessageAttemptsBeforeSms: { integerValue: '5' },
     attempts: { arrayValue: {} },
@@ -98,8 +117,29 @@ test('send_text to a phone number in any form queues it at once, normalized, and
     updatedAt: { timestampValue: expect.any(String) },
   });
 
-  // And while the Mac is offline, send_status shows it queued.
-  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ requestId, to: '+15551234567', status: 'queued', ...NOT_SENT });
+  // And while the Mac is offline, send_status shows it queued, and it and the send history say the owner asked.
+  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ requestId, to: '+15551234567', status: 'queued', ...NOT_SENT, askedBy: ASKED_BY_OWNER });
+  expect(await readToolAs(agent, 'list_send_history', {})).toMatchObject({ sends: [{ requestId, askedBy: ASKED_BY_OWNER }] });
+
+  // And a request stored before askedBy existed shows it as null.
+  await writeFirestoreDocument(`outbox/${requestId}`, {}, ['askedBy']);
+  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ requestId, askedBy: null });
+});
+
+test('send_text without askedBy, or with a malformed one, is invalid input, and nothing is stored @errorPath', async () => {
+  // When the agent sends a text naming no basis, an unknown kind, or a trusted message with no usable messageGuid.
+  for (const askedBy of [undefined, { kind: 'agent' }, { kind: 'trusted_message' }, { kind: 'trusted_message', messageGuid: 'a/b' }]) {
+    const refused = await toolResultAs(agent, 'send_text', { to: '+15551234567', text: TEXT, ...(askedBy && { askedBy }) });
+
+    // Then it is a tool error that quotes none of the text.
+    expect(refused.isError).toBe(true);
+    expect(toolText(refused)).not.toContain(TEXT);
+  }
+  // And through the router it is a bad request.
+  const caller = appRouter.createCaller({ uid: 'owner', clientId: 'connector', macApp: false });
+  await expect(caller.outbox.create({ requestId: randomUUID(), to: '+15551234567', text: TEXT } as never)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  // And the outbox holds nothing.
+  expect(await outboxDocuments()).toEqual([]);
 });
 
 test.each([
@@ -114,7 +154,7 @@ test.each([
 
   // When the agent asks to send a text to that recipient.
   const requestId = randomUUID();
-  expect(await readToolAs(agent, 'send_text', { requestId, to, text: TEXT })).toMatchObject({ requestId, status });
+  expect(await readToolAs(agent, 'send_text', { requestId, to, text: TEXT, askedBy: ASKED_BY_OWNER })).toMatchObject({ requestId, status });
 
   // Then send_status reports the request's status and why it failed, if it did.
   expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ requestId, to: stored, status, reason, sentAt: null, attempts: [] });
@@ -123,18 +163,18 @@ test.each([
 test('send_text with the same requestId and content answers the same request; with other content it is a conflict @TS003 @errorPath', async () => {
   // Given the agent asked to send a text under its own requestId.
   const requestId = randomUUID();
-  expect(await readToolAs(agent, 'send_text', { requestId, to: '+1 555 123 4567', text: TEXT })).toMatchObject({ requestId, status: 'queued' });
+  expect(await readToolAs(agent, 'send_text', { requestId, to: '+1 555 123 4567', text: TEXT, askedBy: ASKED_BY_OWNER })).toMatchObject({ requestId, status: 'queued' });
   const [before] = await outboxDocuments();
 
   // When it retries with the same recipient (written another way) and text.
-  const retried = await readToolAs(agent, 'send_text', { requestId, to: '(555) 123-4567', text: TEXT });
+  const retried = await readToolAs(agent, 'send_text', { requestId, to: '(555) 123-4567', text: TEXT, askedBy: ASKED_BY_OWNER });
 
   // Then it gets the same request back, marked as already existing, and the outbox still holds that one request.
   expect(retried).toMatchObject({ requestId, status: 'queued', alreadyExisted: true });
   expect(await outboxDocuments()).toEqual([before]);
 
   // When it sends other text under that requestId.
-  const conflicting = await toolResultAs(agent, 'send_text', { requestId, to: '+15551234567', text: 'Something else' });
+  const conflicting = await toolResultAs(agent, 'send_text', { requestId, to: '+15551234567', text: 'Something else', askedBy: ASKED_BY_OWNER });
 
   // Then it gets a tool error, and the request is unchanged.
   expect(conflicting.isError).toBe(true);
@@ -295,15 +335,22 @@ test('the MCP tools let an agent send and check a text, and nothing more of the 
   const client = await connectMcp(await freshAccessToken(agent));
   const { tools } = await client.listTools().finally(() => client.close());
 
-  // Then it can send a text (not read-only, safe to retry) and check its status, and none claims or finishes a send.
+  // Then it can send a text and check its status, and none claims or finishes a send.
   const names = tools.map(({ name }) => name);
   expect(names).toEqual(expect.arrayContaining(['send_text', 'send_status']));
   // (F019's sending_paused only reads whether sending is paused.)
   expect(names.filter((name) => name !== 'sending_paused' && /claim|sending|attempt|finish|mark/i.test(name))).toEqual([]);
-  const sendText = tools.find(({ name }) => name === 'send_text');
-  expect(sendText?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  const tool = (name: string) => tools.find((listed) => listed.name === name);
+  const sendText = tool('send_text');
   expect(sendText?.description).toMatch(/requestId/);
   expect(sendText?.description).toMatch(/send_status/);
+  // And the tools that queue or change a send are marked destructive and reaching outside (safe to retry); every read
+  // tool is read-only.
+  for (const name of CHANGES_A_SEND) expect(tool(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true });
+  for (const name of READ_ONLY_TOOLS) expect(tool(name)?.annotations, name).toMatchObject({ readOnlyHint: true });
+  expect(tools.map(({ name }) => name).sort()).toEqual([...CHANGES_A_SEND, ...READ_ONLY_TOOLS].sort());
+  // And send_text, send_status and the history name askedBy.
+  for (const name of ['send_text', 'send_status', 'list_send_history']) expect(tool(name)?.description, name).toMatch(/askedBy/);
   // And the tools that name the statuses say what unconfirmed means.
   for (const name of ['send_status', 'list_send_history']) expect(tools.find((tool) => tool.name === name)?.description, name).toMatch(/unconfirmed \(.*may have been sent.*check Messages/i);
 });
@@ -315,8 +362,8 @@ test('no status, error or log line carries the text or recipient @TS007 @errorPa
   const requestId = randomUUID();
   const to = '+15559876543';
   const owner = (macApp: boolean) => appRouter.createCaller({ uid: 'owner', clientId: macApp ? 'mac-app' : 'connector', macApp });
-  await owner(false).outbox.create({ requestId, to, text: TEXT });
-  await expect(owner(false).outbox.create({ requestId, to, text: 'Other text' })).rejects.toSatisfy((error) => error instanceof TRPCError && error.code === 'CONFLICT');
+  await owner(false).outbox.create({ requestId, to, text: TEXT, askedBy: ASKED_BY_OWNER });
+  await expect(owner(false).outbox.create({ requestId, to, text: 'Other text', askedBy: ASKED_BY_OWNER })).rejects.toSatisfy((error) => error instanceof TRPCError && error.code === 'CONFLICT');
   await owner(true).outbox.claim({ requestId });
   await owner(true).outbox.markSending({ requestId });
   await owner(true).outbox.recordAttempt({ requestId, attempt: ATTEMPT, outcome: 'sent', sentMessageGuid: SENT_GUID });
@@ -334,7 +381,7 @@ test('no status, error or log line carries the text or recipient @TS007 @errorPa
 
   // And neither the status nor a refusal over /trpc carries the text.
   expect(JSON.stringify(status)).not.toContain(TEXT);
-  const refused = await requestTrpc(await freshAccessToken(macApp), 'outbox.create', { requestId, to, text: 'Other text' });
+  const refused = await requestTrpc(await freshAccessToken(macApp), 'outbox.create', { requestId, to, text: 'Other text', askedBy: ASKED_BY_OWNER });
   expect(refused.status).toBe(409);
   expect(await refused.text()).not.toMatch(/Other text|5559876543/);
   const statusTool = await toolResultAs(agent, 'send_status', { requestId });
@@ -351,7 +398,7 @@ test('the outbox procedures need the API version the bridge speaks (6 or later) 
 /** A request the agent queued to Jane's number: its requestId. */
 async function queuedRequest(): Promise<string> {
   const requestId = randomUUID();
-  expect(await readToolAs(agent, 'send_text', { requestId, to: '+15551234567', text: TEXT })).toMatchObject({ status: 'queued' });
+  expect(await readToolAs(agent, 'send_text', { requestId, to: '+15551234567', text: TEXT, askedBy: ASKED_BY_OWNER })).toMatchObject({ status: 'queued' });
   return requestId;
 }
 

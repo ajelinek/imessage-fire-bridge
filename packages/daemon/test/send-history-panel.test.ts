@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, test, vi } from 'vitest';
 import type { SendHistory } from '../../function/src/send-history.js';
-import { deleteClientRecord, requestTrpc } from '../../function/test/support.js';
+import { ASKED_BY_OWNER, deleteClientRecord, requestTrpc } from '../../function/test/support.js';
 import { LOAD_FAILED } from '../src/bridge-list-feed.js';
 import { SEND_HISTORY_CHANNELS, sendHistoryPanel, type SendHistorySnapshot } from '../src/send-history-panel.js';
 import { latestSnapshot as latestOn, openedPopover, type PopoverStandIn } from './popover-support.js';
@@ -39,11 +39,11 @@ test('the owner opens the popover and sees the recent send history, its failure 
     const stand = openPopover(app);
 
     // Then the Send History snapshot is the bridge's own first page: newest first, the failure with its reason and
-    // attempt, each naming the app that asked for it.
+    // attempt, each naming the app that requested it and who asked for it (the owner, for the details' "Asked by").
     const history = await snapshotIsBridgeHistory(stand, token, (sends) => sends[0]?.requestId === sent.requestId);
     expect(history.sends.slice(0, 2)).toMatchObject([
-      { requestId: sent.requestId, status: 'sent', attempts: [{ n: 1, result: 'sent' }], requestedBy: { revoked: false } },
-      { requestId: failed.requestId, status: 'failed', reason: 'attempts_exhausted', attempts: [{ n: 1, result: 'error' }], requestedBy: { revoked: false } },
+      { requestId: sent.requestId, status: 'sent', attempts: [{ n: 1, result: 'sent' }], requestedBy: { revoked: false }, askedBy: ASKED_BY_OWNER },
+      { requestId: failed.requestId, status: 'failed', reason: 'attempts_exhausted', attempts: [{ n: 1, result: 'error' }], requestedBy: { revoked: false }, askedBy: ASKED_BY_OWNER },
     ]);
   }),
 );

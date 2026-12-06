@@ -20,7 +20,6 @@ import {
   deleteFromCloudCopy,
   expectEachStoredOnceInOrder,
   HOUR_MS,
-  LIST_WAIT_MS,
   LOADING_LINE,
   menuIconShown,
   menuLinesShown,
@@ -32,7 +31,6 @@ import {
   scheduleSubmenuShown,
   SYNC_BUDGET_MS,
   syncedWithinBudget,
-  THIS_MAC_ROW,
   UP_TO_DATE,
   waitForLinkedMenu,
   waitForUpToDate,
@@ -109,9 +107,8 @@ test(
 
       // When the owner opens the menu-bar menu.
       // Then the menu reads, in order: Linked, Bridge: <the emulator's Hosting host>, a separator, "Cloud copy up to
-      // date", "Rebuild Cloud Copy…", "Rebuild Schedule", a separator, Connected Apps, this Mac's row, a separator,
-      // Quit (only the rebuild items, the row and Quit can be chosen).
-      await waitForLinkedMenu(app, [[THIS_MAC_ROW, true]], LIST_WAIT_MS);
+      // date", "Rebuild Cloud Copy…", "Rebuild Schedule", a separator, Quit (only the rebuild items and Quit can be chosen).
+      await waitForLinkedMenu(app, SYNC_BUDGET_MS);
       // And "Rebuild Schedule" opens a submenu reading "Off", selected, then "Weekly" and "Monthly", each of which
       // can be chosen.
       expect(scheduleSubmenuShown(app)).toEqual(DEFAULT_SCHEDULE_SUBMENU);
@@ -258,10 +255,9 @@ test(
 );
 
 /**
- * Runs a history scenario's steps with an empty cloud copy (and no connected app but this Mac, for the menu's rows), a
- * test reader watching it, the Mac's Messages database holding the fixture history (written before the app first
- * links, with the menu's cloud-copy lines recorded from then) and the app linked to the bridge as sync-call-record's
- * recorded setup has it.
+ * Runs a history scenario's steps with an empty cloud copy, a test reader watching it, the Mac's Messages database
+ * holding the fixture history (written before the app first links, with the menu's cloud-copy lines recorded from then)
+ * and the app linked to the bridge as sync-call-record's recorded setup has it.
  */
 async function withFixtureHistoryLinked(steps: LinkedWithHistory): Promise<void> {
   await clearCloudCopy();

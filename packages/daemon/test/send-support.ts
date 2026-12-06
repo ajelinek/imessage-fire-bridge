@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, onTestFinished, vi } from 'vitest';
 import type { SendStatus } from '../../function/src/outbox-store.js';
-import { deleteOutboxDocument, requestTrpc, writeFirestoreDocument, writeSendSettings } from '../../function/test/support.js';
+import { ASKED_BY_OWNER, deleteOutboxDocument, requestTrpc, writeFirestoreDocument, writeSendSettings } from '../../function/test/support.js';
 import type { RunProcess } from '../src/keychain.js';
 import type { OwnerTimezoneOptions } from '../src/owner-timezone.js';
 import type { PermissionCheckOptions } from '../src/permissions.js';
@@ -194,7 +194,7 @@ export async function queueSend(
   { requestId = randomUUID() as string, text = `F012 text ${randomUUID()}`, sendAt, timezone }: { requestId?: string; text?: string; sendAt?: string; timezone?: string } = {},
 ): Promise<Queued> {
   onTestFinished(() => deleteOutboxDocument(requestId));
-  const response = await requestTrpc(token, 'outbox.create', { requestId, to, text, ...(sendAt !== undefined && { sendAt }), ...(timezone !== undefined && { timezone }) });
+  const response = await requestTrpc(token, 'outbox.create', { requestId, to, text, ...(sendAt !== undefined && { sendAt }), ...(timezone !== undefined && { timezone }), askedBy: ASKED_BY_OWNER });
   expect(response.status).toBe(200);
   expect(await trpcData(response)).toMatchObject({ requestId, status: sendAt === undefined ? 'queued' : 'scheduled' });
   return { requestId, to, text };

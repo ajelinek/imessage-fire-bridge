@@ -52,13 +52,17 @@ import {
   MAX_PARTICIPANTS,
   MAX_SEND_TEXT_LENGTH,
   MAX_TEXT_LENGTH,
+  type ConnectedApp,
   type OutboxStatus,
 } from './api-contract.js';
+import { connectedApps, revokeConnectedApp } from './connected-apps.js';
+import { db } from './firebase.js';
+import { clientRef, isClientRecordId } from './oauth/clients.js';
 import { CURSOR_PATTERN, listChats, messagesSince, readThread } from './message-reads.js';
 import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
 import { isTimeZone, LOCAL_DATE_TIME, wallClockMs } from './local-time.js';
-import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recoverSend, sendStatus, setOwnerTimezone } from './outbox-store.js';
+import { claimSend, createSend, markSending, NO_TIMEZONE, recordAttempt, recoverSend, sendStatus, setOwnerTimezone, type AskedBy } from './outbox-store.js';
 import { cancelSend, editSend, listPendingSends } from './pending-sends.js';
 import { sendHistory } from './send-history.js';
 import { sendPause, setSendPause } from './send-pause.js';
@@ -67,6 +71,7 @@ import {
   addTrustedPerson,
   listTrustedPeople,
   removeTrustedPerson,
+  trustedAuthorOf,
   trustedEmail,
   updateTrustedPerson,
   type TrustedPersonAnswer,
@@ -100,6 +105,10 @@ export type UpdateTrustedPersonInput = z.infer<typeof updateTrustedPersonInput>;
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
 export type WipeResult = { deleted: number; done: boolean };
+/** What apps.list answers: the owner's connected apps, the caller marked. */
+export type ConnectedAppsResult = { apps: ConnectedApp[] };
+/** What apps.revoke answers: the revoked app's record id, and whether it was the caller's own. */
+export type RevokedApp = { revoked: string; isThisCaller: boolean };
 
 // A string within a limit in UTF-16 code units (String.length), as api-contract.ts and the app measure it: zod's max
 // counts code points, which lets a string of astral characters through at up to twice the limit.
@@ -254,8 +263,10 @@ const localDateTime = z
   .string()
   .regex(LOCAL_DATE_TIME)
   .refine((local) => wallClockMs(local) !== undefined);
+// Who asked for a send (required): the owner, or a trusted person's stored message, which outbox.create checks.
+const askedBy = z.discriminatedUnion('kind', [z.object({ kind: z.literal('owner') }), z.object({ kind: z.literal('trusted_message'), messageGuid: documentId })]);
 // A send's fields; the MCP tool takes them with its requestId optional (zod refuses .partial() once refined).
-export const createSendFields = sendRequestInput.extend({ to: recipient, text: sendText, sendAt: localDateTime.optional(), timezone: timeZone.optional() });
+export const createSendFields = sendRequestInput.extend({ to: recipient, text: sendText, sendAt: localDateTime.optional(), timezone: timeZone.optional(), askedBy });
 // A zone is only ever given with a sendAt.
 const createSendInput = createSendFields.refine(({ sendAt, timezone }) => timezone === undefined || sendAt !== undefined);
 // F017: the open requests, oldest due first: at most this many, this many unless the call asks for fewer.
@@ -328,6 +339,8 @@ const hasContact = ({ phone, email }: { phone?: string; email?: string }) => pho
 const trustedPersonId = z.object({ id: z.uuid() });
 const trustedPersonInput = trustedPersonFields.refine(hasContact);
 const updateTrustedPersonInput = trustedPersonFields.extend(trustedPersonId.shape).refine(hasContact);
+// A connected app, by its record id (the 64-hex SHA-256 of its client_id).
+const connectedAppId = z.object({ id: z.string().refine(isClientRecordId) });
 // A refused add or update, by its error code.
 const TRUSTED_REFUSALS: Record<TrustedPersonRefusal, TRPCError['code']> = { invalid_phone: 'BAD_REQUEST', duplicate: 'CONFLICT', full: 'PRECONDITION_FAILED' };
 
@@ -367,10 +380,11 @@ export const appRouter = t.router({
     messagesSince: t.procedure.input(messagesSinceInput).query(({ input }) => messagesSince(input)),
   }),
   // A request's transitions run in transactions (outbox-store.ts); one its state does not allow is a CONFLICT, as is a
-  // create under a requestId stored with other content.
+  // create under a requestId stored with other content. A new create citing a message that is not a trusted person's is
+  // FORBIDDEN, and stores nothing; a replay answers the stored request.
   outbox: t.router({
     create: t.procedure.input(createSendInput).mutation(async ({ input, ctx }) => {
-      const created = (await createSend(input, ctx.clientId)) ?? conflict();
+      const created = (await createSend(input, ctx.clientId, () => checkedAskedBy(input, ctx))) ?? conflict();
       if (created === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });
       logSend(created.alreadyExisted ? 'create replayed' : 'created', input.requestId, created.status, ctx);
       return created;
@@ -391,19 +405,20 @@ export const appRouter = t.router({
       logSend('attempt recorded', input.requestId, status, ctx);
       return { status };
     }),
-    // F017: any client lists the open requests, and edits or cancels one; a refusal is an answer, not an error.
-    listPending: t.procedure.input(listPendingInput).query(({ input }) => listPendingSends(input)),
+    // F017: any client lists the open requests, and edits or cancels one (the Mac app any, another client only its
+    // own); a refusal is an answer, not an error.
+    listPending: t.procedure.input(listPendingInput).query(({ input, ctx }) => listPendingSends(input, ctx)),
     // F021: any client reads the send history; a `before` that names no request is NOT_FOUND.
     history: t.procedure.input(sendHistoryInput).query(async ({ input }) => (await sendHistory(input)) ?? notFound()),
     edit: t.procedure.input(editSendInput).mutation(async ({ input, ctx }) => {
-      const edited = (await editSend(input, ctx.clientId)) ?? notFound();
+      const edited = (await editSend(input, ctx)) ?? notFound();
       if (edited === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });
       if (edited.changed) logSend('edited', input.requestId, edited.send.status, ctx);
       else logSend(`edit refused (${edited.reason})`, input.requestId, edited.status, ctx);
       return edited;
     }),
     cancel: t.procedure.input(sendRequestInput).mutation(async ({ input, ctx }) => {
-      const cancelled = (await cancelSend(input.requestId, ctx.clientId)) ?? notFound();
+      const cancelled = (await cancelSend(input.requestId, ctx)) ?? notFound();
       logSend(cancelled.changed ? 'cancelled' : `cancel refused (${cancelled.reason})`, input.requestId, cancelled.status, ctx);
       return cancelled;
     }),
@@ -453,6 +468,16 @@ export const appRouter = t.router({
       return removed;
     }),
   }),
+  // The owner's connected apps, for the Mac app's Connected Apps panel only (connected-apps.ts). A revoke signs the app
+  // out everywhere at once; an unknown id is NOT_FOUND. Its log names the revoked client and record, never a name.
+  apps: t.router({
+    list: macAppProcedure.query(async ({ ctx }): Promise<ConnectedAppsResult> => ({ apps: await connectedApps(db, ctx.clientId) })),
+    revoke: macAppProcedure.input(connectedAppId).mutation(async ({ input, ctx }): Promise<RevokedApp> => {
+      const revoked = (await revokeConnectedApp(db, input.id)) ?? notFound();
+      console.log(`connected app revoked: client=${revoked.clientId ?? '-'} record=${input.id} by=${ctx.clientId}`);
+      return { revoked: input.id, isThisCaller: clientRef(db, ctx.clientId).id === input.id };
+    }),
+  }),
 });
 
 /**
@@ -477,6 +502,16 @@ function conflict(): never {
 // A send request's log line: what happened to it, its status, and the client; never its recipient or text.
 function logSend(event: string, requestId: string, status: OutboxStatus | 'unchanged', { clientId }: Context): void {
   console.log(`outbox ${event}: requestId=${requestId} status=${status} client=${clientId}`);
+}
+
+// Who asked for a send, as stored: the owner as given, or a cited message trusted-people.ts finds is a trusted person's,
+// with their name; any other citation is FORBIDDEN, logged by requestId only (never the message, sender or name).
+async function checkedAskedBy({ requestId, askedBy }: CreateSendInput, ctx: Context): Promise<AskedBy> {
+  if (askedBy.kind === 'owner') return askedBy;
+  const fullName = await trustedAuthorOf(askedBy.messageGuid);
+  if (fullName !== undefined) return { ...askedBy, fullName };
+  logSend('create refused (untrusted_basis)', requestId, 'unchanged', ctx);
+  throw new TRPCError({ code: 'FORBIDDEN' });
 }
 
 // A trusted add's or update's answer, logged: the person as stored, or its refusal (or an unknown id) as an error.

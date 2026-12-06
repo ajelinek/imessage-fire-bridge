@@ -1,9 +1,8 @@
 // The live, read-only link: trade the bridge access token at /firebase-token for a custom token carrying the owner
 // claim, sign in to Firebase with it, keep the open outbox items in memory as they change, and report each change in
-// order. Outbox `to` and `text` are never logged. callBridge is also the app's bridge-call seam (GET with the
-// apiVersion query, POST with a JSON body); its refusals are ApiVersionMismatchError and BridgeRefusalError, which
-// isRefusal recognizes. trpc.ts makes the app's /trpc calls through the same BridgeCallOptions.fetch and reuses
-// bridgeRefusal.
+// order. Outbox `to` and `text` are never logged. callBridge is also the app's bridge-call seam (a POST with a JSON
+// body); its refusals are ApiVersionMismatchError and BridgeRefusalError, which isRefusal recognizes. trpc.ts makes the
+// app's /trpc calls through the same BridgeCallOptions.fetch and reuses bridgeRefusal.
 import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
@@ -43,8 +42,8 @@ export type LinkOptions = {
   logger: Logger;
   onChange: (change: OutboxChange) => void;
   /**
-   * The fetch for the app's calls to the bridge (/firebase-token, the connected-apps list and revoke, and /trpc's
-   * sync.pushMessages through trpc.ts; Firebase's own traffic does not use it); the global fetch when omitted.
+   * The fetch for the app's calls to the bridge (/firebase-token, and /trpc's procedures through trpc.ts; Firebase's
+   * own traffic does not use it); the global fetch when omitted.
    */
   fetch?: FetchLike;
   /** The API version the app tells the bridge it speaks (D04); the shared API_VERSION when omitted, as production does. */
@@ -122,22 +121,17 @@ async function firebaseToken(options: LinkOptions): Promise<string> {
 export type BridgeCallOptions = Pick<LinkOptions, 'bridge' | 'accessToken' | 'fetch' | 'apiVersion'>;
 
 /**
- * Calls the bridge at this path with the app's access token and API version: a GET carries the version in its query,
- * and a call with fields is a POST carrying them and the version as JSON. Rejects with the bridge's refusal.
+ * POSTs these fields and the app's API version as JSON to the bridge at this path, with the app's access token. Rejects
+ * with the bridge's refusal.
  */
 export async function callBridge(
   { bridge, accessToken, fetch: bridgeFetch = fetch, apiVersion = API_VERSION }: BridgeCallOptions,
   path: string,
-  fields?: Record<string, unknown>,
+  fields: Record<string, unknown>,
 ): Promise<Response> {
   const url = new URL(path, bridge.baseUrl);
-  const authorization = `Bearer ${accessToken}`;
-  if (fields === undefined) url.searchParams.set('apiVersion', String(apiVersion));
-  const init: RequestInit =
-    fields === undefined
-      ? { headers: { authorization } }
-      : { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify({ apiVersion, ...fields }) };
-  const response = await bridgeFetch(url, init);
+  const headers = { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' };
+  const response = await bridgeFetch(url, { method: 'POST', headers, body: JSON.stringify({ apiVersion, ...fields }) });
   if (!response.ok) throw await bridgeRefusal(response, apiVersion, path);
   return response;
 }

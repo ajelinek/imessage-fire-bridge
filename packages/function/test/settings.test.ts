@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { agent, claimWhenDue, failAttempt, mac, outboxFields, queue, recordFailure, servicesClaimed } from './outbox-calls.js';
 import {
+  ASKED_BY_OWNER,
   clearSendState,
   collectionDocuments,
   connectAsOwner,
@@ -205,19 +206,19 @@ async function waitAfter(requestId: string, fail: () => Promise<unknown>): Promi
 
 test('the default phone region applies to the next request, to edits and to the person lookups; an earlier request keeps its recipient @TS007 @happyPath', async () => {
   // Given the default region (US), a UK mobile typed without its country code is not a recipient.
-  const refused = await readToolAs(owner, 'send_text', { to: UK_MOBILE, text: TEXT });
+  const refused = await readToolAs(owner, 'send_text', { to: UK_MOBILE, text: TEXT, askedBy: ASKED_BY_OWNER });
   expect(refused).toMatchObject({ status: 'failed' });
   expect(await readToolAs(owner, 'send_status', { requestId: refused['requestId'] })).toMatchObject({ status: 'failed', reason: 'invalid_recipient' });
   // And a US number queues as before.
-  const earlier = await readToolAs(owner, 'send_text', { to: '(555) 123-4567', text: TEXT });
+  const earlier = await readToolAs(owner, 'send_text', { to: '(555) 123-4567', text: TEXT, askedBy: ASKED_BY_OWNER });
 
   // When the owner makes the United Kingdom the default region.
   await mac.settings.update({ defaultPhoneRegion: 'GB' });
 
   // Then the UK mobile queues to its E.164 number, and a number with its country code stays as it is.
-  const sent = await readToolAs(owner, 'send_text', { to: UK_MOBILE, text: TEXT });
+  const sent = await readToolAs(owner, 'send_text', { to: UK_MOBILE, text: TEXT, askedBy: ASKED_BY_OWNER });
   expect(await readToolAs(owner, 'send_status', { requestId: sent['requestId'] })).toMatchObject({ to: UK_HANDLE, status: 'queued' });
-  const american = await readToolAs(owner, 'send_text', { to: '+1 415 555 0100', text: TEXT });
+  const american = await readToolAs(owner, 'send_text', { to: '+1 415 555 0100', text: TEXT, askedBy: ASKED_BY_OWNER });
   expect(await readToolAs(owner, 'send_status', { requestId: american['requestId'] })).toMatchObject({ to: '+14155550100' });
 
   // And an edit to another UK mobile is read in the region too.

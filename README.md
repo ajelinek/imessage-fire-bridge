@@ -54,7 +54,7 @@ sender to it.
 More safeguards:
 
 - **Pause All Sends** in the menu bar holds everything until you resume. Your AI can still queue texts meanwhile.
-- **Send history** shows every send, every attempt, and which app asked for it.
+- **Send history** shows every send, every attempt, which app queued it, and who asked for it.
 - **One-time codes are hidden** from your AI, so it can't be talked into forwarding a login code.
 - **Connected apps** lists every app signed in to your bridge, and you can sign any of them out.
 - **A send that might have gone out is never resent.** If Messages took a text but the Mac can't confirm it, the

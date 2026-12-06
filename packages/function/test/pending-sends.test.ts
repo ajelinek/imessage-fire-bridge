@@ -5,29 +5,31 @@
 // (changed:false, its reason and a message that quotes no input), and changes nothing. The Mac app's calls are made here
 // as it makes them (createCaller), as are its claims of an edited or cancelled request. Each request names the app that
 // created it as the send history does (requestedBy: its Connected Apps id, name and whether it is revoked; never its raw
-// client_id). TS001-TS008.
+// client_id). An agent edits and cancels only the sends its own app queued (another app's is refused as other_app, and
+// listed as not changeable); the Mac app, the owner's, changes any. TS001-TS009.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION, textHash } from '../src/api-contract.js';
 import { localOfInstant } from '../src/local-time.js';
-import { UNTRUSTED_NOTICE } from '../src/mcp.js';
-import { AGENT_CLIENT_ID, agent as agentCaller, mac, queue as queueTo, queueRetryWait, type Schedule } from './outbox-calls.js';
+import { TRUST_NOTICE } from '../src/mcp.js';
+import { appRouter } from '../src/router.js';
+import { mac, agent as otherApp, queue as queueTo, queueRetryWait, type Schedule } from './outbox-calls.js';
 import {
   clearSendState,
   clientRecordId,
   collectionDocuments,
-  connectAsOwner,
   type Connection,
-  deleteClientRecord,
+  connectWith,
   deleteDocuments,
   type FirestoreFields,
+  MCP_URL,
   outboxDocuments,
+  ownerIdToken,
   readToolAs,
   seedCloudCopy,
   toolResultAs,
   toolText,
-  writeClientRecord,
   writeFirestoreDocument,
 } from './support.js';
 
@@ -49,26 +51,32 @@ const PAST_DUE_MS = 300;
 
 type Pending = Record<string, unknown>;
 
-// The client that queues each test's texts (outbox-calls.ts's agent), and what it queues.
-const CREATOR = AGENT_CLIENT_ID;
-// The app as each of the creator's requests names it while it has no oauthClients record (TS001 writes one).
-const CREATOR_APP = { id: clientRecordId(CREATOR), name: null, revoked: false };
+// The agent's MCP client name: each test's texts are queued by its own app, which its requests name.
+const AGENT_NAME = 'Kitchen Agent';
+// The refusals of an edit and a cancel of another app's send.
+const OTHER_APP_EDIT = 'This send can’t be edited: another app queued it. Only that app, or the owner in the Mac app, can change it.';
+const OTHER_APP_CANCEL = 'This send can’t be cancelled: another app queued it. Only that app, or the owner in the Mac app, can cancel it.';
+
+type Caller = ReturnType<typeof appRouter.createCaller>;
 
 let agent: Connection;
+// The agent's own app's procedures, as its tools call them, and the app as its requests name it.
+let agentCaller: Caller;
+let creatorApp: { id: string; name: string; revoked: boolean };
 
 beforeAll(async () => {
-  agent = await connectAsOwner();
+  agent = await connectWith(await ownerIdToken(), MCP_URL, AGENT_NAME);
+  agentCaller = appRouter.createCaller({ uid: 'owner', clientId: agent.clientId, macApp: false });
+  creatorApp = { id: clientRecordId(agent.clientId), name: AGENT_NAME, revoked: false };
 });
 
-beforeEach(clearAll);
-afterAll(clearAll);
+beforeEach(clearSendState);
+afterAll(clearSendState);
 
 test('an agent lists the pending and scheduled sends, oldest due first, with their text and what may be changed @TS001 @happyPath', async () => {
   // Given one waiting to retry (created first, so only its next attempt puts it after the others), a queued send, a
   // claimed one, two scheduled (different zones, one later), and finished ones (sent, failed, unconfirmed, cancelled).
-  // And the creator's app record names it.
   await writeOwnerTimezone(CHICAGO);
-  await writeClientRecord(CREATOR, { clientName: { stringValue: 'Kitchen Agent' } });
   const waiting = await retryWait();
   const queued = await queue();
   const claimed = await inStatus('claimed');
@@ -83,13 +91,12 @@ test('an agent lists the pending and scheduled sends, oldest due first, with the
   // the retry by its next attempt, and the scheduled ones by their sendAt.
   const sends = listed['sends'] as Pending[];
   expect(sends.map(({ requestId }) => requestId)).toEqual([queued, claimed, waiting, sooner, later]);
-  expect(listed).toMatchObject({ notice: UNTRUSTED_NOTICE, hasMore: false });
+  expect(listed).toMatchObject({ notice: TRUST_NOTICE, hasMore: false });
   // And each carries its recipient, text, status, the app that created it, attempt count and schedule, and what may be
   // done to it; never the creator's raw client_id.
   const [queuedSend, claimedSend, waitingSend, soonerSend, laterSend] = sends;
-  const requestedBy = { ...CREATOR_APP, name: 'Kitchen Agent' };
-  const common = { to: PHONE, text: TEXT, requestedBy, createdAt: expect.any(String), updatedAt: expect.any(String) };
-  expect(JSON.stringify(sends)).not.toContain(CREATOR);
+  const common = { to: PHONE, text: TEXT, requestedBy: creatorApp, createdAt: expect.any(String), updatedAt: expect.any(String) };
+  expect(JSON.stringify(sends)).not.toContain(agent.clientId);
   // The bridge speaks API 16 or later (requestedBy).
   expect(API_VERSION).toBeGreaterThanOrEqual(16);
   expect(queuedSend).toEqual({
@@ -130,16 +137,16 @@ test('an agent edits a scheduled send\'s text, recipient and time, read in the r
     changed: true,
     send: { requestId, to: OTHER_PHONE, text: NEW_TEXT, status: 'scheduled', sendAt: `${AHEAD}T10:30:00.000Z`, localSendAt: `${AHEAD}T10:30:00`, timezone: LONDON, canEdit: true },
   });
-  // And it still names the app that created it (with no record), never its raw client_id.
-  expect((edited['send'] as Pending)['requestedBy']).toEqual(CREATOR_APP);
-  expect(JSON.stringify(edited)).not.toContain(CREATOR);
+  // And it still names the app that created it, never its raw client_id.
+  expect((edited['send'] as Pending)['requestedBy']).toEqual(creatorApp);
+  expect(JSON.stringify(edited)).not.toContain(agent.clientId);
   // And the stored request has the new hash, and who edited it and when.
   expect(await storedFields(requestId)).toMatchObject({
     to: { stringValue: OTHER_PHONE },
     textHash: { stringValue: await textHash(NEW_TEXT) },
     editedBy: { stringValue: agent.clientId },
     editedAt: { timestampValue: expect.any(String) },
-    createdBy: { stringValue: CREATOR },
+    createdBy: { stringValue: agent.clientId },
   });
   // And send_status shows the new time.
   expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ status: 'scheduled', sendAt: `${AHEAD}T10:30:00.000Z`, localSendAt: `${AHEAD}T10:30:00` });
@@ -314,14 +321,42 @@ test('the Mac app lists, edits and cancels through the same procedures, and the 
   await expect(mac.outbox.cancel({ requestId: randomUUID() })).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
 
-/** The agent queues TEXT to PHONE (scheduled with a sendAt): its requestId. */
+test("an agent can't edit or cancel another app's send; that app and the Mac app can @TS009 @errorPath", async () => {
+  // Given a send another app queued.
+  const theirs = await queueTo(PHONE, { text: TEXT, by: otherApp });
+  const before = await storedFields(theirs);
+
+  // When the agent lists the pending sends, it is shown as one the agent may not change.
+  const listed = (await readToolAs(agent, 'list_pending_sends', {}))['sends'] as Pending[];
+  expect(listed).toMatchObject([{ requestId: theirs, status: 'queued', canEdit: false, canCancel: false }]);
+
+  // When the agent edits or cancels it, each is refused (another app queued it), and nothing changes.
+  const refusal = { notice: TRUST_NOTICE, changed: false, requestId: theirs, status: 'queued', reason: 'other_app' };
+  expect(await readToolAs(agent, 'edit_send', { requestId: theirs, text: NEW_TEXT })).toEqual({ ...refusal, message: OTHER_APP_EDIT });
+  expect(await readToolAs(agent, 'cancel_send', { requestId: theirs })).toEqual({ ...refusal, message: OTHER_APP_CANCEL });
+  expect(await storedFields(theirs)).toEqual(before);
+
+  // And the Mac app lists it as changeable; the app that queued it edits it, and the Mac app cancels it.
+  expect(await mac.outbox.listPending({})).toMatchObject({ sends: [{ requestId: theirs, canEdit: true, canCancel: true }] });
+  expect(await otherApp.outbox.edit({ requestId: theirs, text: NEW_TEXT })).toMatchObject({ changed: true, send: { text: NEW_TEXT, canEdit: true, canCancel: true } });
+  expect(await mac.outbox.cancel({ requestId: theirs })).toMatchObject({ changed: true, status: 'cancelled' });
+
+  // And the app check comes before the status: the agent's cancel of it, now cancelled, is still refused as another app's.
+  expect(await agentCaller.outbox.cancel({ requestId: theirs })).toMatchObject({ changed: false, status: 'cancelled', reason: 'other_app' });
+
+  // And the app that queued a send cancels it itself.
+  const second = await queueTo(PHONE, { text: TEXT, by: otherApp });
+  expect(await otherApp.outbox.cancel({ requestId: second })).toMatchObject({ changed: true, status: 'cancelled' });
+});
+
+/** The agent's app queues TEXT to PHONE (scheduled with a sendAt): its requestId. */
 function queue(schedule?: Schedule): Promise<string> {
-  return queueTo(PHONE, { text: TEXT, ...schedule });
+  return queueTo(PHONE, { text: TEXT, by: agentCaller, ...schedule });
 }
 
-/** TEXT queued to PHONE, its first attempt failed (no_match), so it waits to retry: its requestId. */
+/** TEXT queued to PHONE by the agent's app, its first attempt failed (no_match), so it waits to retry: its requestId. */
 function retryWait(): Promise<string> {
-  return queueRetryWait(PHONE, { text: TEXT });
+  return queueRetryWait(PHONE, { text: TEXT, by: agentCaller });
 }
 
 /** A queued text moved to this status (retry_wait through a failed attempt; any other written as the bridge would): its requestId. */
@@ -340,9 +375,4 @@ function writeOwnerTimezone(timezone: string): Promise<void> {
 /** The request's stored fields (Firestore REST values). */
 async function storedFields(requestId: string): Promise<FirestoreFields | undefined> {
   return (await outboxDocuments()).find(({ name }) => name.endsWith(`/outbox/${requestId}`))?.fields;
-}
-
-async function clearAll(): Promise<void> {
-  await clearSendState();
-  await deleteClientRecord(CREATOR);
 }

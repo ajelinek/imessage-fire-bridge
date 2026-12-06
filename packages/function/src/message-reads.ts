@@ -5,8 +5,8 @@
 // on a page. message-store.ts owns writes. F010's search (message-search.ts) reuses the person forms, the document
 // mappers and the hits (a message with its chat). F011 adds the messages stored since a cursor. F025: a person's phone
 // number typed without its country code is read in the owner's default phone region. F018: every message read carries
-// senderTrusted, from one read of system/trustedUsers per call (trusted-people.ts); nothing stored changes. Nothing here
-// logs.
+// its trust (the owner's own, a trusted sender's or an untrusted one's), from one read of system/trustedUsers per call
+// (trusted-people.ts); nothing stored changes. Nothing here logs.
 import { FieldPath, type DocumentSnapshot, type Query, type Timestamp } from 'firebase-admin/firestore';
 import { normalizeRecipient, type PhoneRegion } from './api-contract.js';
 import { db } from './firebase.js';
@@ -26,14 +26,15 @@ export type Chat = {
   participants: { handle: string; name: string | null }[];
   lastMessageAt: string | null;
 };
+/** Whose words a message is: the owner's own, a sender on the owner's trusted list now, or anyone else's. */
+export type Trust = 'owner' | 'trusted' | 'untrusted';
 /** A message as the read tools give it: an unsent one has no text; attachments only when it has any. */
 export type Message = {
   messageGuid: string;
   sentAt: string | null;
   service: SyncedChat['service'];
   from: Person;
-  /** Whether the sender is on the owner's trusted list now (F018); never the owner. */
-  senderTrusted: boolean;
+  trust: Trust;
   text: string | null;
   edited: string | null;
   unsent: boolean;
@@ -235,7 +236,7 @@ function participantNames(chat: Chat): Map<string, string | null> {
 
 /**
  * A message with its sender and reactors named (a reactor's name is the chat's participant name for their handle), and
- * whether its sender is trusted (F018: the owner, with no handle, never is).
+ * its trust.
  */
 function messageOf(snapshot: StoredDocument, names: Map<string, string | null>, isTrusted: SenderCheck): Message {
   const message = snapshot.data() as StoredMessage;
@@ -246,7 +247,7 @@ function messageOf(snapshot: StoredDocument, names: Map<string, string | null>, 
     sentAt: isoOf(message.sentAt),
     service: message.service,
     from,
-    senderTrusted: isTrusted(from.handle),
+    trust: trustOf(from, isTrusted),
     text: unsent ? null : (message.text ?? null),
     edited: isoOf(message.editedAt),
     unsent,
@@ -254,6 +255,11 @@ function messageOf(snapshot: StoredDocument, names: Map<string, string | null>, 
     reactions: (message.reactions ?? []).map((reaction) => reactionOf(reaction, names)),
     ...attachmentsOf(message.attachments),
   };
+}
+
+function trustOf({ isMe, handle }: Person, isTrusted: SenderCheck): Trust {
+  if (isMe) return 'owner';
+  return isTrusted(handle) ? 'trusted' : 'untrusted';
 }
 
 function reactionOf({ from, type, emoji, at }: StoredReaction, names: Map<string, string | null>): Message['reactions'][number] {

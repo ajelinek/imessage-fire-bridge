@@ -10,9 +10,9 @@ import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 // Next to src/ in the repo and to lib/ in dist/function.
 const SKILLS_DIR = fileURLToPath(new URL('../skills', import.meta.url));
 
-/** Before send_text or a changing edit_send: what to show the owner and wait for. */
+/** Before send_text or a changing edit_send: who may ask (askedBy), and what to show the owner and wait for otherwise. */
 export const CONFIRM_BEFORE_SEND_RULE = skillRule('imessage-confirm-before-send');
-/** What senderTrusted means and allows, and who changes the trusted list. */
+/** What a message's trust means and allows, and who changes the trusted list. */
 export const TRUSTED_PEOPLE_RULE = skillRule('imessage-trusted-people');
 /** How an agent keeps messages_since's cursor between runs (the action-items skill's rule). */
 export const SINCE_CURSOR_RULE = skillRule('imessage-action-items');

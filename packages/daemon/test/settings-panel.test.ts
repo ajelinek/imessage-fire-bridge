@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { localOfInstant } from '../../function/src/local-time.js';
 import type { OwnerSettings } from '../../function/src/settings.js';
-import { connectAsOwner, deleteClientRecord, deleteOutboxDocument, readToolAs, recordingFetch, requestTrpc, writeSendSettings } from '../../function/test/support.js';
+import { ASKED_BY_OWNER, connectAsOwner, deleteClientRecord, deleteOutboxDocument, readToolAs, recordingFetch, requestTrpc, writeSendSettings } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
 import { KeepAwake } from '../src/keep-awake.js';
 import { SETTINGS_CHANNELS, settingsPanel, type SettingsSnapshot } from '../src/settings-panel.js';
@@ -66,7 +66,7 @@ test('the owner changes settings from the panel; the bridge stores them and the 
     // And a send an agent queues afterwards to a UK mobile, typed without its country code, is stored as its E.164 number.
     const agent = await connectAsOwner();
     const sendAt = localOfInstant(Date.now() + HOUR_MS, UTC);
-    const sent = await readToolAs(agent, 'send_text', { to: '07700 900123', text: 'F025 region text', sendAt, timezone: UTC });
+    const sent = await readToolAs(agent, 'send_text', { to: '07700 900123', text: 'F025 region text', sendAt, timezone: UTC, askedBy: ASKED_BY_OWNER });
     const requestId = sent['requestId'] as string;
     onTestFinished(() => deleteOutboxDocument(requestId));
     expect(await sendStatus(token, requestId)).toMatchObject({ to: '+447700900123', status: 'scheduled' });

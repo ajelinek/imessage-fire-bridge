@@ -351,7 +351,8 @@ If the menu shows **Needs attention: update the app**, the bridge is newer than 
   the function picks it up. Every token the bridge has issued stops working, so every client, the Mac app included,
   has to sign in again.
 
-**Cut off one client.** In the Mac app's menu, under **Connected Apps**, open the client and choose **Revoke…**.
+**Cut off one client.** In the Mac app's menu, choose **Open Bridge Panel…**, then on the **Connected Apps** tab
+choose **Revoke…** on the client's row.
 Revoking the Mac app, or signing in another app as the Mac app, also ends the old Mac app's Firebase link: its next
 outbox read is refused.
 

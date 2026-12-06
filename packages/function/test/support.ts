@@ -8,7 +8,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect } from 'vitest';
 import { Client, StreamableHTTPClientTransport, type FetchLike } from '@modelcontextprotocol/client';
-import { API_VERSION, API_VERSION_HEADER } from '../src/api-contract.js';
+import { API_VERSION, API_VERSION_HEADER, type ConnectedApp } from '../src/api-contract.js';
+import type { ConnectedAppsResult, RevokedApp } from '../src/router.js';
 import { EMULATOR_OWNER_UID, ownerIdToken, signInWithFirebaseToken, type FirebaseSession } from './emulator-accounts.js';
 
 export * from './emulator-accounts.js';
@@ -56,6 +57,8 @@ export const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
 /** Where every test client asks to be sent back after sign-in: the address its DCR registration and the Claude fixture declare. */
 export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
+/** The send basis a send the owner asked for names (outbox.create's and send_text's askedBy). */
+export const ASKED_BY_OWNER = { kind: 'owner' } as const;
 /** The bridge's invalid_grant description for a sign-in code or refresh token once the owner has signed its app out (F004). */
 const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 
@@ -201,20 +204,6 @@ export async function ownerClaimSession(accessToken: string): Promise<FirebaseSe
   }
 }
 
-/** GET /connected-apps as the Mac app does: this bearer token, at the app's API version unless another is given. */
-export function requestConnectedApps(accessToken: string, apiVersion = API_VERSION): Promise<Response> {
-  return fetch(new URL(`/connected-apps?apiVersion=${apiVersion}`, PUBLIC_BASE_URL), { headers: { authorization: `Bearer ${accessToken}` } });
-}
-
-/** POST /connected-apps/revoke as the Mac app's menu does: this bearer token, the record id, and the app's API version unless another is given. */
-export function requestRevoke(accessToken: string, id: string, apiVersion = API_VERSION): Promise<Response> {
-  return fetch(new URL('/connected-apps/revoke', PUBLIC_BASE_URL), {
-    method: 'POST',
-    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ apiVersion, id }),
-  });
-}
-
 /**
  * Calls a /trpc procedure as the Mac app does: this bearer token, at the app's API version unless another is given. A
  * query is a GET with its input in the URL; a mutation, a POST of it.
@@ -227,18 +216,23 @@ export function requestTrpc(accessToken: string, procedure: string, input: unkno
   return fetch(url, { headers });
 }
 
-/** The record ids in the connected-apps list the bridge gives the app, as the Mac app lists them. */
-export async function listedAppIds(app: Connection): Promise<string[]> {
-  const response = await requestConnectedApps(await freshAccessToken(app));
+/** apps.list as the Mac app's Connected Apps panel calls it: every connected app, the caller marked. */
+export async function listedApps(app: Connection): Promise<ConnectedApp[]> {
+  const response = await requestTrpc(await freshAccessToken(app), 'apps.list', undefined, { query: true });
   expect(response.status).toBe(200);
-  const { apps } = (await response.json()) as { apps: { id: string }[] };
-  return apps.map(({ id }) => id);
+  return ((await response.json()) as { result: { data: ConnectedAppsResult } }).result.data.apps;
 }
 
-/** The app revokes the connected app with this record id, as the Mac app's menu does. */
-export async function revokeListedApp(app: Connection, id: string): Promise<void> {
-  const response = await requestRevoke(await freshAccessToken(app), id);
+/** The record ids in the connected-apps list the bridge gives the app. */
+export async function listedAppIds(app: Connection): Promise<string[]> {
+  return (await listedApps(app)).map(({ id }) => id);
+}
+
+/** The app revokes the connected app with this record id (apps.revoke), as its Connected Apps panel does: the bridge's answer. */
+export async function revokeListedApp(app: Connection, id: string): Promise<RevokedApp> {
+  const response = await requestTrpc(await freshAccessToken(app), 'apps.revoke', { id });
   expect(response.status).toBe(200);
+  return ((await response.json()) as { result: { data: RevokedApp } }).result.data;
 }
 
 /** The connection's access token after it refreshes its tokens, as the emulator's access tokens outlive few steps (5 s). */
