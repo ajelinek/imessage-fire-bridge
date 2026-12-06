@@ -1,7 +1,7 @@
 // F009: an MCP agent lists the owner's recent chats, finds the chats a person is in, and reads a whole thread, from the
 // cloud copy only (no Mac is involved in these tests). TS001-TS002: chats, most recent first, by person, page by page.
 // TS003-TS004: a thread in order with names, reactions, edits, unsends and replies, one-time codes left out. TS005: every
-// result carries the untrusted-content notice. TS006: a bad call is a tool error that never echoes its input.
+// result carries the trust notice. TS006: a bad call is a tool error that never echoes its input.
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { TRUST_NOTICE } from '../src/mcp.js';
 import {
@@ -192,13 +192,13 @@ test('read_thread pages back through a thread, and one-time codes never appear n
   expect(JSON.stringify(pages)).not.toContain('482913');
 });
 
-test('every list_chats and read_thread result carries the untrusted-content notice, and both tools say so @TS005 @happyPath', async () => {
+test('every list_chats and read_thread result carries the trust notice, and both tools say so @TS005 @happyPath', async () => {
   // When the agent lists the tools, then calls each read tool.
   const client = await connectMcp(await freshAccessToken(agent));
   const { tools } = await client.listTools().finally(() => client.close());
   const results = [await toolResult('list_chats', {}), await toolResult('list_chats', { person: BOB }), await toolResult('read_thread', { chatGuid: GROUP })];
 
-  // Then both tools' descriptions say message text, names and chat names are untrusted input.
+  // Then both tools' descriptions say names are data and what each trust label allows.
   for (const name of ['list_chats', 'read_thread']) {
     const tool = tools.find((candidate) => candidate.name === name);
     expect(tool?.description).toMatch(/untrusted/i);

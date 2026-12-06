@@ -107,10 +107,10 @@ const ATTEMPTS_EXHAUSTED = 'attempts_exhausted';
  * recipient with the same text and sendAt, else undefined (a conflict). A recipient that is no handle or chat, or a chat
  * that is not stored, makes it failed at once; any other is scheduled while its sendAt is ahead (F016), else queued. Its
  * limits, and (F025) the region its recipient is read in, are system/settings' at creation. NO_TIMEZONE when its sendAt
- * names no zone and the owner's is not known. It stores who asked as given (askedBy, already checked); a replay answers
- * the stored request whatever its askedBy.
+ * names no zone and the owner's is not known. Who asked is resolved (askedBy, which checks it and may throw) only when no
+ * request is stored, so a replay answers the stored request whatever its citation now checks out as.
  */
-export async function createSend({ requestId, to, text, sendAt, timezone }: CreateSendInput, createdBy: string, askedBy: AskedBy): Promise<Created | typeof NO_TIMEZONE | undefined> {
+export async function createSend({ requestId, to, text, sendAt, timezone }: CreateSendInput, createdBy: string, askedBy: () => Promise<AskedBy>): Promise<Created | typeof NO_TIMEZONE | undefined> {
   const hash = await textHash(text);
   const ref = outboxDocument(requestId);
   return db.runTransaction(async (transaction) => {
@@ -125,7 +125,7 @@ export async function createSend({ requestId, to, text, sendAt, timezone }: Crea
     const reason = failureOf(recipient, chat);
     const status = newStatus(reason, schedule);
     const when = schedule.sendAtMs === null ? {} : { sendAt: Timestamp.fromMillis(schedule.sendAtMs), timezone: schedule.timezone };
-    transaction.create(ref, { ...fields, text, askedBy, status, reason, ...newLimits(settings), ...NEW_REQUEST, ...when, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    transaction.create(ref, { ...fields, text, askedBy: await askedBy(), status, reason, ...newLimits(settings), ...NEW_REQUEST, ...when, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     return { requestId, status, ...scheduleView(schedule) };
   });
 }

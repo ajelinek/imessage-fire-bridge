@@ -91,7 +91,7 @@ test('an agent reads the send history newest first, every status, with attempts,
   // When an agent reads the send history.
   const history = await readToolAs(agentOne, 'list_send_history', {});
 
-  // Then every request is listed, newest first by creation, with the untrusted notice and no more to read.
+  // Then every request is listed, newest first by creation, with the trust notice and no more to read.
   const sends = history['sends'] as Entry[];
   expect(sends.map(({ requestId }) => requestId)).toEqual([...created].reverse());
   expect(history).toMatchObject({ notice: TRUST_NOTICE, hasMore: false });

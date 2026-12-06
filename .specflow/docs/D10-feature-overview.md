@@ -142,7 +142,7 @@ An agent lists recent chats, finds the chats a person is in, and reads a whole t
 - Listing chats returns the most recent first, with participants' names and whether each is a group
 - An agent can find the chats a given person (phone number or email) is in
 - Reading a thread returns its messages in order, with sender names, reactions, edits and unsends
-- Message content is marked as untrusted input in every tool result
+- Every message returned says whose words it is (owner, trusted or untrusted), and every tool result says what each label allows
 - Messages flagged as one-time codes are left out of every result
 - Reads work from the cloud copy, whether or not the Mac is online
 
@@ -267,7 +267,7 @@ _Keeps agents acting only for the people the owner trusts, and gives the owner a
 
 ### 🟢 F018 — Trusted People
 
-The owner keeps a list of people agents may auto-respond to and act for, and agents see who is trusted.
+The owner keeps a list of people whose texts may ask an agent for a reply or an action, and agents see who is trusted.
 
 - The owner adds, edits and removes trusted people from the menu bar; each entry has a full name and at least one phone number or email
 - Phone numbers and emails are normalized, and phone matches use the last 10 digits

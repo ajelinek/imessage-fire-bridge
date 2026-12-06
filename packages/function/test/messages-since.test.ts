@@ -2,7 +2,7 @@
 // (no Mac is involved: messages are seeded as the sync stores them, with chat.db ROWIDs, and a rebuild's wipe is called
 // through /trpc as the Mac app calls it). TS001: a starting cursor, then exactly the new messages, in ROWID order.
 // TS002: paging a backlog with no gaps or repeats. TS003: one-time codes left out while the cursor moves past them.
-// TS004: a rebuild makes old cursors stale. TS005: bad cursors and limits are tool errors. TS006: the untrusted-content
+// TS004: a rebuild makes old cursors stale. TS005: bad cursors and limits are tool errors. TS006: the trust
 // notice. TS007: every wipe call increments system/settings' syncEpoch and still deletes only messages and chats.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { TRUST_NOTICE } from '../src/mcp.js';
@@ -230,7 +230,7 @@ test.each([
   for (const value of Object.values(args).map(String)) expect(text).not.toContain(value);
 });
 
-test('every messages_since result carries the untrusted-content notice, and the tool says so @TS006 @happyPath', async () => {
+test('every messages_since result carries the trust notice, and the tool says so @TS006 @happyPath', async () => {
   // Given a starting cursor, a page with messages, an empty page, and a stale cursor.
   await seedCloudCopy(CHATS, OLD_HISTORY);
   const start = await toolResult({});

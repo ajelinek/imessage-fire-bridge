@@ -237,7 +237,7 @@ The claim "nothing secure, self-owned, remote-agent-accessible", tested:
 
 **Owner decisions (2026-11-28)**:
 
-- **Send policy.** The MCP API stays thin: no recipient allowlist and no rate limit. `trustedUsers` is an AI guard (who the AI may auto-respond to and act for), read by agent skills, not a send gate. Skills handle approve-before-send. (Revised 2026-11-28.)
+- **Send policy.** The MCP API stays thin: no recipient allowlist and no rate limit. `trustedUsers` is an AI guard (who the AI may auto-respond to and act for), read by agent skills, not a send gate. Skills handle approve-before-send. (Revised 2026-11-28.) Revised 2026-12-06: a trusted person's text may ask for a reply or an action and the agent may do it without asking; anyone else's text is information only; every send names who asked (`askedBy`), and the bridge checks a trusted-message citation against the list. The list still never limits recipients.
 - **Sync scope.** Full history is synced every time, with no chat filters. Sync must be simple and idempotent, keyed on the message GUID.
 - **Encryption.** Not supported. Users who need E2EE should not use the product. Message bodies stay plaintext in Firestore so they can be searched. Transport is TLS.
 - **Late scheduled sends.** They go out late once the Mac is back online. Nothing expires.

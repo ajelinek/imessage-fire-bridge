@@ -5,7 +5,7 @@
 // from the list on each read, and the list never limits sending. A send may cite a trusted person's stored message as
 // who asked (askedBy); the bridge checks it and refuses any other citation. The Mac app's calls are made here as it
 // makes them (createCaller); messages are seeded as the sync stores them; a phone number is read in the owner's default
-// phone region (F025). TS001-TS008.
+// phone region (F025). TS001-TS009.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
@@ -279,6 +279,23 @@ test.each([
 
   // And nothing is stored under the requestId.
   expect((await outboxDocuments()).filter(({ name }) => name.endsWith(`/outbox/${requestId}`))).toEqual([]);
+});
+
+test("a retry of a queued send answers the stored request, even after its trusted person leaves the list @TS009 @edgePath", async () => {
+  // Given a send citing Jane's message is queued, and the owner then removes Jane from the list.
+  const { person } = await mac.trusted.add(JANE);
+  const requestId = randomUUID();
+  const send = { requestId, to: JANE_PHONE, text: 'See you at 1', askedBy: { kind: 'trusted_message', messageGuid: 't2-raw' } };
+  await readToolAs(agent, 'send_text', send);
+  await mac.trusted.remove({ id: person.id });
+
+  // When the agent retries the same send under the same requestId.
+  const retried = await readToolAs(agent, 'send_text', send);
+
+  // Then it answers the stored request, which still says Jane's message asked for it.
+  expect(retried).toMatchObject({ requestId, status: 'queued', alreadyExisted: true });
+  const askedBy = { kind: 'trusted_message', messageGuid: 't2-raw', fullName: 'Jane Doe' };
+  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ requestId, askedBy });
 });
 
 /** Every line console.log writes from now to the end of the test. */

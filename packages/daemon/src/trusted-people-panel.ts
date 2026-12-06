@@ -1,5 +1,5 @@
-// The tray popover's Trusted People panel, main side (F018): the owner adds, edits and removes the people agents may
-// auto-respond to and act for. Its snapshot is the bridge's own list (trusted.list, through the core's bridge calls),
+// The tray popover's Trusted People panel, main side (F018): the owner adds, edits and removes the people whose
+// texts may ask an agent for a reply or an action. Its snapshot is the bridge's own list (trusted.list, through the core's bridge calls),
 // kept by bridge-list-feed.ts as every popover panel's is: refetched when the popover opens, on becoming linked, after
 // each change and on the page's Try Again, but not on changes to the open send requests (only this Mac app writes the
 // list, so nothing else changes it).

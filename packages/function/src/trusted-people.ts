@@ -1,4 +1,4 @@
-// Trusted people (F018): the owner's list of people agents may auto-respond to and act for, the one document
+// Trusted people (F018): the owner's list of people whose texts may ask an agent for a reply or action, the one document
 // system/trustedUsers (D03: { data: { entries }, updatedAt }; a missing document is an empty list). Any client reads it;
 // only the Mac app changes it (router.ts's macAppProcedure). Each entry is a full name and a phone number (E.164) and/or
 // an email (lowercase), as api-contract.ts's normalizeRecipient normalizes a recipient (a phone number read in the owner's

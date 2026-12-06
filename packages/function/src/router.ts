@@ -380,11 +380,11 @@ export const appRouter = t.router({
     messagesSince: t.procedure.input(messagesSinceInput).query(({ input }) => messagesSince(input)),
   }),
   // A request's transitions run in transactions (outbox-store.ts); one its state does not allow is a CONFLICT, as is a
-  // create under a requestId stored with other content. A create citing a message that is not a trusted person's is
-  // FORBIDDEN, and stores nothing.
+  // create under a requestId stored with other content. A new create citing a message that is not a trusted person's is
+  // FORBIDDEN, and stores nothing; a replay answers the stored request.
   outbox: t.router({
     create: t.procedure.input(createSendInput).mutation(async ({ input, ctx }) => {
-      const created = (await createSend(input, ctx.clientId, await checkedAskedBy(input, ctx))) ?? conflict();
+      const created = (await createSend(input, ctx.clientId, () => checkedAskedBy(input, ctx))) ?? conflict();
       if (created === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });
       logSend(created.alreadyExisted ? 'create replayed' : 'created', input.requestId, created.status, ctx);
       return created;

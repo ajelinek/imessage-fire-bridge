@@ -2,7 +2,7 @@
 // name, from the cloud copy only (no Mac is involved in these tests). The Firestore emulator cannot run Pipeline
 // search(), so these run against the bridge's emulator-only search engine (message-search.ts). TS001: words, newest
 // first, with sender names and each hit's chat. TS002: filters. TS003: chat names. TS004: the per-call cap. TS005:
-// one-time codes never appear nor take a place. TS006: the untrusted-content notice, and bad calls are tool errors.
+// one-time codes never appear nor take a place. TS006: the trust notice, and bad calls are tool errors.
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { TRUST_NOTICE } from '../src/mcp.js';
 import {
@@ -159,7 +159,7 @@ test.each([
   expect(JSON.stringify(result)).not.toContain('77310');
 });
 
-test('every search result carries the untrusted-content notice, and both tools say so @TS006 @happyPath', async () => {
+test('every search result carries the trust notice, and both tools say so @TS006 @happyPath', async () => {
   // When the agent lists the tools, then calls each search tool.
   const client = await connectMcp(await freshAccessToken(agent));
   const { tools } = await client.listTools().finally(() => client.close());
@@ -169,7 +169,7 @@ test('every search result carries the untrusted-content notice, and both tools s
     await toolResult('search_chats', { query: 'soccer' }),
   ];
 
-  // Then both tools are read-only, and their descriptions say names and text are untrusted input and give the cap.
+  // Then both tools are read-only, and their descriptions say what each trust label allows and give the cap.
   for (const name of ['search_messages', 'search_chats']) {
     const tool = tools.find((candidate) => candidate.name === name);
     expect(tool?.description).toMatch(/untrusted/i);
