@@ -24,7 +24,7 @@ This overview covers the full v1 product: everything needed to go from an empty 
 
 ---
 
-## 🔵 C001 — Secure Access
+## 🟢 C001 — Secure Access
 
 _Lets the owner, and only the owner, connect any AI client and the Mac app to their bridge, and cut any of them off._
 
@@ -131,7 +131,7 @@ Optionally, the Mac describes attachments in text so agents can find them, witho
 
 ---
 
-## 🔵 C003 — Search and Read
+## 🟢 C003 — Search and Read
 
 _Lets any agent find and read the owner's conversations from anywhere, even while the Mac is asleep._
 
