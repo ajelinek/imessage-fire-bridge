@@ -257,7 +257,7 @@ const localDateTime = z
 // A send's fields; the MCP tool takes them with its requestId optional (zod refuses .partial() once refined).
 export const createSendFields = sendRequestInput.extend({ to: recipient, text: sendText, sendAt: localDateTime.optional(), timezone: timeZone.optional() });
 // A zone is only ever given with a sendAt.
-export const createSendInput = createSendFields.refine(({ sendAt, timezone }) => timezone === undefined || sendAt !== undefined);
+const createSendInput = createSendFields.refine(({ sendAt, timezone }) => timezone === undefined || sendAt !== undefined);
 // F017: the open requests, oldest due first: at most this many, this many unless the call asks for fewer.
 const MAX_PENDING_PER_PAGE = 100;
 const PENDING_PER_PAGE = 50;

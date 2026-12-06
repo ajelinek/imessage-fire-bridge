@@ -12,7 +12,7 @@
 // names the tab it selects), announced when it turns on and when permissions are back.
 (() => {
   const api = window.popover.status;
-  const { el, button, stateView, shortTime, timeElement } = Popover.ui;
+  const { el, button, stateView, keepFocus, shortTime, timeElement } = Popover.ui;
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M2.5 10h3l2-4.5 3.5 9 2-4.5h4.5"/></svg>';
   // Each source, in order: its row (mark, title, detail and any action, with the panel it selects) and what is announced
   // when it turns on or off.
@@ -66,11 +66,10 @@
     }
     announceChanges(panel.shell, panel.previous, snapshot);
     panel.previous = snapshot;
-    const focused = document.activeElement?.dataset?.focusKey;
-    panel.frame.body.replaceChildren(facts(snapshot));
-    panel.attention.replaceChildren(attentionList(panel.shell, snapshot));
-    const again = focused && panel.attention.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
-    if (again) again.focus();
+    keepFocus(panel.attention, () => {
+      panel.frame.body.replaceChildren(facts(snapshot));
+      panel.attention.replaceChildren(attentionList(panel.shell, snapshot));
+    });
   }
 
   /** The status's label and value rows: last sync, pending, scheduled and sending. */

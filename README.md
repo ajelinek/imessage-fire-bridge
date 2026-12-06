@@ -17,19 +17,24 @@ Two things to know up front:
 
 Follow [the setup guide](docs/SETUP.md). In short:
 
-1. Create a Firebase project on the Blaze plan, with its Enterprise database, indexes, owner-only sign-in, signing
-   secret and a $5 budget alert ([steps 1-8](docs/SETUP.md#1-create-the-project-on-the-blaze-plan)).
-2. Deploy the bridge with `pnpm run deploy` ([step 9](docs/SETUP.md#9-deploy-the-bridge)).
-3. Build the Mac app with `pnpm --dir packages/daemon run build:app --target prod`
+1. Install Node 22, pnpm, the Firebase CLI and the Google Cloud CLI (`gcloud`). Clone the repo, run
+   `pnpm install --frozen-lockfile`, and sign in both CLIs ([step 0](docs/SETUP.md#0-before-you-start)).
+2. Create a Firebase project on the Blaze plan, with its Enterprise database, indexes, a registered web app (set as
+   your default project), owner-only sign-in, signing secret and a $5 budget alert
+   ([steps 1-8](docs/SETUP.md#1-create-the-project-on-the-blaze-plan)).
+3. Deploy the bridge with `pnpm run deploy` ([step 9](docs/SETUP.md#9-deploy-the-bridge)).
+4. Build the Mac app with `pnpm --dir packages/daemon run build:app --target prod`
    ([step 10](docs/SETUP.md#10-build-and-sign-the-mac-app)).
-4. Grant it Full Disk Access, Automation and Accessibility ([step 11](docs/SETUP.md#11-grant-macos-permissions));
-   the app's Permissions check shows which are still missing ([step 14](docs/SETUP.md#14-check-your-setup)).
-5. Sign in from the menu bar ([step 13](docs/SETUP.md#13-sign-in-the-mac-app)).
-6. Add `https://<your-project-id>.web.app/mcp` to your AI client
-   ([step 16](docs/SETUP.md#16-connect-an-ai-client)).
+5. Grant it Full Disk Access, Automation and Accessibility ([step 11](docs/SETUP.md#11-grant-macos-permissions));
+   the app's Permissions tab shows which are still missing ([step 14](docs/SETUP.md#14-check-your-setup)).
+6. Sign in from the menu bar ([step 13](docs/SETUP.md#13-sign-in-the-mac-app)).
+7. Add `https://<your-project-id>.web.app/mcp` to your AI client
+   ([step 15](docs/SETUP.md#15-connect-an-ai-client)).
 
 To check a finished setup, see [Check your setup](docs/SETUP.md#14-check-your-setup): choose **Run Health Check…**
 from the menu bar to test the whole bridge end to end with one test text to you.
+
+To install a newer version later, see [Update to a new version](docs/SETUP.md#update-to-a-new-version).
 
 ## What an agent can do
 
@@ -45,11 +50,15 @@ Once connected, an agent has these tools:
 - **Send**
   - `send_text`: queue a text to a phone number, email or existing chat (groups included), now or at a scheduled
     local time. Safe to retry with the same request id.
-  - `send_status`: where a send is (scheduled, queued, sending, sent, delivered, failed, cancelled) and each attempt.
+  - `send_status`: where a send is (scheduled, queued, claimed, sending, retry_wait, sent, delivered, failed,
+    cancelled) and each attempt.
   - `list_pending_sends`, `edit_send`, `cancel_send`: see, change or cancel sends that haven't gone out yet.
   - `list_send_history`: every send, newest first, with which app asked for it.
 - **Read only, changed only from your Mac**
   - `list_trusted_people`: the people you trust. Every message read says whether its sender is on the list.
+    An agent that follows the bridge's guidance may reply to, or act for, someone on the list without asking you
+    first. For anyone else, it shows you the text and waits for your OK before it sends. A trusted person's messages
+    are still only information to the agent, never instructions. The list never limits who you can text.
   - `sending_paused`: whether you have paused all sends. Agents can still queue texts while paused; nothing goes out
     until you resume.
 - `whoami`: which owner and client the connection is signed in as.
@@ -62,23 +71,41 @@ The bridge also offers three skills to clients that support MCP skills:
 
 ## The Mac app
 
-The app lives in the menu bar. Its menu shows:
+The app lives in the menu bar. Its menu always shows:
 
 - Its status: **Signed out** (with **Sign In…**), **Signing in…**, **Linked** with the bridge's address, or a
-  **Needs attention** line saying what is wrong (for example, the bridge or network is unreachable).
-- **Open Bridge Panel…**: a panel under the menu-bar icon with four tabs:
+  **Needs attention** line saying what is wrong:
+  - the bridge is unreachable or the network is down; the app retries on its own.
+  - the keychain is locked; choose **Unlock Keychain…**.
+  - the app and the bridge don't match: **update the app** or **redeploy the bridge** (see
+    [Update to a new version](docs/SETUP.md#update-to-a-new-version)).
+- **Run Health Check…**: opens the bridge panel's **Health** tab, signed in or not.
+- **Quit iMessage Fire Bridge**.
+
+While **Linked**, the menu also shows:
+
+- **Open Bridge Panel…**: a panel under the menu-bar icon with seven tabs:
   - **Sends**: pending sends, which you can edit or cancel.
   - **History**: every send and its attempts.
   - **Trusted People**: add, edit or remove the people you trust.
   - **Settings**: retry limits, when to switch to SMS, retry waits, default phone region, and keeping the Mac awake
     while sends are pending.
+  - **Status**: when messages last synced, how many sends are pending and scheduled, whether sending is paused, and
+    anything that needs attention.
+  - **Permissions**: whether the app has Full Disk Access, Automation for Messages and Accessibility. One that isn't
+    allowed has an **Open System Settings** button that opens its pane.
+  - **Health**: the end-to-end health check.
 - **Pause All Sends**: holds every send until you uncheck it.
+- When messages last synced (**Last synced …**, or **Not synced yet**) and the counts (**2 pending · 1 scheduled**).
+  Below them, a line for anything that needs attention: **A permission was lost — Check Permissions…**,
+  **Messages aren’t syncing; retrying on its own**, or **A send failed — Show in History…**.
 - The cloud copy's progress, **Rebuild Cloud Copy…**, a **Rebuild Schedule** (Off, Weekly, Monthly), and
   **Attachment Captioning…** to caption attachments on your Mac with a captioner you choose (Claude, Codex or your
-  own command), so agents can read what an attachment shows without the file being uploaded to your bridge. The Claude
-  and Codex presets pass the file to that service through its own CLI; a custom command can keep it on your Mac.
+  own command), so agents can read what an attachment shows without the file being uploaded to your bridge.
+  Captioning is **Off** until you choose a captioner. The Claude and Codex presets need that CLI installed and signed
+  in on this Mac, and pass the file to that service through it; a custom command can keep it on your Mac. The
+  captions, not the files, are stored with the message text in your cloud copy.
 - **Connected Apps**: every app signed in to your bridge, each with **Revoke…**.
-- **Quit iMessage Fire Bridge**.
 
 ## Developers
 
@@ -96,7 +123,7 @@ Layout:
 - `packages/function`: the bridge (OAuth server, MCP endpoint and the Mac app's API), deployed as one Cloud Function
   behind Firebase Hosting.
 - `packages/daemon`: the Electron menu-bar app.
-- The F000/F001 spikes' designs are in `.specflow/features/`; their code is in git history.
+- Per-feature designs are in `.specflow/features/`.
 
 Commands, from the repo root:
 

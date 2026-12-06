@@ -116,8 +116,7 @@ firebase use --add <your-project-id>
 `default`. It saves your project in `.firebaserc`, which git ignores. The deploy (step 9) and the Mac app build
 (step 10) use it when you don't pass `--project`. To skip this, pass `--project <your-project-id>` to both.
 
-You edit no code: the repo's emulator tests (`pnpm test`) run on their own demo project whatever project you deploy
-to; see [Developers](../README.md#developers).
+You don't edit any code or config files for your project.
 
 ## 6. Set up owner-only sign-in
 
@@ -278,8 +277,8 @@ opens its pane. Allow the app there, then choose **Check Again**. Automation sho
 is open; open Messages, choose **Check Again**, and allow the app if macOS asks.
 
 After a rebuild, the tab says the app was rebuilt and which permissions to allow again. If macOS takes away a
-permission while the app runs, the menu-bar icon shows its attention badge and the menu says **A permission was
-lost**.
+permission while the app runs, the menu-bar icon shows its attention badge and the menu shows **A permission was
+lost — Check Permissions…**, which opens the Permissions tab.
 
 Then check the whole bridge end to end. Choose **Run Health Check…** from the bridge's menu (it's there whatever the
 menu shows, signed in or not), then **Run Check…**. Enter a phone number or email you control: the check sends it one
@@ -288,9 +287,46 @@ permissions, the test send, the message reaching the cloud copy, search finding 
 step **Passed**, **Failed** or **Skipped**. A failed step says which part of the system to look at and how to fix it.
 Leave the field empty to run without the test send: the steps that need it are skipped, and nothing is sent.
 
-The menu shows **Linked**. After step 16, ask your AI client to send you a test text.
+The menu shows **Linked**. After step 15, ask your AI client to send you a test text.
 
-## 15. Cut off every client, or regain access
+## 15. Connect an AI client
+
+Your connector URL is:
+
+```text
+https://<your-project-id>.web.app/mcp
+```
+
+- **Claude.ai**: Settings > Connectors > Add custom connector, paste the URL, then sign in with Google on the
+  bridge's page.
+- **Claude Code**:
+
+  ```sh
+  claude mcp add --transport http imessage-fire-bridge https://<your-project-id>.web.app/mcp
+  ```
+
+  Then run `/mcp` in Claude Code, choose `imessage-fire-bridge`, and sign in with Google on the bridge's page.
+
+Any MCP client that supports remote servers with OAuth connects the same way.
+
+## Update to a new version
+
+From the repo root, get the new code and deploy it, then rebuild the Mac app:
+
+```sh
+git pull
+pnpm install --frozen-lockfile
+pnpm run deploy
+pnpm --dir packages/daemon run build:app --target prod
+```
+
+The rebuild stops the running app and starts the new one. macOS may take back permissions from a rebuilt app: open
+the bridge panel's **Permissions** tab and allow again any permission it lists (see step 14).
+
+If the menu shows **Needs attention: update the app**, the bridge is newer than the app: run the app build. If it shows
+**Needs attention: redeploy the bridge**, the app is newer than the bridge: run `pnpm run deploy`.
+
+## Cut off clients or regain access
 
 **Cut off every client at once.** Use either of these:
 
@@ -314,23 +350,3 @@ each AI client. Your messages and settings stay in Firestore.
 
 Deleting your user also cuts off every client, but it locks you out until you add the user again. Disabling is the
 safer choice.
-
-## 16. Connect an AI client
-
-Your connector URL is:
-
-```text
-https://<your-project-id>.web.app/mcp
-```
-
-- **Claude.ai**: Settings > Connectors > Add custom connector, paste the URL, then sign in with Google on the
-  bridge's page.
-- **Claude Code**:
-
-  ```sh
-  claude mcp add --transport http imessage-fire-bridge https://<your-project-id>.web.app/mcp
-  ```
-
-  Then run `/mcp` in Claude Code, choose `imessage-fire-bridge`, and sign in with Google on the bridge's page.
-
-Any MCP client that supports remote servers with OAuth connects the same way.

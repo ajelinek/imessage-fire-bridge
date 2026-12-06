@@ -13,14 +13,11 @@ import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } fro
 import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS, textHash } from '../src/api-contract.js';
 import { appRouter } from '../src/router.js';
 import {
-  clearCloudCopy,
-  clearOutbox,
-  collectionDocuments,
+  clearSendState,
   connectAsOwner,
   connectMcp,
   type Connection,
   connectWith,
-  deleteDocuments,
   freshAccessToken,
   outboxDocuments,
   ownerIdToken,
@@ -69,8 +66,8 @@ beforeAll(async () => {
   macApp = await connectWith(await ownerIdToken(), PUBLIC_BASE_URL, 'Mac app');
 });
 
-beforeEach(clearAll);
-afterAll(clearAll);
+beforeEach(clearSendState);
+afterAll(clearSendState);
 
 test('send_text to a phone number in any form queues it at once, normalized, and send_status shows it queued @TS001 @happyPath', async () => {
   // When the agent asks to send a text to a phone number written as people write it, with no requestId.
@@ -399,11 +396,5 @@ function watchLogs(): string[] {
     vi.restoreAllMocks();
   });
   return lines;
-}
-
-async function clearAll(): Promise<void> {
-  await clearOutbox();
-  await clearCloudCopy();
-  await deleteDocuments(await collectionDocuments('system'));
 }
 

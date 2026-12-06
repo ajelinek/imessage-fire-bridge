@@ -82,7 +82,7 @@ export function ownerSettingsOf(settings: DocumentSnapshot | undefined): OwnerSe
 }
 
 /** Every problem with these settings, in the settings' order: each value against its own rule, then each pair's. */
-export function settingsProblems(settings: Readonly<Record<Field, unknown>>): SettingsProblem[] {
+function settingsProblems(settings: Readonly<Record<Field, unknown>>): SettingsProblem[] {
   const invalid = new Set(FIELDS.filter((field) => !OWN_RULES[field](settings[field])));
   const crossed = PAIRS.filter(({ lower, upper }) => !invalid.has(lower) && !invalid.has(upper) && (settings[lower] as number) > (settings[upper] as number));
   for (const { checked } of crossed) invalid.add(checked);

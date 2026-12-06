@@ -42,7 +42,7 @@ type Changed<A> = { entries: StoredEntry[]; answer: A };
 // What stores nothing: a refusal, or undefined (an unknown id).
 type Unchanged = TrustedPersonRefusal | undefined;
 
-export function trustedUsersDocument(): DocumentReference {
+function trustedUsersDocument(): DocumentReference {
   return db.collection('system').doc('trustedUsers');
 }
 

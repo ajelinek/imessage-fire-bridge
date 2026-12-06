@@ -49,8 +49,8 @@ export const OSASCRIPT = '/usr/bin/osascript';
 export const IOREG = '/usr/sbin/ioreg';
 export const OPEN = '/usr/bin/open';
 /** How long a send waits for its row in chat.db before it counts as unmatched, and how often it looks (F013/F015 refine). */
-export const CONFIRM_GRACE_MS = 60_000;
-export const CONFIRM_POLL_MS = 2_000;
+const CONFIRM_GRACE_MS = 60_000;
+const CONFIRM_POLL_MS = 2_000;
 // A sent row's date may trail the send's start by this much (chat.db's own clock rounding).
 const SENT_SKEW_MS = 2_000;
 // The AppleScript forms (proved by the F000 spike): item 1 of argv is the text, item 2 the target. A participant

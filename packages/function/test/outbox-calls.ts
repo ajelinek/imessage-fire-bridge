@@ -16,7 +16,7 @@ export type Schedule = { sendAt?: string; timezone?: string };
 /** A queued request's text (QUEUED_TEXT unless given) and schedule. */
 export type QueueOptions = Schedule & { text?: string };
 
-export const QUEUED_TEXT = 'Running 10 min late, save me a seat';
+const QUEUED_TEXT = 'Running 10 min late, save me a seat';
 // How long a due request may take to be claimed, past its nextAttemptAt.
 const DUE_WAIT_MS = 5_000;
 

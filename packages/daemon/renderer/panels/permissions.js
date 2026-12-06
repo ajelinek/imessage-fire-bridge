@@ -10,7 +10,7 @@
 // announces a lost permission). Text is only ever set with textContent; its frame is the shell's (Popover.ui).
 (() => {
   const api = window.popover.permissions;
-  const { el, button, chip, stateView, timeElement } = Popover.ui;
+  const { el, button, chip, stateView, keepFocus, timeElement } = Popover.ui;
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M10 2.5 16 5v4.5c0 3.8-2.6 6.9-6 8-3.4-1.1-6-4.2-6-8V5z"/><path d="m7.5 10 1.8 1.8 3.2-3.6"/></svg>';
   // Each status's word and mark (a shape and a word, never colour alone).
   const MARKS = {
@@ -49,15 +49,12 @@
 
   function showSnapshot(panel, snapshot) {
     if (!panel.frame.show(snapshot)) return;
-    const focused = document.activeElement?.dataset?.focusKey;
     panel.note.hidden = !snapshot.rebuilt;
     const list = el('ul', 'panel-list');
     for (const permission of snapshot.permissions) if (PERMISSIONS[permission.id]) list.append(row(permission));
-    panel.frame.body.replaceChildren(list);
+    keepFocus(panel.frame.body, () => panel.frame.body.replaceChildren(list));
     panel.checked.replaceChildren(...(snapshot.checkedAt ? ['Checked ', timeElement(snapshot.checkedAt)] : ['Not checked yet']));
     panel.again.setAttribute('aria-disabled', String(snapshot.checking));
-    const again = focused && list.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
-    if (again) again.focus();
   }
 
   /** The rebuilt note, hidden until a snapshot says the app was rebuilt: a warning mark and its words. */

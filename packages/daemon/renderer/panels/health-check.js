@@ -14,7 +14,7 @@
 // textContent; its frame and sheet are the shell's (Popover.ui).
 (() => {
   const api = window.popover.healthCheck;
-  const { el, button, chip, stateView, timeElement, field, sheet, returnFocus } = Popover.ui;
+  const { el, button, chip, stateView, timeElement, field, sheet, keepFocus, returnFocus } = Popover.ui;
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M10 16.5s-6.5-3.7-6.5-8.4A3.4 3.4 0 0 1 10 6.3a3.4 3.4 0 0 1 6.5 1.8c0 4.7-6.5 8.4-6.5 8.4z"/><path d="M6 10h2l1-2 2 4 1-2h2"/></svg>';
   // Each step's name, and what the summary says a running step waits for.
   const STEPS = {
@@ -72,12 +72,9 @@
     panel.snapshot = snapshot;
     panel.run.setAttribute('aria-disabled', String(snapshot.running));
     panel.summary.replaceChildren(...summaryLines(snapshot));
-    const focused = document.activeElement?.dataset?.focusKey;
     const list = el('ul', 'panel-list hc-steps');
     snapshot.steps.forEach((step, index) => STEPS[step.id] && list.append(stepRow(panel, snapshot, step, index)));
-    panel.frame.body.replaceChildren(list);
-    const again = focused && list.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
-    if (again) again.focus();
+    keepFocus(panel.frame.body, () => panel.frame.body.replaceChildren(list));
     panel.sheet.refreshed();
   }
 

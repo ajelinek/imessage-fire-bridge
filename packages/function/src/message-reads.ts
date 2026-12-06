@@ -229,7 +229,7 @@ export function chatOf(snapshot: StoredDocument): Chat {
 }
 
 /** A chat's participants' names by handle, for naming a message's reactors. */
-export function participantNames(chat: Chat): Map<string, string | null> {
+function participantNames(chat: Chat): Map<string, string | null> {
   return new Map(chat.participants.map(({ handle, name }) => [handle, name]));
 }
 
@@ -237,7 +237,7 @@ export function participantNames(chat: Chat): Map<string, string | null> {
  * A message with its sender and reactors named (a reactor's name is the chat's participant name for their handle), and
  * whether its sender is trusted (F018: the owner, with no handle, never is).
  */
-export function messageOf(snapshot: StoredDocument, names: Map<string, string | null>, isTrusted: SenderCheck): Message {
+function messageOf(snapshot: StoredDocument, names: Map<string, string | null>, isTrusted: SenderCheck): Message {
   const message = snapshot.data() as StoredMessage;
   const unsent = message.retractedAt != null;
   const from = message.isFromMe ? OWNER : { handle: message.senderHandle ?? null, name: message.senderName ?? null, isMe: false };

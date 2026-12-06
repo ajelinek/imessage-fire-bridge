@@ -12,7 +12,7 @@ import { TRPCError } from '@trpc/server';
 import { afterAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { appRouter } from '../src/router.js';
-import { clearCloudCopy, clearOutbox, collectionDocuments, deleteDocuments, outboxDocuments, seedCloudCopy, writeSendSettings } from './support.js';
+import { clearSendState, outboxDocuments, seedCloudCopy, writeSendSettings } from './support.js';
 
 const TEXT = 'Running 10 min late, save me a seat';
 const PHONE = '+15551234567';
@@ -29,8 +29,8 @@ const ERRORED_ROW = { ...CLEAN_ROW, error: true } as const;
 const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
 const agent = appRouter.createCaller({ uid: 'owner', clientId: 'connector', macApp: false });
 
-beforeEach(clearAll);
-afterAll(clearAll);
+beforeEach(clearSendState);
+afterAll(clearSendState);
 
 test('the bridge speaks API 9 or later, and a request copies claimLeaseSeconds at create: 120 by default, else the settings\' @TS006', async () => {
   expect(API_VERSION).toBeGreaterThanOrEqual(9);
@@ -236,10 +236,4 @@ async function storedFields(requestId: string): Promise<Record<string, unknown>>
 async function storedTimeMs(requestId: string, field: string): Promise<number> {
   const value = (await storedFields(requestId))[field] as { timestampValue: string };
   return Date.parse(value.timestampValue);
-}
-
-async function clearAll(): Promise<void> {
-  await clearOutbox();
-  await clearCloudCopy();
-  await deleteDocuments(await collectionDocuments('system'));
 }
