@@ -3,7 +3,7 @@
 // keep cost bounded, and a sign-in on the emulator leaves only records those expiry policies cover.
 // F003 TSM005: the same configuration serves the Mac app's /firebase-token and its outbox read, and the deploy
 // grants the runtime service account the Token Creator role it signs those sign-ins with.
-// The deploy itself, real TTL deletion, the real Auth setting and the real grant are manual prod checks (spike/SETUP.md).
+// The deploy itself, real TTL deletion, the real Auth setting and the real grant are manual prod checks (docs/SETUP.md step 9).
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';

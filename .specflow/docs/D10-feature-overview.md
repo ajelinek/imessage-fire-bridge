@@ -362,7 +362,7 @@ The owner adjusts how the bridge behaves from the menu bar.
 
 ---
 
-### 🔵 F026 — Setup Guide and Deploy
+### 🟢 F026 — Setup Guide and Deploy
 
 A new owner follows one guide to create their Firebase project, deploy the bridge and build the Mac app.
 

@@ -1,0 +1,53 @@
+// F026: the owner docs (README.md and docs/SETUP.md) name only pnpm scripts that exist in the package they run in,
+// and the guide names the real signing secret, database id and connector path. Pure file reads: no emulator.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { REPO_ROOT } from '../scripts/package.mjs';
+import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
+
+const DOCS = ['README.md', 'docs/SETUP.md'];
+// pnpm's own commands, which the docs run directly and which are not package scripts.
+const PNPM_COMMANDS = new Set(['install', 'exec', 'dlx']);
+
+const read = (path: string): string => readFileSync(join(REPO_ROOT, path), 'utf8');
+const guide = (): string => read('docs/SETUP.md');
+
+/** Every pnpm invocation in a doc's code (inline spans and fenced blocks), as the package dir and script it runs. */
+function pnpmScripts(markdown: string): { dir: string; script: string }[] {
+  const code = [...markdown.matchAll(/```[^\n]*\n([\s\S]*?)```|`([^`\n]+)`/g)].map((match) => match[1] ?? match[2] ?? '');
+  const invocations = code.flatMap((text) => [...text.matchAll(/\bpnpm\s+(?:--dir\s+(\S+)\s+)?(?:run\s+)?([a-z][\w:-]*)/g)]);
+  return invocations
+    .map(([, dir = '.', script = '']) => ({ dir, script }))
+    .filter(({ script }) => !PNPM_COMMANDS.has(script));
+}
+
+test.each(DOCS)('every pnpm script %s names exists in the package it runs in', (doc) => {
+  const invocations = pnpmScripts(read(doc));
+  expect(invocations.length).toBeGreaterThan(0);
+  for (const { dir, script } of invocations) {
+    const { scripts } = JSON.parse(read(join(dir, 'package.json'))) as { scripts: Record<string, string> };
+    expect(Object.keys(scripts), `${doc}: pnpm ${dir === '.' ? '' : `--dir ${dir} `}run ${script}`).toContain(script);
+  }
+});
+
+test('the guide deploys with the one-command deploy and builds the Mac app for production', () => {
+  const scripts = pnpmScripts(guide()).map(({ dir, script }) => `${dir} ${script}`);
+  expect(scripts).toEqual(expect.arrayContaining(['. deploy', 'packages/daemon build:app']));
+  expect(guide()).toContain('build:app --target prod');
+});
+
+test('the guide names the real signing secret, database id and connector path', () => {
+  const secret = read('packages/function/src/index.ts').match(/defineSecret\('(\w+)'\)/)?.[1];
+  const mcpPath = read('packages/function/src/index.ts').match(/const mcpUrl = new URL\('(\/[\w-]+)', baseUrl\)/)?.[1];
+  const database = (JSON.parse(read('firebase.json')) as { firestore: { database: string }[] }).firestore[0]?.database;
+  expect([secret, mcpPath, database]).not.toContain(undefined);
+  expect(guide()).toContain(`firebase functions:secrets:set ${secret}`);
+  expect(guide()).toContain(`firebase firestore:databases:create ${database} `);
+  expect(guide()).toContain(`https://<your-project-id>.web.app${mcpPath}`);
+});
+
+test.each(DOCS)('%s uses placeholders, never the upstream project host, API key or app id', (doc) => {
+  const text = read(doc);
+  for (const upstream of [`${PROJECT_ID}.web.app`, WEB_CONFIG.authDomain, WEB_CONFIG.apiKey, WEB_CONFIG.appId]) expect(text).not.toContain(upstream);
+});

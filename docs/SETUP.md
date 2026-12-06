@@ -1,0 +1,328 @@
+# Set up iMessage Fire Bridge
+
+This guide takes you from nothing to a working bridge: your own Firebase project, the bridge deployed to it, the Mac
+app built from source and running, and an AI client connected. Follow the steps in order. Replace every placeholder
+in angle brackets with your own value:
+
+- `<your-project-id>`: the Firebase project id you choose in step 1
+- `<billing-account-id>`: your Google Cloud billing account
+- `<app-id>`: the web app id from step 5
+- `<project-number>`: your project's number (`gcloud projects describe <your-project-id> --format='value(projectNumber)'`)
+
+## 0. Before you start
+
+Read these two points first. They are repeated where they matter.
+
+- **Your messages are stored unencrypted in your own cloud.** The Mac app copies your Messages history into Firestore
+  in your own Google Cloud project. Google encrypts it at rest, but it is not end-to-end encrypted: anyone with access
+  to the project can read it.
+- **Run the Mac app on one Mac only.** The bridge works with one Mac: signing in a second Mac takes over from the
+  first, and two copies running at once could send the same text twice.
+
+You need:
+
+- A Mac signed in to Messages with your Apple account. This is the Mac that will run the app. It sends texts only
+  while it is awake and online. For SMS, your iPhone also needs to be on, with Text Message Forwarding turned on for
+  this Mac.
+- Node 22 and pnpm 10. The repo pins `pnpm@10.33.0`; `corepack enable` gives you that version.
+- The Firebase CLI (`firebase-tools`, tested with 15.18) and the Google Cloud CLI (`gcloud`). Neither is a project
+  dependency, so install them yourself.
+- A Google account with a billing account. The bridge needs the Blaze plan.
+
+Get the code and install its dependencies:
+
+```sh
+git clone <repository-url> imessage-fire-bridge
+cd imessage-fire-bridge
+corepack enable
+pnpm install --frozen-lockfile
+```
+
+Sign in both CLIs. The deploy uses your own user login for both.
+
+```sh
+firebase login
+gcloud auth login
+```
+
+## 1. Create the project on the Blaze plan
+
+```sh
+firebase projects:create <your-project-id> --display-name "iMessage Fire Bridge"
+gcloud billing accounts list
+gcloud billing projects link <your-project-id> --billing-account <billing-account-id>
+```
+
+Linking a billing account puts the project on Blaze.
+
+## 2. Enable the services
+
+```sh
+gcloud services enable firestore.googleapis.com cloudfunctions.googleapis.com \
+  cloudbuild.googleapis.com artifactregistry.googleapis.com run.googleapis.com \
+  eventarc.googleapis.com iamcredentials.googleapis.com identitytoolkit.googleapis.com \
+  secretmanager.googleapis.com firebasehosting.googleapis.com \
+  billingbudgets.googleapis.com cloudbilling.googleapis.com --project <your-project-id>
+```
+
+What each group is for:
+
+- Firestore: the database.
+- Cloud Functions, Cloud Build, Artifact Registry, Cloud Run and Eventarc: building and running the bridge function.
+- IAM Credentials: lets the function sign the Mac app's sign-in tokens without a key file.
+- Identity Toolkit: Firebase Authentication, and the deploy's sign-up lock.
+- Secret Manager: holds the signing secret from step 7.
+- Firebase Hosting: the bridge's public address, `https://<your-project-id>.web.app`.
+- Billing Budgets and Cloud Billing: the budget alert in step 8.
+
+## 3. Create the Enterprise database
+
+```sh
+firebase firestore:databases:create bridge --location us-central1 --edition enterprise --project <your-project-id>
+```
+
+- The database id must be `bridge`. The code and `firebase.json` both use that name.
+- Enterprise edition is what gives the bridge full-text search, and Enterprise requires a named database.
+- `us-central1` is where the function runs, so keep the database there too.
+
+## 4. Create the search and query indexes
+
+The deploy in step 9 leaves indexes out on purpose, so create them once now, on the new, empty database:
+
+```sh
+firebase deploy --only firestore:indexes --project <your-project-id>
+```
+
+This creates the indexes listed in `firestore.indexes.json`:
+
+- Text search on message text and on chat names.
+- Indexes for reading a thread, listing chats (all of them, or one person's), and finding sends by status and time.
+
+Run this once. Once the search indexes exist, running it again fails with an HTTP 409, because the CLI tries to
+recreate them. Index changes after that are made with `gcloud firestore indexes`.
+
+## 5. Register a web app and point the code at your project
+
+The bridge's sign-in page and the Mac app both use your project's web config. The web config is public by design
+(it ships in every Firebase web page), so it is not a secret.
+
+```sh
+firebase apps:create web "iMessage Fire Bridge" --project <your-project-id>
+firebase apps:sdkconfig WEB <app-id> --project <your-project-id>
+```
+
+`apps:create` prints the new app's id. Then edit `packages/function/src/web-config.ts`:
+
+- Set `PROJECT_ID` to `<your-project-id>`.
+- In `WEB_CONFIG`, replace `apiKey`, `authDomain`, `appId` and `messagingSenderId` with the values `apps:sdkconfig`
+  printed. Leave `projectId: PROJECT_ID` as it is.
+- Leave `BRIDGE_DATABASE_ID` as `bridge`.
+
+Then set your project as the default in `.firebaserc`:
+
+```json
+{ "projects": { "default": "<your-project-id>" } }
+```
+
+The deploy uses this default when you don't pass `--project`.
+
+These edits are only for your own deploy and Mac app. The repo's emulator tests (`pnpm test`) are pinned to the
+original values; see [Developers](../README.md#developers).
+
+## 6. Set up owner-only sign-in
+
+The bridge has one user: you. It treats any signed-in user as the owner, so the lock is that no one else can ever
+create an account. These steps are in the Firebase console, under your project:
+
+1. **Authentication > Get started.**
+2. **Sign-in method**: enable **Google** (the bridge's sign-in page signs in with Google only) and
+   **Email/Password** (only so the console can add your user in the next step).
+3. **Users > Add user**: enter the email of your Google account and a long random password that nobody keeps.
+   When you first sign in with Google, Firebase links Google to this user, because the email matches.
+
+Sign-up must be off, so no one else can create an account. The deploy in step 9 turns it off for you. The console
+setting is **Authentication > Settings > User actions > Enable create (sign-up)**; it should end up unchecked.
+
+`<your-project-id>.web.app` is an authorized sign-in domain by default, so there is nothing to add there.
+
+## 7. Set the signing secret
+
+The bridge signs every token it issues with `OAUTH_SIGNING_KEY`, kept in Secret Manager. Set it before the first
+deploy:
+
+```sh
+openssl rand -hex 32 | tr -d '\n' | firebase functions:secrets:set OAUTH_SIGNING_KEY --data-file=- --project <your-project-id>
+```
+
+The value goes straight from `openssl` into Secret Manager. It is never printed or written to disk.
+
+## 8. Set a $5 budget alert
+
+```sh
+gcloud billing budgets create --billing-project=<your-project-id> --billing-account=<billing-account-id> \
+  --display-name="iMessage Fire Bridge \$5" --budget-amount=5USD --filter-projects=projects/<your-project-id> \
+  --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0
+```
+
+- You get an email at 50%, 90% and 100% of $5 a month.
+- It is an alert, not a cap. Google does not stop spending when it fires.
+- If it fails with `USER_PROJECT_DENIED` right after step 2, wait a few minutes and run it again.
+
+The bridge is built to stay under $5 a month for one owner: the function scales to zero, and the deploy keeps only
+one day of old container images.
+
+## 9. Deploy the bridge
+
+From the repo root:
+
+```sh
+pnpm run deploy
+```
+
+Or name the project explicitly: `pnpm run deploy --project <your-project-id>`.
+
+The deploy does these steps, in this order:
+
+1. Writes `PUBLIC_URL=https://<your-project-id>.web.app` into `dist/function/.env.<your-project-id>`, only if that
+   file doesn't exist yet. Access tokens last 3600 seconds by default; add `ACCESS_TOKEN_TTL_SECONDS=<seconds>` to that
+   file to change it.
+2. Runs `firebase deploy --only functions,firestore:rules,hosting`. Before publishing, Firebase runs
+   `pnpm run package`, which builds the workspace and writes the function's source into `dist/function`. Firebase also
+   gives the function access to `OAUTH_SIGNING_KEY`.
+3. **Lets the bridge sign in the Mac app.** It grants the function's runtime service account,
+   `<project-number>-compute@developer.gserviceaccount.com`, the `roles/iam.serviceAccountTokenCreator` role on
+   itself. The bridge needs this to mint the sign-in token the Mac app reads your send queue with.
+4. Turns on Firestore TTL on `expireAt` for `oauthCodes` and `oauthClients` in the `bridge` database, so used sign-in
+   codes and abandoned client registrations delete themselves.
+5. Sets Artifact Registry to delete old function container images after 1 day
+   (`firebase functions:artifacts:setpolicy --days 1 --force`).
+6. Turns off sign-up in Firebase Authentication through the Identity Toolkit API (it reads your `gcloud` login for
+   this).
+
+When it finishes it prints `deploy: <your-project-id> is live at https://<your-project-id>.web.app`.
+
+Every step is safe to repeat, so you can run the deploy again at any time, for example after pulling new code. The
+first deploy takes longer while Cloud Build sets up, and the Firebase CLI may ask to enable an API it needs.
+
+## 10. Build and sign the Mac app
+
+```sh
+pnpm --dir packages/daemon run build:app --target prod
+```
+
+Don't add a `--` before `--target`; the build script rejects it.
+
+The build:
+
+- Compiles the app and packages it into `packages/daemon/out`. It prints the app's full path when it finishes, for
+  example `packages/daemon/out/iMessage Fire Bridge-darwin-arm64/iMessage Fire Bridge.app`.
+- Points the app at `https://<your-project-id>.web.app` (from `PROJECT_ID` in step 5).
+- Signs the app ad hoc. To sign with your own certificate instead, set `BRIDGE_SIGN_IDENTITY` to an identity from
+  `security find-identity -v -p codesigning`:
+
+  ```sh
+  BRIDGE_SIGN_IDENTITY='<identity>' pnpm --dir packages/daemon run build:app --target prod
+  ```
+
+- Installs a LaunchAgent at `~/Library/LaunchAgents/dev.imessage-fire-bridge.mac.plist` and starts the app.
+
+The app is called **iMessage Fire Bridge**. It lives in the menu bar only, with no Dock icon.
+
+To build without installing or starting anything, add `--no-install`. The LaunchAgent file is then written next to
+the app instead.
+
+Rebuilding is safe: the build stops the running app before it installs the new one.
+
+## 11. Grant macOS permissions
+
+Remember: run the app on one Mac only.
+
+Open **System Settings > Privacy & Security** and allow the app at the path the build printed:
+
+- **Full Disk Access**: needed to read your Messages database (`~/Library/Messages/chat.db`) and your contact names.
+- **Automation > Messages**: needed to send texts. macOS asks the first time the app sends.
+- **Accessibility**: only for the fallback send method. When a text to someone with no existing chat fails, the app
+  opens a new conversation in Messages and presses Return for you, which needs this permission. macOS may also ask to
+  let the app control System Events for this; allow it (**Privacy & Security > Automation**).
+
+After granting Full Disk Access, restart the app so it picks it up:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/dev.imessage-fire-bridge.mac
+```
+
+An ad hoc signed rebuild may get a new signature, so macOS may ask again or you may need to grant the permissions
+again after a rebuild.
+
+## 12. Start at login
+
+The LaunchAgent from step 10 starts the app every time you log in. It also restarts the app if it crashes.
+
+- **Quit** from the menu stops it until your next login.
+- To stop it from starting at login, remove the job:
+
+  ```sh
+  launchctl bootout gui/$(id -u)/dev.imessage-fire-bridge.mac
+  rm ~/Library/LaunchAgents/dev.imessage-fire-bridge.mac.plist
+  ```
+
+## 13. Sign in the Mac app
+
+1. Click the bridge icon in the menu bar. It shows **Signed out**.
+2. Choose **Sign In…**. The bridge's sign-in page opens in your browser, and the menu shows **Signing in…**.
+3. Sign in with Google, using the account you added in step 6.
+4. The menu shows **Linked** and **Bridge: <your-project-id>.web.app**.
+
+Once linked, the app starts copying your Messages history into Firestore, unencrypted, in your own project. The menu
+shows its progress.
+
+## 14. Check your setup
+
+<!-- F024 Permissions Check and F027 Health Check menu items go here -->
+
+The menu shows **Linked**. After step 16, ask your AI client to send you a test text.
+
+## 15. Cut off every client, or regain access
+
+**Cut off every client at once.** Use either of these:
+
+- **Disable your user**: Firebase console > Authentication > Users, then disable your user. Every client, the Mac app
+  included, loses access within one access-token lifetime (an hour by default), because each token refresh checks the
+  user. Enable the user again to restore access.
+- **Rotate the signing secret**: run the command from step 7 again to set a new value, then run `pnpm run deploy` so
+  the function picks it up. Every token the bridge has issued stops working, so every client, the Mac app included,
+  has to sign in again.
+
+**Cut off one client.** In the Mac app's menu, under **Connected Apps**, open the client and choose **Revoke…**.
+
+**Regain access if your user is deleted.** Sign-up stays off, so after a delete nobody can sign in. To get back in:
+
+1. Firebase console > Authentication > Users > Add user, with your Google email and a long random password nobody
+   keeps (as in step 6).
+2. Sign in with Google.
+
+The new user has a new id, so every client has to connect again: choose **Sign In…** in the Mac app, and reconnect
+each AI client. Your messages and settings stay in Firestore.
+
+Deleting your user also cuts off every client, but it locks you out until you add the user again. Disabling is the
+safer choice.
+
+## 16. Connect an AI client
+
+Your connector URL is:
+
+```text
+https://<your-project-id>.web.app/mcp
+```
+
+- **Claude.ai**: Settings > Connectors > Add custom connector, paste the URL, then sign in with Google on the
+  bridge's page.
+- **Claude Code**:
+
+  ```sh
+  claude mcp add --transport http imessage-fire-bridge https://<your-project-id>.web.app/mcp
+  ```
+
+  Then run `/mcp` in Claude Code, choose `imessage-fire-bridge`, and sign in with Google on the bridge's page.
+
+Any MCP client that supports remote servers with OAuth connects the same way.
