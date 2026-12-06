@@ -1,8 +1,10 @@
 // F014 TS001-TS005 (Mac side): a send to someone the owner has never texted still goes out. After the participant method
 // fails for a handle with no chat, the next attempt opens a new conversation (an imessage: or sms: URL) and presses
-// Return; a locked screen or missing Accessibility fails it with a reason the owner can act on; once a chat exists, the
-// chat method is used again. On the emulator bridge with a fixture Mac and the Messages stand-in (send-support.ts), so
-// no test runs the real osascript, ioreg, open or System Events.
+// Return once Messages is verified to show it; a locked screen or missing Accessibility fails it with a reason the owner
+// can act on, and a conversation that cannot be verified ends it unconfirmed; once a chat exists, the chat method is used
+// again. On the emulator bridge with a fixture Mac and the Messages stand-in (send-support.ts), so no test runs the real
+// osascript, ioreg, open or System Events.
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { IOREG, NEW_HANDLE, OPEN, OSASCRIPT, osascriptCalls, queueSend, sendArgs, sendStatus, statusReaches, STATUS_WAIT_MS, useSendSettings, withSendingApp, type OsascriptCall } from './send-support.js';
 
@@ -29,15 +31,18 @@ test('a new handle whose participant send fails is sent in a new conversation on
     // When a client queues a text to a handle the owner has never texted.
     const request = await queueSend(token, NEW_HANDLE);
 
-    // Then the second attempt checks the screen, opens a new iMessage conversation with the text, presses Return, and its
-    // row confirms it.
+    // Then the second attempt checks the screen, opens a new iMessage conversation with the text, verifies Messages shows
+    // it (the delay, handle and text only as argv after "--"), presses Return, and its row confirms it.
     const sent = await statusReaches(token, request.requestId, 'sent', RETRY_MS);
     expect(commands(messages.calls)).toEqual([OSASCRIPT, IOREG, OPEN, OSASCRIPT]);
     expect(openedUrls(messages.calls)).toEqual([`imessage:${NEW_HANDLE}?body=${encodeURIComponent(request.text)}`]);
     const [participant, pressReturn] = osascriptCalls(messages);
     expect(participant?.args.slice(3)).toEqual([request.text, NEW_HANDLE]);
+    expect(pressReturn?.args[2]).toBe('--');
+    expect(pressReturn?.args.slice(3)).toEqual([expect.stringMatching(/^\d+$/), NEW_HANDLE, request.text]);
     expect(pressReturn?.args[1]).toContain('keystroke return');
-    expect(pressReturn?.args.join('\n')).not.toContain(request.text);
+    expect(pressReturn?.args[1]).not.toContain(request.text);
+    expect(pressReturn?.args[1]).not.toContain(NEW_HANDLE);
     expect(sent).toMatchObject({
       reason: null,
       sentMessageGuid: messages.written[0]?.guid,
@@ -125,6 +130,34 @@ test('a press-return refused for want of Accessibility fails as accessibility_de
     // Then the new-conversation attempt fails, and the request waits to retry as accessibility_denied.
     const denied = await waitForAttempts(token, request.requestId, 2);
     expect(denied).toMatchObject({ status: 'retry_wait', reason: 'accessibility_denied', attempts: [{ method: 'participant' }, { n: 2, method: 'ui', result: 'error', error: 'osascript exit 1 (-1719)' }] });
+  }),
+);
+
+test('a new conversation Messages does not show as asked is never sent: no Return, unconfirmed as ui_unverified, no further attempt @errorPath', { timeout: 60_000 }, () =>
+  withSendingApp(async ({ messages, token }) => {
+    // Given small send settings, Messages failing the participant send, and its front window not showing the new
+    // conversation (another recipient, text or focus) when the verify-then-press script checks it.
+    await useSendSettings(SMALL);
+    messages.plan = ['fails'];
+    messages.frontWindow = 'other';
+
+    // When a client queues a text to a new handle.
+    const request = await queueSend(token, NEW_HANDLE);
+
+    // Then the new-conversation attempt presses nothing (no row), and the request ends unconfirmed as ui_unverified (the
+    // prefilled conversation is left open for the owner), with no next attempt.
+    const unconfirmed = await statusReaches(token, request.requestId, 'unconfirmed', RETRY_MS);
+    expect(unconfirmed).toMatchObject({
+      reason: 'ui_unverified',
+      nextAttemptAt: null,
+      attempts: [{ n: 1, method: 'participant', result: 'error' }, { n: 2, method: 'ui', result: 'error', error: 'osascript exit 1 (9001)' }],
+    });
+    expect(messages.written).toEqual([]);
+
+    // And nothing more is tried, by ui or any method.
+    await delay(SMALL.backoffMaxSeconds * 1_000 + 500);
+    expect(commands(messages.calls)).toEqual([OSASCRIPT, IOREG, OPEN, OSASCRIPT]);
+    expect((await sendStatus(token, request.requestId)).attempts).toHaveLength(2);
   }),
 );
 

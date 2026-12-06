@@ -113,7 +113,9 @@ needs you: a permission macOS took away, messages not syncing, or a send that fa
 
 From the menu you can also pause all sends, reset the cloud copy from your Mac's history, and turn on attachment
 captioning. Captioning describes photos and files with Claude, Codex, OpenCode or your own command, so your AI can
-search what an attachment shows. Only the description is stored; the file itself never reaches your bridge.
+search what an attachment shows. Only the description is stored; the file itself never reaches your bridge. The
+Claude, Codex and OpenCode presets get a private copy of the file, can only read it, and run in a macOS sandbox that
+keeps them out of your messages, mail, documents and keys.
 
 ## Developers
 

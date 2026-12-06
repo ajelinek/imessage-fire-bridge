@@ -3,6 +3,7 @@
 // tokens instead, with no browser. No MCP connection: the app asks for the bridge's base-URL audience, the one
 // /firebase-token accepts. The registration and tokens live only in the Keychain; discovery state stays in memory (it
 // is public metadata, and keeping it out leaves the item well inside security's line bound).
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   auth,
@@ -20,6 +21,9 @@ const APP_NAME = 'iMessage Fire Bridge for Mac';
 // A refresh opens no loopback, but the client only stays on the interactive (authorization-code) flow with a
 // redirect address; this one is never listened on, since a refresh fails instead of opening the browser.
 const UNUSED_REDIRECT_URL = 'http://127.0.0.1/callback';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
+// How the loopback answers a return that does not carry back its sign-in's state.
+const FOREIGN_CALLBACK_STATUS = 400;
 
 /** What the app keeps in its Keychain item. */
 type StoredCredential = { clientInformation?: StoredOAuthClientInformation; tokens?: StoredOAuthTokens };
@@ -133,14 +137,16 @@ async function refreshSession(options: RefreshOptions, stored: StoredCredential)
 
 async function signIn(options: SignInOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
   async function openLoggedBrowser(authorizationUrl: URL): Promise<void> {
+    if (!isBridgePage(authorizationUrl, options.baseUrl)) throw new Error(`refused to open a sign-in page outside the bridge: ${authorizationUrl.origin}`);
     // The URL carries the client id and PKCE challenge, so only its origin and path are logged.
     options.logger.info(`opening the browser for sign-in: ${authorizationUrl.origin}${authorizationUrl.pathname}`);
     await options.openBrowser(authorizationUrl);
   }
   const bridge = { serverUrl: options.baseUrl, fetchFn: options.fetch };
-  const loopback = await startLoopback(options.signInTimeoutMs);
+  const state = randomBytes(32).toString('base64url');
+  const loopback = await startLoopback(options.signInTimeoutMs, state);
   try {
-    const provider = new KeychainOAuthProvider({ ...options, openBrowser: openLoggedBrowser, redirectUrl: loopback.redirectUrl }, stored);
+    const provider = new KeychainOAuthProvider({ ...options, openBrowser: openLoggedBrowser, redirectUrl: loopback.redirectUrl, state }, stored);
     if ((await auth(provider, bridge)) === 'REDIRECT') {
       const callback = await loopback.callback;
       await loopback.close();
@@ -150,6 +156,11 @@ async function signIn(options: SignInOptions, stored: StoredCredential): Promise
   } finally {
     await loopback.close();
   }
+}
+
+/** Only https pages on the bridge's own origin open, or its own http origin when that is this Mac (the emulator build). */
+function isBridgePage(page: URL, baseUrl: URL): boolean {
+  return page.origin === baseUrl.origin && (page.protocol === 'https:' || LOOPBACK_HOSTS.has(page.hostname));
 }
 
 /**
@@ -188,7 +199,8 @@ function issuedTokens(provider: KeychainOAuthProvider): StoredOAuthTokens {
   return tokens;
 }
 
-type ProviderOptions = Omit<SignInOptions, 'signInTimeoutMs'> & { redirectUrl: string };
+/** `state`: the browser sign-in's OAuth state; a refresh, which never opens the browser, has none. */
+type ProviderOptions = Omit<SignInOptions, 'signInTimeoutMs'> & { redirectUrl: string; state?: string };
 
 class KeychainOAuthProvider implements OAuthClientProvider {
   private verifier = '';
@@ -201,6 +213,11 @@ class KeychainOAuthProvider implements OAuthClientProvider {
 
   get redirectUrl(): string {
     return this.options.redirectUrl;
+  }
+
+  // The client leaves an empty state out of the authorization URL.
+  state(): string {
+    return this.options.state ?? '';
   }
 
   get clientMetadata(): OAuthClientMetadata {
@@ -263,8 +280,9 @@ class KeychainOAuthProvider implements OAuthClientProvider {
 }
 
 // RFC 8252 loopback redirect on an OS-assigned port; the bridge accepts any port for 127.0.0.1. The callback
-// fails once the timeout passes without one (the owner never finished in the browser); close ends the wait.
-async function startLoopback(timeoutMs: number): Promise<Loopback> {
+// fails once the timeout passes without one (the owner never finished in the browser); close ends the wait. A return
+// without this sign-in's state (any page can send the browser here) is turned away and neither ends nor fails it.
+async function startLoopback(timeoutMs: number, state: string): Promise<Loopback> {
   let resolve: (callback: Callback) => void = () => {};
   let reject: (error: Error) => void = () => {};
   const callback = new Promise<Callback>((onCallback, onError) => {
@@ -278,6 +296,10 @@ async function startLoopback(timeoutMs: number): Promise<Loopback> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (url.pathname !== '/callback') {
       res.writeHead(404).end();
+      return;
+    }
+    if (url.searchParams.get('state') !== state) {
+      res.writeHead(FOREIGN_CALLBACK_STATUS, { 'content-type': 'text/plain', connection: 'close' }).end('This is not the sign-in in progress.');
       return;
     }
     const error = url.searchParams.get('error');

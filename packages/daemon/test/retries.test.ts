@@ -101,23 +101,41 @@ test('a send that fails every attempt ends failed, exhausted, after exactly its 
   }),
 );
 
-test('no sent row and a sent row with an error are retried like a Messages error @TS005 @errorPath', { timeout: 60_000 }, () =>
+test('a sent row with an error is retried like a Messages error @TS005 @errorPath', { timeout: 60_000 }, () =>
   withSendingApp(async ({ messages, token }) => {
-    // Given small send settings with every attempt as iMessage, and Messages writing nothing, then a row with a send
-    // error, then sending.
+    // Given small send settings with every attempt as iMessage, and Messages writing a row with a send error, then sending.
     await useSendSettings({ ...SMALL, imessageAttemptsBeforeSms: SMALL.maxAttempts });
-    messages.plan = ['writesNothing', 'sendsWithError', 'sends'];
+    messages.plan = ['sendsWithError', 'sends'];
 
     // When a client queues a text to Jane.
     const request = await queueSend(token, JANE);
 
-    // Then both failures are retried, and the third attempt sends it.
+    // Then the failure is retried, and the second attempt sends it.
     const sent = await statusReaches(token, request.requestId, 'sent', GRACE_MS + ALL_ATTEMPTS_MS);
     expect(sent.attempts).toMatchObject([
-      { n: 1, service: 'iMessage', result: 'no_match' },
-      { n: 2, service: 'iMessage', result: 'error', error: `Messages error ${SEND_ERROR}` },
-      { n: 3, service: 'iMessage', result: 'sent' },
+      { n: 1, service: 'iMessage', result: 'error', error: `Messages error ${SEND_ERROR}` },
+      { n: 2, service: 'iMessage', result: 'sent' },
     ]);
+  }),
+);
+
+test('a send osascript made with no sent row in the grace ends unconfirmed after that one send, never retried @TS005 @errorPath', { timeout: 60_000 }, () =>
+  withSendingApp(async ({ messages, token }) => {
+    // Given small send settings, and Messages taking the send but writing no row.
+    await useSendSettings(SMALL);
+    messages.behavior = 'writesNothing';
+
+    // When a client queues a text to Jane.
+    const request = await queueSend(token, JANE);
+
+    // Then it may have gone out: unconfirmed as no_match, with its one attempt and no next attempt.
+    const unconfirmed = await statusReaches(token, request.requestId, 'unconfirmed', GRACE_MS + STATUS_WAIT_MS);
+    expect(unconfirmed).toMatchObject({ reason: 'no_match', sentMessageGuid: null, nextAttemptAt: null, attempts: [{ n: 1, service: 'iMessage', method: 'chat', result: 'no_match' }] });
+
+    // And it is never sent again.
+    await delay(SMALL.backoffMaxSeconds * 1_000 + 500);
+    expect(osascriptCalls(messages)).toHaveLength(1);
+    expect(await sendStatus(token, request.requestId)).toMatchObject({ status: 'unconfirmed', attempts: [{ n: 1 }] });
   }),
 );
 

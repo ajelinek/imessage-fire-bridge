@@ -33,6 +33,7 @@ const PRELOAD = join(import.meta.dirname, '..', 'src', 'captioning-preload.cts')
 test.each([
   { preset: 'Claude', captioner: 'claude' },
   { preset: 'Codex', captioner: 'codex' },
+  { preset: 'OpenCode', captioner: 'opencode' },
 ] as const)(
   'the owner turns captioning on with $preset in the Captioning window, saved at once and kept across a restart @F008-TS002 @happyPath',
   { timeout: 60_000 },

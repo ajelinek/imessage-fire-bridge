@@ -121,7 +121,7 @@ The owner loads full history on first run and can wipe and reload the cloud copy
 
 Optionally, the Mac describes attachments in text so agents can find them, without uploading any file.
 
-- Captioning is off by default; the owner turns it on and picks a built-in preset (Claude or Codex) or a custom command, including a local model, from the menu bar
+- Captioning is off by default; the owner turns it on and picks a built-in preset (Claude, Codex or OpenCode) or a custom command, including a local model, from the menu bar
 - The caption is added to the message's text in the cloud copy; the file itself never leaves the Mac except to the captioner the owner chose
 - A message with attachments waits up to two minutes for its caption, then syncs without one if captioning fails or times out
 - Messages after it wait too, so the cloud copy stays in order and "since" reads never skip; this is the one case where a new text takes longer than seconds to appear

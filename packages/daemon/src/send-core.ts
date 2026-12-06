@@ -8,13 +8,14 @@
 // matched as RCS. F014: an SMS send to a handle with an SMS chat goes to that chat; a handle with no chat whose previous
 // attempt went as a participant (or in a new conversation) and failed is sent in a new conversation (ui): unless the
 // screen is locked, open shows an imessage: or sms: URL with the text and osascript presses Return in Messages through
-// System Events (Accessibility permission). Also the script's argument check, with its forced method. F015: a one-shot
-// look in chat.db for a request's sent row (findSentRow), a clean one before an errored one, for crash recovery. F024: the
-// AppleScript error number's parsing is shared with the permissions check's Automation probe. Nothing here logs.
+// System Events (Accessibility permission) once it has verified Messages shows that conversation. Also the script's
+// argument check, with its forced method. F015: a one-shot look in chat.db for a request's sent row (findSentRow), a
+// clean one before an errored one, for crash recovery. F024: the AppleScript error number's parsing is shared with the
+// permissions check's Automation probe. Nothing here logs.
 import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { normalizeRecipient, textHash, type Recipient, type SendService } from '../../function/src/api-contract.js';
+import { normalizedSendText, normalizeRecipient, textHash, type Recipient, type SendService } from '../../function/src/api-contract.js';
 import type { ChatDb, ChatDbRow } from './chat-db.js';
 import type { RunProcess } from './keychain.js';
 import { rowBody } from './sync-payload.js';
@@ -29,8 +30,11 @@ export type SendMethod = 'chat' | 'participant' | 'ui';
  * handle the service, iMessage unless SMS (F013).
  */
 export type SendTarget = { method: SendMethod; target: string; service?: SendService };
-/** Why a new-conversation send (F014) did not run, for the owner to fix: the screen is locked, or Accessibility is off. */
-export type SendFailureReason = 'screen_locked' | 'accessibility_denied';
+/**
+ * Why a new-conversation send (F014) did not run: the screen is locked, Accessibility is off, or Messages' front window
+ * could not be verified as that conversation, so Return was not pressed (ui_unverified).
+ */
+export type SendFailureReason = 'screen_locked' | 'accessibility_denied' | 'ui_unverified';
 /**
  * What osascript made of a send: done, or failed with a short note that quotes nothing of the send, and for a
  * new-conversation send that could not run, why.
@@ -65,12 +69,47 @@ const participantScript = (service: SendService) => `on run argv
   end tell
 end run`;
 const PARTICIPANT_SCRIPTS: Record<SendService, string> = { iMessage: participantScript('iMessage'), SMS: participantScript('SMS') };
-// The press-return form (F014): item 1 of argv is how long to wait, in seconds, for the conversation open showed.
-const PRESS_RETURN_SCRIPT = `on run argv
-  delay (item 1 of argv as number)
+// The verify-then-press form: argv is the wait in seconds for the conversation open showed, the handle and the text.
+// Return is pressed only when Messages is frontmost and its front window holds a focused element whose value is exactly
+// the text and another element naming the handle; anything else, or any error but Accessibility's, raises
+// UNVERIFIED_ERROR_NUMBER, pressing nothing.
+const UNVERIFIED_ERROR_NUMBER = '9001';
+const VERIFY_THEN_PRESS_SCRIPT = `on run argv
+  delay ((item 1 of argv) as number)
   tell application "Messages" to activate
+  try
+    set verified to my conversationShown(item 2 of argv, item 3 of argv)
+  on error errorMessage number errorNumber
+    if errorNumber is -25211 or errorMessage contains "assistive access" then error errorMessage number errorNumber
+    set verified to false
+  end try
+  if not verified then error "The new conversation could not be verified." number ${UNVERIFIED_ERROR_NUMBER}
   tell application "System Events" to keystroke return
-end run`;
+end run
+
+on conversationShown(wantedHandle, wantedText)
+  set composeFound to false
+  set recipientFound to false
+  tell application "System Events" to tell process "Messages"
+    if not frontmost then return false
+    repeat with anElement in (entire contents of front window)
+      set isFocused to false
+      try
+        set isFocused to (value of attribute "AXFocused" of anElement) is true
+      end try
+      try
+        if isFocused then
+          considering case
+            if (value of anElement as text) is wantedText then set composeFound to true
+          end considering
+        else if ((value of anElement as text) & " " & (name of anElement as text) & " " & (description of anElement as text)) contains wantedHandle then
+          set recipientFound to true
+        end if
+      end try
+    end repeat
+  end tell
+  return composeFound and recipientFound
+end conversationShown`;
 const PRESS_RETURN_DELAY_SECONDS = '3';
 // The console session's registry entry as a plist; its CGSSessionScreenIsLocked key is true while the screen is locked
 // (absent otherwise).
@@ -148,16 +187,26 @@ export async function sendViaMessages(run: RunProcess, { method, target, service
 
 /**
  * A new-conversation send (F014), each step through the runner, argv only: nothing while the screen is locked
- * (screen_locked); else open shows the conversation by its URL, and osascript presses Return in Messages after a delay
- * (its only argv, after "--"); System Events refusing the keystroke is accessibility_denied.
+ * (screen_locked); else open shows the conversation by its URL, with the normalized text (normalizedSendText), and
+ * osascript, after a delay, presses Return only once Messages is verified to show that conversation (the delay, handle
+ * and text its argv after "--"), else ui_unverified; System Events refusing it is accessibility_denied.
  */
 async function sendInNewConversation(run: RunProcess, service: SendService, handle: string, text: string): Promise<SendResult> {
   if (await screenLocked(run)) return { ok: false, error: 'screen locked', reason: 'screen_locked' };
-  const opened = await runChecked(run, OPEN, [newConversationUrl(service, handle, text)]);
+  const shownText = normalizedSendText(text);
+  const opened = await runChecked(run, OPEN, [newConversationUrl(service, handle, shownText)]);
   if (opened.failure !== undefined) return { ok: false, error: opened.failure.error };
-  const { failure } = await runChecked(run, OSASCRIPT, ['-e', PRESS_RETURN_SCRIPT, '--', PRESS_RETURN_DELAY_SECONDS]);
+  const { failure } = await runChecked(run, OSASCRIPT, ['-e', VERIFY_THEN_PRESS_SCRIPT, '--', PRESS_RETURN_DELAY_SECONDS, handle, shownText]);
   if (failure === undefined) return { ok: true };
-  return failure.noAssistiveAccess ? { ok: false, error: failure.error, reason: 'accessibility_denied' } : { ok: false, error: failure.error };
+  const reason = pressFailureReason(failure);
+  return reason === undefined ? { ok: false, error: failure.error } : { ok: false, error: failure.error, reason };
+}
+
+// Why the verify-then-press script failed, when it is one the owner can act on: Accessibility off, or the conversation
+// not verified (Return not pressed).
+function pressFailureReason({ errorNumber, noAssistiveAccess }: { errorNumber?: string; noAssistiveAccess: boolean }): SendFailureReason | undefined {
+  if (noAssistiveAccess) return 'accessibility_denied';
+  return errorNumber === UNVERIFIED_ERROR_NUMBER ? 'ui_unverified' : undefined;
 }
 
 // Whether ioreg says the console session's screen is locked. An answer that cannot be read (ioreg failed, or no such
@@ -172,14 +221,16 @@ async function screenLocked(run: RunProcess): Promise<boolean> {
 }
 
 // Runs the command; a failure is a short note naming only its exit status and, for osascript, its AppleScript error
-// number (never its argv or output), and whether it is System Events refusing for want of Accessibility permission.
-async function runChecked(run: RunProcess, command: string, args: string[]): Promise<{ failure?: { error: string; noAssistiveAccess: boolean } }> {
+// number (never its argv or output), with that number and whether it is System Events refusing for want of
+// Accessibility permission.
+async function runChecked(run: RunProcess, command: string, args: string[]): Promise<{ failure?: { error: string; errorNumber?: string; noAssistiveAccess: boolean } }> {
   const name = basename(command);
   try {
     const { status, stderr } = await run(command, args, '');
     if (status === 0) return {};
     const { errorNumber, noAssistiveAccess } = command === OSASCRIPT ? appleScriptError(stderr) : { noAssistiveAccess: false };
-    return { failure: { error: `${name} exit ${status ?? '-'}${errorNumber === undefined ? '' : ` (${errorNumber})`}`, noAssistiveAccess } };
+    if (errorNumber === undefined) return { failure: { error: `${name} exit ${status ?? '-'}`, noAssistiveAccess } };
+    return { failure: { error: `${name} exit ${status ?? '-'} (${errorNumber})`, errorNumber, noAssistiveAccess } };
   } catch (error) {
     return { failure: { error: `${name} did not run: ${String((error as { code?: unknown }).code ?? 'error')}`, noAssistiveAccess: false } };
   }

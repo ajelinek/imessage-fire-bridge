@@ -1,6 +1,6 @@
 // The owner's attachment captioning choice (F008), kept on this Mac in its own file in the app's data folder
 // (captioning.json, written readable by the owner only), as the rebuild schedule is (rebuild-schedule.ts): which
-// captioner runs, Off (the default, also for a missing, unreadable or invalid file), the Claude or Codex preset, or the
+// captioner runs, Off (the default, also for a missing, unreadable or invalid file), the Claude, Codex or OpenCode preset, or the
 // owner's own command (Custom), with that command. A choice is checked here, wherever it comes from (main checks the
 // Captioning window's every save through it): Custom needs a command that is not blank, at most
 // MAX_CUSTOM_COMMAND_LENGTH long and free of NUL characters. The command stays on this Mac: it is never sent to the
@@ -21,7 +21,7 @@ export type ChoiceResult = { saved: true } | { saved: false; refusal: ChoiceRefu
 export const CAPTIONING_FILE = 'captioning.json';
 /** The longest custom command the owner can save, in UTF-16 code units. */
 export const MAX_CUSTOM_COMMAND_LENGTH = 4_000;
-const CAPTIONERS = ['off', 'claude', 'codex', 'custom'] as const;
+const CAPTIONERS = ['off', 'claude', 'codex', 'opencode', 'custom'] as const;
 /** The choice with nothing saved: Off. */
 export const CAPTIONING_OFF: CaptioningChoice = { captioner: 'off' };
 // Only the owner can read or write the file: it may hold the owner's command.

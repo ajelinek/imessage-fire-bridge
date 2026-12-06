@@ -2,16 +2,17 @@
 // (window.Popover.addPanel) and uses only its own section and its own preload API (window.popover.sendHistory), whose one
 // intent is refresh (Try Again). Read-only: it shows each snapshot main sends, the bridge's most recent sends newest
 // first, one row per send: recipient, text, a status chip (a shape and a word, never colour alone), when it was created
-// (or, scheduled, when it goes) and "by" the app that requested it, the name the Connected apps menu shows; a failed or
-// retrying send adds its reason line and a scan cue. Details discloses the send's trace in place: its times, the app
-// (with its full id, as the menu names it) and each attempt (number, time, service, method, outcome; never a body). The
-// heading counts the sends and sums up the failures. The list's frame, states, rows and open-status chips are the
-// shell's shared parts (Popover.ui); this adds only what is history's own. Untrusted text (recipients, messages, app
-// names, reasons) is only ever set with textContent. F023: while the owner can see a failure in the list (the window
-// visible, its tab selected, a loaded list holding one), it tells main, through its seen intent, the newest failure's
-// time, which clears the menu bar's failed-send badge; checked after each loaded list, on the window's visibility change
-// and when its tab is selected (its own section's hidden attribute). The failed mark is the shell's panel-mark-failed;
-// F027: the delivered dot and the cancelled dash are the shell's panel-mark-passed and panel-mark-skipped.
+// (or, scheduled, when it goes) and "by" the app that requested it, the name the Connected apps menu shows; a failed,
+// unconfirmed (it may have been sent) or retrying send adds its reason line and a scan cue. Details discloses the
+// send's trace in place: its times, the app (with its full id, as the menu names it) and each attempt (number, time,
+// service, method, outcome; never a body). The heading counts the sends and sums up the failures. The list's frame,
+// states, rows and open-status chips are the shell's shared parts (Popover.ui); this adds only what is history's own.
+// Untrusted text (recipients, messages, app names, reasons) is only ever set with textContent. F023: while the owner
+// can see a failure in the list (the window visible, its tab selected, a loaded list holding one), it tells main,
+// through its seen intent, the newest failure's time, which clears the menu bar's failed-send badge; checked after each
+// loaded list, on the window's visibility change and when its tab is selected (its own section's hidden attribute). The
+// failed mark is the shell's panel-mark-failed; F027: the delivered dot and the cancelled dash are the shell's
+// panel-mark-passed and panel-mark-skipped.
 (() => {
   const api = window.popover.sendHistory;
   const { el, button, recipientLabel, recipientLine, appLabel, textLine, formatTime, shortTime, fullTime, timeElement } = Popover.ui;
@@ -22,11 +23,15 @@
     sent: ['Sent', 'sh-mark-sent'],
     delivered: ['Delivered', 'panel-mark-passed'],
     failed: ['Failed', 'panel-mark-failed'],
+    unconfirmed: ['Unconfirmed', 'panel-mark-failed'],
     cancelled: ['Cancelled', 'panel-mark-skipped'],
   };
-  // A failed or retrying row's scan cue and reason line.
+  // The statuses shown as failures (highlighted, summed up, and acknowledged for the badge).
+  const FAILURES = new Set(['failed', 'unconfirmed']);
+  // A failed, unconfirmed or retrying row's scan cue and reason line.
   const ATTENTION = {
     failed: { rowClass: 'sh-row-failed', reasonClass: 'panel-reason sh-reason-failed', reason: (reason) => (reason ? `Failed: ${reason}` : 'Failed') },
+    unconfirmed: { rowClass: 'sh-row-failed', reasonClass: 'panel-reason sh-reason-failed', reason: () => 'May have been sent; check Messages' },
     retry_wait: { rowClass: 'sh-row-retrying', reasonClass: 'panel-reason', reason: (reason) => (reason ? `Retrying · last try: ${reason}` : 'Retrying') },
   };
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M3.5 10a6.5 6.5 0 1 0 1.9-4.6"/><path d="M3 3.2v3h3"/><path d="M10 6.5V10l2.5 1.5"/></svg>';
@@ -69,7 +74,7 @@
 
   /** The newest failure's time as the bridge wrote it (its updatedAt, else its createdAt); undefined with none. */
   function newestFailure(sends) {
-    const times = sends.filter(({ status }) => status === 'failed').map((send) => send.updatedAt ?? send.createdAt).filter(Boolean);
+    const times = sends.filter(({ status }) => FAILURES.has(status)).map((send) => send.updatedAt ?? send.createdAt).filter(Boolean);
     return times.reduce((newest, at) => (newest === undefined || Date.parse(at) > Date.parse(newest) ? at : newest), undefined);
   }
 
@@ -82,12 +87,15 @@
     void api.seen({ through: panel.newestFailed });
   }
 
-  /** The heading's failure summary, e.g. " · 2 failed, 1 retrying"; '' with neither. */
+  /** The heading's failure summary, e.g. " · 2 failed, 1 unconfirmed, 1 retrying"; '' with none. */
   function failureSummary(sends) {
-    const failed = sends.filter(({ status }) => status === 'failed').length;
-    const retrying = sends.filter(({ status }) => status === 'retry_wait').length;
-    const parts = [failed > 0 ? `${failed} failed` : '', retrying > 0 ? `${retrying} retrying` : ''].filter(Boolean);
-    return parts.length > 0 ? ` · ${parts.join(', ')}` : '';
+    const parts = [
+      ['failed', 'failed'],
+      ['unconfirmed', 'unconfirmed'],
+      ['retry_wait', 'retrying'],
+    ].map(([status, word]) => [sends.filter((send) => send.status === status).length, word]);
+    const shown = parts.filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`);
+    return shown.length > 0 ? ` · ${shown.join(', ')}` : '';
   }
 
   function row(panel, send) {
@@ -118,7 +126,7 @@
   function metaLine(send, status) {
     const meta = el('p', 'panel-muted panel-meta');
     const statusChip = chip(status);
-    if (send.status === 'failed') statusChip.classList.add('sh-chip-failed');
+    if (FAILURES.has(send.status)) statusChip.classList.add('sh-chip-failed');
     const app = el('span', 'sh-app', appLabel(send.requestedBy));
     app.title = send.requestedBy.id;
     meta.append(statusChip, ' · ', whenOf(send), ' · by ', app);

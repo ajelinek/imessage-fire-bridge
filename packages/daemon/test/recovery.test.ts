@@ -3,10 +3,10 @@
 // stopped mid-send (claimed and marked sending here with the app's own token while it is not running, as the crashed app
 // would have) is recovered once its lease ends. A claimed one was never sent, so it goes back to the queue whatever
 // chat.db holds. For a sending one the app looks in chat.db first, from when it began sending by its own clock, so a text
-// already sent is recorded sent and never sent again, and one with no row (or an errored one) becomes a failed attempt
-// that retries under F013, even when the app's view of a request it was sending itself is still the claimed one. A
-// recovery that fails is tried again later. The bridge's lease is short (3 s, past the 2 s
-// grace) and its backoff 1 s doubling to 2 s.
+// already sent is recorded sent and never sent again, one with no row ends unconfirmed (it may have gone out), never
+// sent again, and one with an errored row becomes a failed attempt that retries under F013, even when the app's view of
+// a request it was sending itself is still the claimed one. A recovery that fails is tried again later. The bridge's
+// lease is short (3 s, past the 2 s grace) and its backoff 1 s doubling to 2 s.
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, test, vi } from 'vitest';
@@ -105,10 +105,10 @@ test.each([
   }),
 );
 
-test('a sending text with no row is not recovered before its lease ends; then it fails as no_match and is retried @TS003 @errorPath', { timeout: 60_000 }, () =>
+test('a sending text with no row is not recovered before its lease ends; then it ends unconfirmed and is never sent again @TS003 @errorPath', { timeout: 60_000 }, () =>
   withSendingApp(async (sending) => {
     // Given the app stopped while sending a text that never reached chat.db.
-    const { jane, messages, token } = sending;
+    const { messages, token } = sending;
     const request = await leftBehind(sending, 'sending');
 
     // When the app starts again.
@@ -118,18 +118,14 @@ test('a sending text with no row is not recovered before its lease ends; then it
       expect(await sendStatus(token, request.requestId)).toMatchObject({ status: 'sending', attempts: [] });
       expect(messages.calls).toEqual([]);
 
-      // And after it, a no_match attempt puts it in retry_wait, and the retry sends it normally, once.
-      const sent = await statusReaches(token, request.requestId, 'sent', RECOVERED_WAIT_MS);
-      expect(restarted.logs).toContain(`send recovered: requestId=${request.requestId} status=retry_wait`);
-      expect(sent).toMatchObject({
-        sentMessageGuid: messages.written[0]?.guid,
-        attempts: [
-          { n: 1, service: 'iMessage', method: 'chat', result: 'no_match' },
-          { n: 2, service: 'iMessage', method: 'chat', result: 'sent' },
-        ],
-      });
-      expect(sendArgs(messages)).toEqual([[request.text, jane.guid]]);
-      expect(messages.calls[0]?.at).toBeGreaterThanOrEqual(request.leftAt + LEASE_MS);
+      // And after it, it may have gone out: a no_match attempt ends it unconfirmed, with no next attempt.
+      const unconfirmed = await statusReaches(token, request.requestId, 'unconfirmed', RECOVERED_WAIT_MS);
+      expect(unconfirmed).toMatchObject({ reason: 'no_match', nextAttemptAt: null, attempts: [{ n: 1, service: 'iMessage', method: 'chat', result: 'no_match' }] });
+      await vi.waitFor(() => expect(restarted.logs).toContain(`send recovered: requestId=${request.requestId} status=unconfirmed`), { interval: 50 });
+
+      // And Messages is never asked to send it.
+      await delay(SETTINGS.backoffMaxSeconds * 1_000 + 500);
+      expect(messages.calls).toEqual([]);
     });
   }),
 );

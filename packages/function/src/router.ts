@@ -279,7 +279,8 @@ const sendMethod = z.enum(['chat', 'participant', 'ui']);
 // A claimed request the Mac app is about to send (F015: by this method, from this time by its own clock, epoch ms, both
 // kept while it is sending).
 const markSendingInput = sendRequestInput.extend({ method: sendMethod.optional(), startedAt: time.optional() });
-// One attempt the Mac app made, and what it made of the request: sent as its Messages ID, or failed for a reason.
+// One attempt the Mac app made, and what it made of the request: sent as its Messages ID, or failed (to retry) or
+// unconfirmed (it may have gone out; never retried) for a reason.
 const recordAttemptInput = sendRequestInput
   .extend({
     attempt: z.object({
@@ -289,7 +290,7 @@ const recordAttemptInput = sendRequestInput
       result: z.enum(['sent', 'error', 'no_match', 'rejected']),
       error: note.optional(),
     }),
-    outcome: z.enum(['sent', 'failed']),
+    outcome: z.enum(['sent', 'failed', 'unconfirmed']),
     sentMessageGuid: documentId.optional(),
     reason: note.optional(),
   })

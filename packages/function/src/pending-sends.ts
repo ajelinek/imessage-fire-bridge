@@ -58,7 +58,7 @@ type PendingSend = {
 /** A page of the open requests, oldest due first, and whether more are open. */
 export type PendingSends = { sends: PendingSend[]; hasMore: boolean };
 /** Why an edit or cancel was refused: the request's status does not allow it, or (an edit's) new recipient cannot be sent to. */
-type RefusalReason = 'already_sending' | 'waiting_to_retry' | 'already_sent' | 'already_failed' | 'already_cancelled' | RecipientFailure;
+type RefusalReason = 'already_sending' | 'waiting_to_retry' | 'already_sent' | 'already_failed' | 'maybe_sent' | 'already_cancelled' | RecipientFailure;
 /** A refused edit or cancel: nothing changed. */
 export type Refusal = { changed: false; requestId: string; status: OutboxStatus; reason: RefusalReason; message: string };
 export type EditAnswer = { changed: true; send: PendingSend } | Refusal;
@@ -78,6 +78,7 @@ const STATUS_REASONS: Readonly<Record<ClosedStatus, RefusalReason>> = {
   sent: 'already_sent',
   delivered: 'already_sent',
   failed: 'already_failed',
+  unconfirmed: 'maybe_sent',
   cancelled: 'already_cancelled',
 };
 // Each refusal's message: the action, the cause and, where there is one, what to do instead; never any input.
@@ -87,6 +88,7 @@ const MESSAGES: Readonly<Record<Action, Readonly<Partial<Record<RefusalReason, s
     waiting_to_retry: 'This send can’t be edited while it waits to retry. Cancel it and send a new one instead.',
     already_sent: 'This send can’t be edited: it was already sent.',
     already_failed: 'This send can’t be edited: it failed. Send a new one instead.',
+    maybe_sent: 'This send can’t be edited: it may have been sent. Check Messages before sending it again.',
     already_cancelled: 'This send can’t be edited: it was cancelled. Send a new one instead.',
     invalid_recipient: 'This send wasn’t edited: that recipient isn’t a valid phone number, email or chat.',
     chat_not_found: 'This send wasn’t edited: that chat isn’t in the cloud copy.',
@@ -95,6 +97,7 @@ const MESSAGES: Readonly<Record<Action, Readonly<Partial<Record<RefusalReason, s
     already_sending: 'This send can’t be cancelled: the Mac is sending it now.',
     already_sent: 'This send can’t be cancelled: it was already sent.',
     already_failed: 'This send can’t be cancelled: it already failed.',
+    maybe_sent: 'This send can’t be cancelled: it may have been sent. Check Messages.',
     already_cancelled: 'This send can’t be cancelled: it was already cancelled.',
   },
 };

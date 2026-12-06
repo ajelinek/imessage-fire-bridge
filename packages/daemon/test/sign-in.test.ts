@@ -4,6 +4,7 @@
 // "Launching the app" starts its core in-process on a dedicated test keychain, with a test browser opener
 // standing in for the browser: the test loads the consent page, signs the owner in, and follows the redirect
 // back to the app.
+import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, test, vi } from 'vitest';
 import { clientRecords, EMULATOR_OWNER_UID, ownerIdToken, PUBLIC_BASE_URL } from '../../function/test/support.js';
 import {
@@ -27,6 +28,9 @@ import {
 
 // Long enough for "Sign In…" to read the Keychain, rediscover the bridge and open the browser.
 const REOPEN_WAIT_MS = 5_000;
+// How the app's return address answers a return that does not carry its sign-in's state.
+const FORGED_RETURN_STATUS = 400;
+const AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
 
 test('on first launch the owner signs in once in the browser and the app becomes linked @TS001 @happyPath', async () => {
   // Given: the bridge on the emulator suite, the owner's account, the same API version, an empty Keychain.
@@ -181,6 +185,57 @@ test('a first sign-in the owner finishes whose link then gets a server error ret
     { fetch: bridge.fetch, retryDelayMs: OUTAGE_RETRY_MS },
   );
 });
+
+test('a return to the app that does not carry back its sign-in state leaves the sign-in waiting, and the owner then links @TS001 @errorPath', async () => {
+  // Given: the bridge on the emulator suite, the owner's account, an empty Keychain, and the app launched and signing in.
+  const idToken = await ownerIdToken();
+  await withLaunchedApp(async ({ app, browser }) => {
+    const launched = app.start();
+    const consentUrl = await browser.firstOpen;
+    expect(consentUrl.searchParams.get('state')).toEqual(expect.any(String));
+    const returnAddress = consentUrl.searchParams.get('redirect_uri') ?? '';
+
+    // When another page sends the browser to the app's return address without this sign-in's state, or with another.
+    const forged: Record<string, string>[] = [{ error: 'access_denied' }, { error: 'access_denied', state: 'not-this-sign-in' }, { code: 'forged', state: 'not-this-sign-in' }];
+    for (const params of forged) {
+      // Then the return address turns it away, and the app is still signing in.
+      expect((await fetch(withParams(returnAddress, params))).status).toBe(FORGED_RETURN_STATUS);
+      expect(menuShown(app).lines[0]).toBe('Signing in…');
+    }
+
+    // When the owner signs in with Google and approves the app; then the menu shows "Linked".
+    await approveOnConsentPage(await (await fetch(consentUrl)).text(), idToken);
+    await launched;
+    expect(menuShown(app).lines[0]).toBe('Linked');
+  });
+});
+
+test('a sign-in page the bridge names on another origin is refused without opening the browser @TS001 @errorPath', async () => {
+  // Given: the bridge on the emulator suite, whose metadata names a sign-in page on another origin, and an empty Keychain.
+  await withLaunchedApp(
+    async ({ app, browser }) => {
+      // When the owner launches the app; then the sign-in fails, and the browser was never opened.
+      await expect(app.start()).rejects.toThrow('refused to open a sign-in page outside the bridge');
+      expect(browser.opened).toEqual([]);
+    },
+    { fetch: bridgeNamingSignInPage('https://elsewhere.example/authorize'), signInTimeoutMs: UNFINISHED_SIGN_IN_TIMEOUT_MS },
+  );
+});
+
+/** The bridge's fetch, with its authorization-server metadata naming this sign-in page instead of its own. */
+function bridgeNamingSignInPage(authorizationEndpoint: string): FetchLike {
+  return async (url, init) => {
+    const response = await fetch(url, init);
+    if (!new URL(url).pathname.startsWith(AUTHORIZATION_SERVER_METADATA_PATH) || !response.ok) return response;
+    return Response.json({ ...((await response.json()) as object), authorization_endpoint: authorizationEndpoint });
+  };
+}
+
+function withParams(address: string, params: Record<string, string>): URL {
+  const url = new URL(address);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return url;
+}
 
 /** The second page the app asked the browser to open, once it has. */
 function secondOpen(browser: LaunchedApp['browser']): Promise<URL> {

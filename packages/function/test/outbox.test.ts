@@ -186,6 +186,26 @@ test('the Mac app records a failed attempt with its reason @TS004 @errorPath', a
   });
 });
 
+test('an unconfirmed attempt ends the request unconfirmed with its reason, never claimed again @TS004 @errorPath', async () => {
+  // Given a request the Mac app is sending.
+  const requestId = await sendingRequest();
+
+  // When it records an attempt osascript made but no row confirmed, without a reason and then with one.
+  const attempt = { ...ATTEMPT, result: 'no_match' };
+  expect(await macCall('outbox.recordAttempt', { requestId, attempt, outcome: 'unconfirmed' })).toMatchObject({ status: 400 });
+  expect(await macCall('outbox.recordAttempt', { requestId, attempt, outcome: 'unconfirmed', reason: 'no_match' })).toMatchObject({ status: 200, data: { status: 'unconfirmed' } });
+
+  // Then it may have gone out: unconfirmed for that reason, with its attempt, no next attempt, and no claim takes it.
+  expect(await statusOf(requestId)).toMatchObject({ status: 'unconfirmed', reason: 'no_match', nextAttemptAt: null, sentAt: null, attempts: [{ n: 1, result: 'no_match' }] });
+  expect(await macCall('outbox.claim', { requestId })).toMatchObject({ status: 200, data: { claimed: false } });
+});
+
+test('a text that differs only in line endings, trailing white space or Unicode form hashes the same; any other change does not', async () => {
+  const hash = await textHash('Café at 7\nsee you');
+  for (const variant of ['Café at 7\r\nsee you', 'Café at 7\rsee you', 'Café at 7\nsee you \n\n', 'Café at 7\nsee you']) expect(await textHash(variant), JSON.stringify(variant)).toBe(hash);
+  for (const other of ['Café at 7\nsee you!', ' Café at 7\nsee you', 'café at 7\nsee you']) expect(await textHash(other), other).not.toBe(hash);
+});
+
 test.each([
   { transition: 'marking a queued request sending', setUp: queuedRequest, call: 'outbox.markSending', attempt: false },
   { transition: 'recording an attempt on a claimed request', setUp: claimedRequest, call: 'outbox.recordAttempt', attempt: true },
@@ -284,6 +304,8 @@ test('the MCP tools let an agent send and check a text, and nothing more of the 
   expect(sendText?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true });
   expect(sendText?.description).toMatch(/requestId/);
   expect(sendText?.description).toMatch(/send_status/);
+  // And the tools that name the statuses say what unconfirmed means.
+  for (const name of ['send_status', 'list_send_history']) expect(tools.find((tool) => tool.name === name)?.description, name).toMatch(/unconfirmed \(.*may have been sent.*check Messages/i);
 });
 
 test('no status, error or log line carries the text or recipient @TS007 @errorPath', async () => {

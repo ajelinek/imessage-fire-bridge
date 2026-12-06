@@ -7,7 +7,9 @@
 // (bridge-config.json, read by main.ts) with a fresh build id beside it (F024, build-info.json), strips the bridge's
 // code the compile pulled in for its types (only the three dependency-free leaf modules the app runs stay), and packages
 // and signs the .app with @electron/packager: ad hoc by default, with a named identity only when BRIDGE_SIGN_IDENTITY
-// is set. Then it writes the per-user LaunchAgent and loads it for the owner's session, booting out the previous job
+// is set. The whole app, bridge address included, is packed into app.asar, and the Electron fuses are set so the
+// binary loads only that integrity-checked app.asar and cannot be run as plain Node (RunAsNode, NODE_OPTIONS and
+// --inspect off), so no other process inherits the app's privacy grants. Then it writes the per-user LaunchAgent and loads it for the owner's session, booting out the previous job
 // first on a rebuild. --no-install writes the LaunchAgent definition next to the app instead and runs no launchctl
 // step. Output goes to packages/daemon/out (gitignored, rebuilt every run).
 import { execFileSync } from 'node:child_process';
@@ -17,6 +19,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { flipFuses, FuseV1Options, FuseVersion } from '@electron/fuses';
 import { packager } from '@electron/packager';
 import { isCliEntry } from '../../function/scripts/cli-entry.mjs';
 import { resolveProjectId } from '../../function/scripts/deploy.mjs';
@@ -53,6 +56,7 @@ const STAGE_IGNORE = [
  * @typedef {'emulator' | 'prod'} BuildTarget
  * @typedef {(args: string[]) => Promise<void>} Launchctl
  * @typedef {{ appPath: string; executablePath: string; configPath: string; buildInfoPath: string; plistPath: string; label: string }} BuiltApp
+ * configPath and buildInfoPath are the staged files packed into app.asar.
  */
 
 /**
@@ -67,11 +71,10 @@ export async function buildApp({ target, outDir, launchAgentsDir = LAUNCH_AGENTS
   const session = `gui/${process.getuid?.()}`;
   if (install && existsSync(plistPath)) await unloadPrevious(launchctl, session);
   const { stageDir, configFile, buildInfoFile } = await stageApp(target, outDir, webConfig);
-  const { appPath, executablePath } = await packageApp({ stageDir, outDir, unpacked: [configFile, buildInfoFile] });
+  const { appPath, executablePath } = await packageApp({ stageDir, outDir });
   writeLaunchAgent(plistPath, executablePath);
   if (install) await launchctl(['bootstrap', session, plistPath]);
-  const unpackedDir = join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
-  return { appPath, executablePath, configPath: join(unpackedDir, configFile), buildInfoPath: join(unpackedDir, buildInfoFile), plistPath, label: BUNDLE_ID };
+  return { appPath, executablePath, configPath: join(stageDir, configFile), buildInfoPath: join(stageDir, buildInfoFile), plistPath, label: BUNDLE_ID };
 }
 
 if (isCliEntry(import.meta.url)) await main();
@@ -150,7 +153,7 @@ function stripBridgeCode(stageDir) {
   if (left.join() !== kept.join()) throw new Error(`build-app: the staged app holds bridge files beyond its leaf modules: ${left.join(', ')}`);
 }
 
-async function packageApp({ stageDir, outDir, unpacked }) {
+async function packageApp({ stageDir, outDir }) {
   const { productName, devDependencies } = JSON.parse(readFileSync(join(PACKAGE_DIR, 'package.json'), 'utf8'));
   const [appDir] = await packager({
     dir: stageDir,
@@ -163,9 +166,10 @@ async function packageApp({ stageDir, outDir, unpacked }) {
     // The stage installs no electron to infer the version from; it is exact-pinned in package.json.
     electronVersion: devDependencies.electron,
     extendInfo: { LSUIElement: true },
-    // Unpacked beside app.asar so the build's bridge address and id stay readable outside Electron; the app reads them
-    // through app.asar as usual.
-    asar: { unpack: `{${unpacked.join(',')}}` },
+    // Nothing unpacked: Electron's integrity check covers app.asar only, so an unpacked file could be rewritten.
+    asar: true,
+    // Before packager writes the asar integrity digest and signs, so the signature covers the flipped fuses.
+    afterCopy: [setFuses],
     // `pnpm deploy --prod` already left production dependencies only.
     prune: false,
     ignore: STAGE_IGNORE,
@@ -173,6 +177,18 @@ async function packageApp({ stageDir, outDir, unpacked }) {
   });
   const appPath = join(appDir, `${productName}.app`);
   return { appPath, executablePath: join(appPath, 'Contents', 'MacOS', productName) };
+}
+
+// Fuses live in the Electron Framework of the not-yet-renamed Electron.app that holds the copied app (`buildPath`).
+async function setFuses({ buildPath }) {
+  await flipFuses(join(buildPath, '..', '..', '..'), {
+    version: FuseVersion.V1,
+    [FuseV1Options.RunAsNode]: false,
+    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+    [FuseV1Options.EnableNodeCliInspectArguments]: false,
+    [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
+    [FuseV1Options.OnlyLoadAppFromAsar]: true,
+  });
 }
 
 function signOptions(identity) {
