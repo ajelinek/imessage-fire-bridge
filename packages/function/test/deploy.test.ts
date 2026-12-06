@@ -7,7 +7,8 @@
 // Hardening (D02 section 5): a deploy publishes none of the emulator suite's Hosting fixtures (firebase.json's
 // hosting.ignore, which only the deploy applies), while the Hosting emulator still serves them.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, matchesGlob, relative } from 'node:path';
 import { doc, getDoc } from 'firebase/firestore';
 import { assert, expect, onTestFinished, test } from 'vitest';
@@ -162,8 +163,14 @@ test('a deploy publishes none of the emulator suite\'s Hosting fixtures, which t
   expect((await fetch(emulatorFixture('client.json'))).status).toBe(200);
 });
 
-test('a deploy targets the project passed to it, whatever the default project is', () => {
-  expect(resolveProjectId('owner-bridge-1234')).toBe('owner-bridge-1234');
+test('a deploy targets the project passed to it, else the default project, else stops with how to set one', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'firebaserc-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const rcPath = join(dir, '.firebaserc');
+  expect(() => resolveProjectId(undefined, rcPath)).toThrow('firebase use --add <your-project-id>');
+  writeFileSync(rcPath, JSON.stringify({ projects: { default: 'owner-default-5678' } }));
+  expect(resolveProjectId(undefined, rcPath)).toBe('owner-default-5678');
+  expect(resolveProjectId('owner-bridge-1234', rcPath)).toBe('owner-bridge-1234');
 });
 
 // The emulator suite runs the bridge from the deploy configuration: one firebase.json, whose functions source

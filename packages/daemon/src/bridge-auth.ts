@@ -1,6 +1,5 @@
-// Signing the app in to the bridge (D05 native-app OAuth), adapted from the spike's oauth-daemon onto the v2
-// OAuth client: discovery, DCR as a public client, PKCE, the browser sign-in and an RFC 8252 loopback
-// redirect on an OS-assigned port; a restart refreshes the stored tokens instead, with no browser. No MCP
+// Signing the app in to the bridge (D05 native-app OAuth) with the v2 OAuth client: discovery, DCR as a public
+// client, PKCE, the browser sign-in and an RFC 8252 loopback redirect on an OS-assigned port; a restart refreshes the stored tokens instead, with no browser. No MCP
 // connection: the app asks for the bridge's base-URL audience, the one /firebase-token accepts. The
 // registration and tokens live only in the Keychain; discovery state stays in memory (it is public metadata,
 // and keeping it out leaves the item well inside security's line bound).
@@ -274,7 +273,7 @@ async function startLoopback(timeoutMs: number): Promise<Loopback> {
   });
   callback.catch(() => {});
   const timer = setTimeout(() => reject(new Error(`the browser sign-in timed out after ${timeoutMs / 1_000} s`)), timeoutMs);
-  // code-guard: ignore (adapted from the spike's oauth-daemon loopback, which stays frozen as reference code)
+  // code-guard: ignore (the RFC 8252 loopback redirect handler, kept whole as F001 proved it)
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (url.pathname !== '/callback') {

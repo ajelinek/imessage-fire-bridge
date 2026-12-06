@@ -1,4 +1,4 @@
-// Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu follows the
+// Electron composition root: a menu-bar Tray whose menu follows the
 // core's status, its cloud-copy view (outside Linked only an unfinished rebuild) and, while linked, its connected-apps
 // view and the rebuild schedule chosen. F008 adds the app's one window, the Captioning window (captioning-window.ts
 // holds its controller): small, not resizable, centered and brought to the front, its page (renderer/captioning.html)

@@ -1,4 +1,4 @@
-// Which bridge the app talks to, fixed per build (adapted from the spike's lib.ts): the emulator build points
+// Which bridge the app talks to, fixed per build: the emulator build points
 // at the Hosting emulator and the Auth and Firestore emulators; the production build at the Hosting domain. F024: each
 // build also stamps its own id (build-info.json), so the app can tell a rebuild, which macOS sees as a new signature.
 import { PROJECT_ID } from '../../function/src/web-config.js';

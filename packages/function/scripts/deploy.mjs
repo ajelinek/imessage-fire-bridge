@@ -52,12 +52,12 @@ export function authConfigRequest(projectId) {
 
 /**
  * The Firebase project a command acts on: `project` (its --project) when given, else the default project the owner
- * set with `firebase use --add` (.firebaserc, gitignored). The Mac app's production build resolves it the same way.
+ * set with `firebase use --add` (.firebaserc, gitignored; `rcPath` only for tests). The Mac app's production build
+ * resolves it the same way.
  */
-export function resolveProjectId(project) {
+export function resolveProjectId(project, rcPath = join(REPO_ROOT, '.firebaserc')) {
   if (project) return project;
-  const rcPath = join(REPO_ROOT, '.firebaserc');
-  const fallback = existsSync(rcPath) ? readRepoJson('.firebaserc').projects?.default : undefined;
+  const fallback = existsSync(rcPath) ? JSON.parse(readFileSync(rcPath, 'utf8')).projects?.default : undefined;
   if (fallback) return fallback;
   throw new Error('No Firebase project: pass --project <your-project-id>, or run `firebase use --add <your-project-id>` once (docs/SETUP.md step 5).');
 }

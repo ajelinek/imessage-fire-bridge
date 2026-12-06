@@ -1,4 +1,4 @@
-// The live, read-only link (adapted from the spike's oauth-daemon, listen.ts and echo-app listen()): trade the
+// The live, read-only link: trade the
 // bridge access token at /firebase-token for a custom token carrying the owner claim, sign in to Firebase with
 // it, keep the open outbox items in memory as they change, and report each change in order. Outbox `to` and
 // `text` are never logged. callBridge is also the app's bridge-call seam (GET with the apiVersion query, POST with

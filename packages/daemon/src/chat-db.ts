@@ -1,4 +1,4 @@
-// The Mac's Messages database (chat.db), read-only with the built-in node:sqlite, as the spike's chatdb-probe reads it:
+// The Mac's Messages database (chat.db), read-only with the built-in node:sqlite:
 // the highest ROWID (and, F007, the highest ever issued, and a row's Messages ID), the message rows after a ROWID in
 // ROWID order with their chat and sender handle, each chat's participants, and (F006) the message rows changed (edited,
 // unsent, delivered or read) since a time, in change-time order, and the newest change time, and (F008) the attachments
