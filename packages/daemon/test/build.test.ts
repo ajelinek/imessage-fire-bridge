@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { FuseState, FuseV1Options, getCurrentFuseWire } from '@electron/fuses';
 import { expect, test } from 'vitest';
 import { buildApp } from '../scripts/build-app.mjs';
 import * as webConfigModule from '../../function/src/web-config.js';
@@ -44,9 +45,22 @@ test(
 
       // Then a signed menu-bar app is produced whose signature verifies on this Mac.
       await expect(run(CODESIGN, ['--verify', '--deep', '--strict', built.appPath])).resolves.toBeDefined();
-      // And the app is marked to show no Dock icon.
+      // And no other process can run the app's binary as plain Node (inheriting its privacy grants): the Node fuses are
+      // off, and Electron loads the app only from app.asar, checked against its integrity hash.
+      const fuses = await getCurrentFuseWire(built.executablePath);
+      expect({
+        runAsNode: fuses[FuseV1Options.RunAsNode],
+        nodeOptions: fuses[FuseV1Options.EnableNodeOptionsEnvironmentVariable],
+        inspect: fuses[FuseV1Options.EnableNodeCliInspectArguments],
+        asarIntegrity: fuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation],
+        onlyAsar: fuses[FuseV1Options.OnlyLoadAppFromAsar],
+      }).toEqual({ runAsNode: FuseState.DISABLE, nodeOptions: FuseState.DISABLE, inspect: FuseState.DISABLE, asarIntegrity: FuseState.ENABLE, onlyAsar: FuseState.ENABLE });
+      // And the app is marked to show no Dock icon, with the integrity hash of its app.asar.
       const info = await plistJson(join(built.appPath, 'Contents', 'Info.plist'));
-      expect(info).toMatchObject({ LSUIElement: true });
+      expect(info).toMatchObject({ LSUIElement: true, ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256' } } });
+      // And nothing ships outside that integrity check: no app.asar.unpacked, whose files (the bridge address among
+      // them) any process of the owner's could rewrite.
+      await expect(access(join(built.appPath, 'Contents', 'Resources', 'app.asar.unpacked'))).rejects.toThrow();
       // And the app's bridge address is the emulator's Hosting address, with no address for the owner to type.
       // Read back through the app's own read path, so a drift between the build's write and the app's read fails here.
       const bridge = parseBridgeConfig(await readFile(built.configPath, 'utf8'));

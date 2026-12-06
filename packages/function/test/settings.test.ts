@@ -183,12 +183,13 @@ test('a change of the retry waits applies from each request\'s next failed attem
   const later = await queue(PHONE);
   expect(await waitAfter(later, () => failAttempt(later))).toBe(100_000);
 
-  // And a sending request recovered with no row found waits the current 100 s too.
+  // And a sending request recovered with an errored row found waits the current 100 s too.
   const recovered = await queue(PHONE);
   await mac.outbox.claim({ requestId: recovered });
   await mac.outbox.markSending({ requestId: recovered });
   await delay(PAST_LEASE_MS);
-  expect(await waitAfter(recovered, () => mac.outbox.recover({ requestId: recovered, status: 'sending', found: null }))).toBe(100_000);
+  const errored = { sentMessageGuid: 'recovered-errored-row', service: 'iMessage', at: Date.now(), error: true } as const;
+  expect(await waitAfter(recovered, () => mac.outbox.recover({ requestId: recovered, status: 'sending', found: errored }))).toBe(100_000);
 });
 
 /** How long the request waits to retry after this failure, to the second (its nextAttemptAt within the call's own time). */

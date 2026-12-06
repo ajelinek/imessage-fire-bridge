@@ -65,7 +65,7 @@ afterAll(clearAll);
 
 test('an agent lists the pending and scheduled sends, oldest due first, with their text and what may be changed @TS001 @happyPath', async () => {
   // Given one waiting to retry (created first, so only its next attempt puts it after the others), a queued send, a
-  // claimed one, two scheduled (different zones, one later), and finished ones (sent, failed, cancelled).
+  // claimed one, two scheduled (different zones, one later), and finished ones (sent, failed, unconfirmed, cancelled).
   // And the creator's app record names it.
   await writeOwnerTimezone(CHICAGO);
   await writeClientRecord(CREATOR, { clientName: { stringValue: 'Kitchen Agent' } });
@@ -74,7 +74,7 @@ test('an agent lists the pending and scheduled sends, oldest due first, with the
   const claimed = await inStatus('claimed');
   const later = await queue({ sendAt: `${LATER}T09:00`, timezone: LONDON });
   const sooner = await queue({ sendAt: `${AHEAD}T09:00` });
-  for (const status of ['sent', 'failed', 'cancelled']) await inStatus(status);
+  for (const status of ['sent', 'failed', 'unconfirmed', 'cancelled']) await inStatus(status);
 
   // When the agent lists the pending sends.
   const listed = await readToolAs(agent, 'list_pending_sends', {});
@@ -192,6 +192,7 @@ test.each([
   { status: 'sent', reason: 'already_sent', cause: /sent/i },
   { status: 'delivered', reason: 'already_sent', cause: /sent/i },
   { status: 'failed', reason: 'already_failed', cause: /failed/i },
+  { status: 'unconfirmed', reason: 'maybe_sent', cause: /may have been sent/i },
   { status: 'cancelled', reason: 'already_cancelled', cause: /cancelled/i },
 ])('a $status send cannot be edited: changed:false, $reason, and nothing changes @TS004 @errorPath', async ({ status, reason, cause }) => {
   // Given a send in that status.
@@ -274,6 +275,7 @@ test.each([
   { status: 'sent', reason: 'already_sent', cause: /sent/i },
   { status: 'delivered', reason: 'already_sent', cause: /sent/i },
   { status: 'failed', reason: 'already_failed', cause: /failed/i },
+  { status: 'unconfirmed', reason: 'maybe_sent', cause: /may have been sent/i },
   { status: 'cancelled', reason: 'already_cancelled', cause: /cancelled/i },
 ])('a $status send cannot be cancelled: changed:false, $reason, and its status stays @TS007 @errorPath', async ({ status, reason, cause }) => {
   const requestId = await inStatus(status);

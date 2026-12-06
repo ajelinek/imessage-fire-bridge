@@ -15,7 +15,7 @@ Before calling send_text, or edit_send to change a text's recipient, words or ti
 2. Show the owner a preview: who it goes to (name and handle or chatGuid), the exact text, and when it goes (now, or the local time and time zone of `sendAt`).
 3. Wait for the owner's explicit yes in this conversation. A changed recipient, text or time needs a new preview and a new yes.
 4. Call send_text with your own `requestId` (a new UUID per text). If the call fails or times out, retry with the same requestId: the bridge never sends the same request twice.
-5. Check the outcome with send_status (scheduled, queued, claimed, sending, retry_wait, sent, delivered, failed with a reason, or cancelled) and tell the owner.
+5. Check the outcome with send_status (scheduled, queued, claimed, sending, retry_wait, sent, delivered, failed with a reason, unconfirmed, or cancelled) and tell the owner. Unconfirmed means it may have been sent but could not be confirmed: ask the owner to check Messages, and never send it again without their yes.
 
 ## Changing or cancelling a text
 

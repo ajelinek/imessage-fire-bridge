@@ -124,6 +124,8 @@ test('an agent reads the send history newest first, every status, with attempts,
   });
   // And a retry its reason and next attempt; a scheduled one its schedule; a queued and a cancelled one their status.
   expect(entry('retry_wait')).toMatchObject({ status: 'retry_wait', reason: 'no_match', nextAttemptAt: expect.any(String), attempts: [{ n: 1, result: 'no_match' }] });
+  // And an unconfirmed one (it may have been sent) its reason and attempt, with no next attempt.
+  expect(entry('unconfirmed')).toMatchObject({ status: 'unconfirmed', reason: 'no_match', nextAttemptAt: null, sentAt: null, attempts: [{ n: 1, result: 'no_match' }] });
   expect(entry('scheduled')).toMatchObject({ status: 'scheduled', sendAt: `${AHEAD}T09:00:00.000Z`, localSendAt: `${AHEAD}T09:00:00`, timezone: LONDON, attempts: [] });
   expect(entry('queued')).toMatchObject({ status: 'queued', attempts: [], requestedBy: { id: clientRecordId(MAC_APP), name: null, revoked: false } });
   expect(entry('cancelled')).toMatchObject({ status: 'cancelled', text: TEXT });
@@ -217,7 +219,7 @@ test('the Mac app reads the same history through outbox.history, which writes no
 /**
  * Requests created one after another, one per status: sent (with its attempt and Messages ID) and delivered (its
  * message stored by the sync with another text) by agent one, failed (attempts exhausted, an SMS attempt among them) and
- * retry_wait by agent two, scheduled and cancelled by agent one, and queued by the Mac app.
+ * retry_wait and unconfirmed by agent two, scheduled and cancelled by agent one, and queued by the Mac app.
  */
 async function seedHistory(): Promise<Seeded> {
   const ids: Record<string, string> = {};
@@ -233,7 +235,8 @@ async function seedHistory(): Promise<Seeded> {
   await sendAs(await make('delivered', agentOne.clientId), 'guid-delivered');
   const failed = await make('failed', agentTwo.clientId);
   await writeFirestoreDocument(`outbox/${failed}`, restFields({ status: 'failed', reason: 'attempts_exhausted', attempts: FAILED_ATTEMPTS.map(({ at, ...attempt }) => ({ ...attempt, at: new Date(at) })) }));
-  await failAs(await make('retry_wait', agentTwo.clientId));
+  await noMatchAs(await make('retry_wait', agentTwo.clientId), 'failed');
+  await noMatchAs(await make('unconfirmed', agentTwo.clientId), 'unconfirmed');
   await make('scheduled', agentOne.clientId, { sendAt: `${AHEAD}T09:00`, timezone: LONDON });
   await make('queued', MAC_APP);
   await callerFor(agentOne.clientId).outbox.cancel({ requestId: await make('cancelled', agentOne.clientId) });
@@ -254,11 +257,12 @@ async function sendAs(requestId: string, sentMessageGuid: string): Promise<void>
   await mac.outbox.recordAttempt({ requestId, attempt: { service: 'iMessage', method: 'chat', at: SENT_AT, result: 'sent' }, outcome: 'sent', sentMessageGuid });
 }
 
-/** The Mac app's first attempt finds no sent row (no_match), so the request waits to retry. */
-async function failAs(requestId: string): Promise<void> {
+/** The Mac app's first attempt finds no sent row (no_match): recorded failed, the request waits to retry; unconfirmed, it ends so. */
+async function noMatchAs(requestId: string, outcome: 'failed' | 'unconfirmed'): Promise<void> {
   await mac.outbox.claim({ requestId });
   await mac.outbox.markSending({ requestId, method: 'chat', startedAt: SENT_AT });
-  expect(await mac.outbox.recordAttempt({ requestId, attempt: { service: 'iMessage', method: 'chat', at: SENT_AT, result: 'no_match' }, outcome: 'failed', reason: 'no_match' })).toEqual({ status: 'retry_wait' });
+  const recorded = await mac.outbox.recordAttempt({ requestId, attempt: { service: 'iMessage', method: 'chat', at: SENT_AT, result: 'no_match' }, outcome, reason: 'no_match' });
+  expect(recorded).toEqual({ status: outcome === 'failed' ? 'retry_wait' : 'unconfirmed' });
 }
 
 function callerFor(clientId: string) {

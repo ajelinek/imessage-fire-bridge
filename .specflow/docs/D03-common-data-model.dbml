@@ -120,14 +120,16 @@ Note sending_overview {
   requestId matches only the same sendAt instant.
 
   Confirming a send: the daemon looks in chat.db for an is_from_me row with the same to, inside the attempt's time window,
-  with the same textHash. Failure means an AppleScript error, no matching row after a grace window, or message.error != 0.
-  A matched row with error = 0 is never sent again.
+  with the same textHash. Failure means an AppleScript error or message.error != 0. No matching row after a grace window
+  ends it unconfirmed (it may have gone out; check Messages), never retried. A matched row with error = 0 is never sent
+  again.
 
   Recovery (F015, outbox.recover, Mac-app only): once an item's lease has ended by server time (claimed: claimedAt +
   claimLeaseSeconds; sending: sendingAt + claimLeaseSeconds) and the daemon is not sending it, a claimed item goes back
   to queued with no attempt (sending is marked before AppleScript runs, so it was never sent). A sending item is
   checked against chat.db from the Mac's own send-start time: a clean row no other request has taken means sent; an
-  errored row is a send_error attempt; no row is a no_match attempt (the lease is the grace window). Both follow F013.
+  errored row is a send_error attempt that follows F013; no row is a no_match attempt that ends it unconfirmed (the
+  lease is the grace window).
 
   Pending sends (F017, API 11; pending-sends.ts): any signed-in client (MCP agents, the Mac app's tray popover) lists the
   open requests with their text (outbox.listPending / list_pending_sends: status in scheduled, queued, claimed, sending,
@@ -139,7 +141,7 @@ Note sending_overview {
   ahead, else queued), and cancels one (outbox.cancel / cancel_send). Edits are allowed only while scheduled or queued;
   cancels while scheduled, queued or retry_wait, never once claimed. Any other change is refused, not thrown: the answer
   is { changed: false, requestId, status, reason, message }, with reason already_sending (claimed, sending),
-  waiting_to_retry (retry_wait, edit only), already_sent (sent, delivered), already_failed, already_cancelled,
+  waiting_to_retry (retry_wait, edit only), already_sent (sent, delivered), already_failed, maybe_sent (unconfirmed), already_cancelled,
   invalid_recipient or chat_not_found (an edit's new to), and a fixed message that names the action and the cause and
   quotes no input. A claim and an edit or cancel settle in the order their transactions commit: a claim never takes a
   cancelled request (and recover answers not_recoverable), and once claimed an edit or cancel is refused; the claim
@@ -169,6 +171,7 @@ Enum outbox_status {
   sent [note: 'A matching is_from_me row with error = 0 is in chat.db']
   delivered
   failed [note: 'Attempts exhausted, or the target is invalid']
+  unconfirmed [note: 'It may have been sent but no matching row confirms it (check Messages); never retried, edited or cancelled']
   cancelled [note: 'F017: cancelled by the owner or an agent while scheduled, queued or retry_wait; never claimed again']
 }
 
@@ -190,7 +193,7 @@ Table outbox {
   attempts json [not null, note: '[{ n, service, method: chat|participant|ui, at, result: sent|error|no_match|rejected, error? }]. At most maxAttempts entries; no body text']
   nextAttemptAt timestamp
   sentMessageGuid string [ref: > messages.messageGuid]
-  reason string [note: 'Why it failed or was rejected. Non-sensitive. F012: invalid_recipient, chat_not_found, messages_error, no_match, send_error. F013: a hard failure with attempts left moves to retry_wait (reason = that failure, nextAttemptAt set); the last allowed attempt ends failed with attempts_exhausted. F014: screen_locked and accessibility_denied (ui method preconditions) are hard failures too']
+  reason string [note: 'Why it failed or was rejected. Non-sensitive. F012: invalid_recipient, chat_not_found, messages_error, no_match, send_error. F013: a hard failure with attempts left moves to retry_wait (reason = that failure, nextAttemptAt set); the last allowed attempt ends failed with attempts_exhausted. F014: screen_locked and accessibility_denied (ui method preconditions) are hard failures too. unconfirmed keeps no_match (no row after the grace or at lease recovery) or ui_unverified (the new-conversation window check failed, so Return was not pressed)']
   sentAt timestamp [note: 'F012: when the Mac recorded the send confirmed in chat.db']
   deliveredAt timestamp [note: 'F012: from the sent message\'s deliveredAt, set when the sync stores it (settled after each sync write, in a transaction that re-checks status = sent)']
   createdBy string [not null, note: 'oauthClients.clientId. The menu-bar app is a registered client too']
@@ -210,7 +213,7 @@ Table outbox {
   - scheduled -> claimed once sendAt has come by server time (F016), or cancelled
   - queued -> claimed or cancelled
   - claimed -> sending, or queued (lease expired before sending)
-  - sending -> sent, retry_wait, or failed
+  - sending -> sent, retry_wait, failed, or unconfirmed
   - retry_wait -> claimed or cancelled
   - sent -> delivered or failed
   Edits are allowed only while scheduled or queued (F017: an edit of the time moves it between scheduled and queued; it

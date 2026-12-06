@@ -1,11 +1,13 @@
 // F012 and F013 send fixtures, on the emulator bridge with a fixture Mac (sync-support's withMacFixture): the linked app
 // launched with a Messages stand-in whose osascript runner records each call and, as Messages would, writes the owner's
-// row into the fixture chat.db (or fails, writes nothing, writes a row with a send error, or writes it late), so no test runs the real
-// osascript; texts queued and their status read through /trpc with the app's own token; and (F013) the bridge's send
-// settings, set for a test. F014: the stand-in also answers ioreg (the screen locked or not), records the new
-// conversation open would show, and sends it when the press-return script runs (or fails it, or denies Accessibility),
-// so no test runs the real ioreg, open or System Events. F016: a text may be queued with a sendAt (scheduled), and the
-// app launched with a stand-in for the Mac's time zone. F027: and with the permissions check's macOS stand-ins.
+// row into the fixture chat.db (or fails, writes nothing, writes a row with a send error, or writes it late), so no
+// test runs the real osascript; texts queued and their status read through /trpc with the app's own token; and (F013)
+// the bridge's send settings, set for a test. F014: the stand-in also answers ioreg (the screen locked or not), records
+// the new conversation open would show, and sends it when the verify-then-press script runs with that handle and text
+// as its argv and the front window shows that conversation (else it aborts as the script does, pressing nothing; or it
+// fails, or denies Accessibility), so no test runs the real ioreg, open or System Events. F016: a text may be queued
+// with a sendAt (scheduled), and the app launched with a stand-in for the Mac's time zone. F027: and with the
+// permissions check's macOS stand-ins.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
@@ -28,7 +30,8 @@ export type OsascriptCall = { command: string; args: string[]; at: number };
 /**
  * The Messages stand-in: its runner, its calls (ioreg and open too), the rows it wrote, what it does with each next
  * osascript call (`plan`, in order, then `behavior`), the most calls it ran at once, whether ioreg says the screen is
- * locked, and the chats a send by GUID lands in (Jane's, and any a test adds).
+ * locked, the chats a send by GUID lands in (Jane's, and any a test adds), and what Messages' front window shows when the
+ * verify-then-press script checks it: the conversation open showed (with its compose field focused), or anything else.
  */
 export type FakeMessages = {
   run: RunProcess;
@@ -39,6 +42,7 @@ export type FakeMessages = {
   maxInFlight: number;
   screenLocked: boolean;
   chats: FixtureChat[];
+  frontWindow: 'shownConversation' | 'other';
 };
 export type Queued = { requestId: string; to: string; text: string };
 /** A send Messages is asked to make: the text, its target (a chat GUID or a handle) and the service it goes on. */
@@ -75,8 +79,10 @@ const SMS_ACCOUNT = 'service type = SMS';
 export const OSASCRIPT = '/usr/bin/osascript';
 export const IOREG = '/usr/sbin/ioreg';
 export const OPEN = '/usr/bin/open';
-// How the press-return script (send-core.ts's ui method) sends the conversation open showed.
+// How the verify-then-press script (send-core.ts's ui method) sends the conversation open showed, and how it aborts,
+// pressing nothing, when the front window is not that conversation.
 const PRESS_RETURN = 'keystroke return';
+const UNVERIFIED = { status: 1, stdout: '', stderr: 'execution error: The new conversation could not be verified. (9001)\n' };
 // A new conversation's URL as send-core.ts builds it: imessage: or sms:, the handle, and the body, URL-encoded.
 const NEW_CONVERSATION_URL = /^(imessage|sms):([^?]*)\?body=(.*)$/;
 // What osascript prints when System Events refuses a keystroke for want of Accessibility permission.
@@ -101,6 +107,7 @@ function fakeMessages(mac: MacFixture, chats: FixtureChat[]): FakeMessages {
     maxInFlight: 0,
     screenLocked: false,
     chats,
+    frontWindow: 'shownConversation',
     run: async (command, args) => {
       fake.calls.push({ command, args: [...args], at: Date.now() });
       if (command === IOREG) return { ...OK, stdout: ioregPlist(fake.screenLocked) };
@@ -108,9 +115,8 @@ function fakeMessages(mac: MacFixture, chats: FixtureChat[]): FakeMessages {
       fake.maxInFlight = Math.max(fake.maxInFlight, ++inFlight);
       try {
         await delay(MESSAGES_DELAY_MS);
-        const send = sendOf(args, shown);
-        const behavior = fake.plan.shift() ?? fake.behavior;
-        return send === undefined ? OK : messagesDoes(behavior, send);
+        const send = sendOf(args, fake.frontWindow === 'shownConversation' ? shown : undefined);
+        return send === undefined ? UNVERIFIED : messagesDoes(fake.plan.shift() ?? fake.behavior, send);
       } finally {
         inFlight -= 1;
       }
@@ -137,11 +143,13 @@ function fakeMessages(mac: MacFixture, chats: FixtureChat[]): FakeMessages {
   return fake;
 }
 
-// The send an osascript call asks of Messages: the press-return script's, the conversation open showed; any other's, its
-// argv's text to its target, on its script's account.
-function sendOf(args: readonly string[], shown: MessagesSend | undefined): MessagesSend | undefined {
-  const [, script = '', , text = '', target = ''] = args;
-  return script.includes(PRESS_RETURN) ? shown : { target, text, service: script.includes(SMS_ACCOUNT) ? 'SMS' : 'iMessage' };
+// The send an osascript call asks of Messages: the verify-then-press script's, the conversation the front window shows
+// when its argv's handle and text are that conversation's, else none (it aborts); any other's, its argv's text to its
+// target, on its script's account.
+function sendOf(args: readonly string[], frontConversation: MessagesSend | undefined): MessagesSend | undefined {
+  const [, script = '', , first = '', second = '', third = ''] = args;
+  if (!script.includes(PRESS_RETURN)) return { target: second, text: first, service: script.includes(SMS_ACCOUNT) ? 'SMS' : 'iMessage' };
+  return frontConversation?.target === second && frontConversation.text === third ? frontConversation : undefined;
 }
 
 // The conversation open shows for a new conversation's URL: its handle, text and service (sms: SMS, else iMessage).

@@ -11,16 +11,16 @@
 // the Mac app recovers it. A claimed one goes back in the queue (claimed -> queued, no attempt counted): it was never
 // sent, since sending is marked before Messages is asked. A sending one is recovered by what the Mac app found in chat.db:
 // a clean row records it sent (unless another request was sent as that row: then it counts as none), an errored row a
-// send_error attempt, and no row a no_match one. F016: a request created with a sendAt (a local date-time, read in the
-// caller's zone or else the owner's, system/settings' data.ownerTimezone) still ahead is scheduled, and a claim takes it
-// once its sendAt has come by server time (scheduled -> claimed); one now or past is queued. Either way its sendAt and
-// zone are stored, and a replay matches only the same sendAt. F017: the owner's and agents' side of an open request
-// (listing it, editing it while scheduled or queued, cancelling it while scheduled, queued or in retry_wait) is
-// pending-sends.ts's, built on the helpers this module exports; every other transition is this module's (or
-// message-store.ts's), and a claim never takes a cancelled request. F019: while system/settings pauses every send
-// (send-pause.ts), a claim of a request that is due takes nothing and answers paused, so the first attempt, a retry and a
-// scheduled send come due all wait; an attempt claimed before the pause goes ahead. Everything else is unchanged by a
-// pause. Nothing here logs.
+// send_error attempt, and no row a no_match one that ends it unconfirmed (it may have gone out; never retried). F016: a
+// request created with a sendAt (a local date-time, read in the caller's zone or else the owner's, system/settings'
+// data.ownerTimezone) still ahead is scheduled, and a claim takes it once its sendAt has come by server time (scheduled
+// -> claimed); one now or past is queued. Either way its sendAt and zone are stored, and a replay matches only the same
+// sendAt. F017: the owner's and agents' side of an open request (listing it, editing it while scheduled or queued,
+// cancelling it while scheduled, queued or in retry_wait) is pending-sends.ts's, built on the helpers this module
+// exports; every other transition is this module's (or message-store.ts's), and a claim never takes a cancelled
+// request. F019: while system/settings pauses every send (send-pause.ts), a claim of a request that is due takes
+// nothing and answers paused, so the first attempt, a retry and a scheduled send come due all wait; an attempt claimed
+// before the pause goes ahead. Everything else is unchanged by a pause. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { DEFAULT_CLAIM_LEASE_SECONDS, normalizeRecipient, textHash, type OutboxStatus, type Recipient, type SendService } from './api-contract.js';
 import { db } from './firebase.js';
@@ -198,9 +198,9 @@ export function markSending({ requestId, method, startedAt }: MarkSendingInput):
 
 /**
  * Records a sending request's attempt, numbered after the stored ones, and its outcome: sent as its message (delivered,
- * or failed on a send error, when the sync stored that message already), or failed for its reason: in retry_wait until
- * its backoff has passed while it has attempts left, else failed as attempts_exhausted. Its new status, or undefined when
- * it is not sending.
+ * or failed on a send error, when the sync stored that message already), unconfirmed for its reason (never retried), or
+ * failed for its reason: in retry_wait until its backoff has passed while it has attempts left, else failed as
+ * attempts_exhausted. Its new status, or undefined when it is not sending.
  */
 export function recordAttempt({ requestId, ...record }: RecordAttemptInput): Promise<OutboxStatus | undefined> {
   return db.runTransaction(async (transaction) => {
@@ -215,8 +215,8 @@ export function recordAttempt({ requestId, ...record }: RecordAttemptInput): Pro
  * queue, unclaimed, with no attempt counted, whatever the Mac app found: it was never sent, so any row is another send's.
  * A sending one is recovered by what the Mac app found in chat.db: a clean row records it sent as that row (as
  * recordAttempt does), unless another request was sent as that row, when it counts as none; an errored row records a
- * send_error attempt, and no row a no_match one, each failing as recordAttempt's do. Any other request, one whose lease
- * has not ended, or one whose status is not the one the finding was made for (the Mac app's view of it out of date: a
+ * send_error attempt, failing as recordAttempt's do, and no row a no_match one, unconfirmed. Any other request, one
+ * whose lease has not ended, or one whose status is not the one the finding was made for (the Mac app's view of it out of date: a
  * sending request is never failed by a finding made without looking in chat.db), is left as it is.
  */
 export async function recoverSend({ requestId, status: madeFor, found }: RecoverInput): Promise<Recovered> {
@@ -262,21 +262,27 @@ function readRequest(transaction: Transaction, requestId: string, sentMessageGui
 type AttemptContext = { stored: DocumentSnapshot; settings: DocumentSnapshot | undefined; message: DocumentSnapshot | undefined };
 
 // Records the attempt on the sending (or recovered) request, numbered after its stored ones, with its outcome, clearing
-// its in-flight fields: its new status. A failure waits the owner's current backoff (F025).
-function applyAttempt(transaction: Transaction, { stored, settings, message }: AttemptContext, { attempt, outcome, sentMessageGuid, reason }: AttemptRecord): OutboxStatus {
-  const attempts = storedAttempts(stored);
+// its in-flight fields: its new status.
+function applyAttempt(transaction: Transaction, context: AttemptContext, { attempt, ...outcome }: AttemptRecord): OutboxStatus {
+  const attempts = storedAttempts(context.stored);
   const { at, ...recorded } = attempt;
   const n = attempts.length + 1;
   const fields = {
     attempts: [...attempts, { n, ...recorded, at: Timestamp.fromMillis(at) }],
     ...NOT_IN_FLIGHT,
     updatedAt: FieldValue.serverTimestamp(),
-    ...(outcome === 'sent'
-      ? { status: 'sent', reason: null, sentMessageGuid, sentAt: FieldValue.serverTimestamp(), ...sentOutcome(message?.data() ?? {}) }
-      : afterFailure(n, reason, limitsOf(stored), ownerSettingsOf(settings))),
+    ...afterOutcome(n, outcome, context),
   };
-  transaction.update(stored.ref, fields);
+  transaction.update(context.stored.ref, fields);
   return fields.status as OutboxStatus;
+}
+
+// What the nth attempt's outcome makes of the request: sent as its message; unconfirmed for its reason (it may have gone
+// out, so it is never retried); or a failure, waiting the owner's current backoff (F025) while it has attempts left.
+function afterOutcome(n: number, { outcome, sentMessageGuid, reason }: Omit<AttemptRecord, 'attempt'>, { stored, settings, message }: AttemptContext) {
+  if (outcome === 'sent') return { status: 'sent', reason: null, sentMessageGuid, sentAt: FieldValue.serverTimestamp(), ...sentOutcome(message?.data() ?? {}) };
+  if (outcome === 'unconfirmed') return { status: 'unconfirmed', reason, nextAttemptAt: null };
+  return afterFailure(n, reason, limitsOf(stored), ownerSettingsOf(settings));
 }
 
 // A sending request's in-flight fields once it is no longer sending (F015).
@@ -306,7 +312,8 @@ function leaseStartMs(stored: DocumentSnapshot): number | undefined {
 
 // The attempt a recovered sending request is recorded with (F015), by the method it was sending by (else, marked before
 // F015, its recipient's usual one): sent as the clean row found, on the row's service; failed as send_error for an
-// errored row; failed as no_match, on the service its claim named, begun when the Mac app began sending, for no row.
+// errored row; for no row, a no_match attempt on the service its claim named, begun when the Mac app began sending,
+// unconfirmed as no_match, since it may have gone out.
 function recoveredAttempt(stored: DocumentSnapshot, found: RecoverInput['found']): AttemptRecord {
   const to = stored.get('to') as string;
   const method = (stored.get('sendingMethod') as SendMethod | null | undefined) ?? (normalizeRecipient(to).kind === 'chat' ? 'chat' : 'participant');
@@ -314,7 +321,7 @@ function recoveredAttempt(stored: DocumentSnapshot, found: RecoverInput['found']
     const service = serviceOf(to, storedAttempts(stored).length, limitsOf(stored));
     const startedAt: unknown = stored.get('sendingStartedAt');
     const at = startedAt instanceof Timestamp ? startedAt.toMillis() : (leaseStartMs(stored) ?? Date.now());
-    return { attempt: { service, method, at, result: 'no_match' }, outcome: 'failed', reason: 'no_match' };
+    return { attempt: { service, method, at, result: 'no_match' }, outcome: 'unconfirmed', reason: 'no_match' };
   }
   const attempt = { service: found.service, method, at: found.at };
   if (found.error) return { attempt: { ...attempt, result: 'error' }, outcome: 'failed', reason: 'send_error' };

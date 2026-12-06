@@ -51,7 +51,8 @@ Once connected, an agent has these tools:
   - `send_text`: queue a text to a phone number, email or existing chat (groups included), now or at a scheduled
     local time. Safe to retry with the same request id.
   - `send_status`: where a send is (scheduled, queued, claimed, sending, retry_wait, sent, delivered, failed,
-    cancelled) and each attempt.
+    unconfirmed, cancelled) and each attempt. Unconfirmed means the text may have gone out but your Mac couldn't
+    confirm it, so check Messages. It is never retried.
   - `list_pending_sends`, `edit_send`, `cancel_send`: see, change or cancel sends that haven't gone out yet.
   - `list_send_history`: every send, newest first, with which app asked for it.
 - **Read only, changed only from your Mac**
@@ -100,10 +101,13 @@ While **Linked**, the menu also shows:
   Below them, a line for anything that needs attention: **A permission was lost — Check Permissions…**,
   **Messages aren’t syncing; retrying on its own**, or **A send failed — Show in History…**.
 - The cloud copy's progress, **Rebuild Cloud Copy…**, a **Rebuild Schedule** (Off, Weekly, Monthly), and
-  **Attachment Captioning…** to caption attachments on your Mac with a captioner you choose (Claude, Codex or your
-  own command), so agents can read what an attachment shows without the file being uploaded to your bridge.
-  Captioning is **Off** until you choose a captioner. The Claude and Codex presets need that CLI installed and signed
-  in on this Mac, and pass the file to that service through it; a custom command can keep it on your Mac. The
+  **Attachment Captioning…** to caption attachments on your Mac with a captioner you choose (Claude, Codex, OpenCode
+  or your own command), so agents can read what an attachment shows without the file being uploaded to your bridge.
+  Captioning is **Off** until you choose a captioner. The Claude, Codex and OpenCode presets need that CLI installed
+  and signed in on this Mac, and pass the file to that service through it; a custom command can keep it on your Mac.
+  A preset gets only a private copy of the file, its CLI limited to reading it (no shell, plugins or web), and a macOS
+  sandbox keeps it out of your Messages, mail, documents and keys. Codex captions images only, and OpenCode uses the
+  model set in `~/.config/opencode/opencode.json`. Your own command runs as you wrote it, outside the sandbox. The
   captions, not the files, are stored with the message text in your cloud copy.
 - **Connected Apps**: every app signed in to your bridge, each with **Revoke…**.
 

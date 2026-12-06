@@ -1,7 +1,7 @@
 // F012 TS101-TS106: the linked app sends the bridge's queued texts through Messages, on the emulator bridge with a fixture
 // Mac and a Messages stand-in (send-support.ts), so no test runs the real osascript. Texts are queued and their status read
 // through /trpc with the app's own token. Since F013 a failed send waits to retry (retries.test.ts), so TS103 and TS106
-// see it in retry_wait after its first attempt.
+// see it in retry_wait after its first attempt; a send with no sent row ends unconfirmed instead (retries.test.ts).
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
@@ -102,7 +102,6 @@ test('a handle with a one-to-one chat is sent to that chat, and a handle with no
 // @TS103's Examples: what Messages does with the send, and what the request becomes.
 const FAILURES: { case: string; behavior: MessagesBehavior; reason: string; attempt: Record<string, string> }[] = [
   { case: 'osascript fails', behavior: 'fails', reason: 'messages_error', attempt: { result: 'error', error: 'osascript exit 1 (-1728)' } },
-  { case: 'no sent row appears within the grace', behavior: 'writesNothing', reason: 'no_match', attempt: { result: 'no_match' } },
   { case: 'the sent row has a send error', behavior: 'sendsWithError', reason: 'send_error', attempt: { result: 'error', error: `Messages error ${SEND_ERROR}` } },
 ];
 

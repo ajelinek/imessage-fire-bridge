@@ -1,7 +1,8 @@
 // The app's sender (F012), split from app.ts: while linked, and only with message sync's chat.db, each open send request
 // the link holds as queued is handled once, one at a time, oldest (createdAt) first: claimed on the bridge, its target
 // resolved from chat.db, marked sending, sent through Messages and confirmed from chat.db (send-core.ts), and its attempt
-// recorded: sent as the matched row's Messages ID, or failed (messages_error, send_error or no_match). A claim the bridge
+// recorded: sent as the matched row's Messages ID, failed (messages_error, send_error), or unconfirmed (no_match,
+// ui_unverified: it may have gone out, so it is never retried). A claim the bridge
 // declines sends nothing. A bridge call that fails leaves the request where it is, and a stop during a send ends its wait
 // for the confirmation, recording nothing; either way the request is left to lease recovery (F015). F013: a request the
 // bridge put in retry_wait after a failed attempt waits on its own timer until its nextAttemptAt, and until no row of its
@@ -29,7 +30,6 @@
 // requestId, status, attempt, service, method, result and reason: never the recipient, text, chat GUID, handle or URL.
 import { join } from 'node:path';
 import { Timestamp } from 'firebase/firestore';
-import { DEFAULT_CLAIM_LEASE_SECONDS } from '../../function/src/api-contract.js';
 import type { Claimed } from '../../function/src/outbox-store.js';
 import type { RecordAttemptInput, RecoverInput } from '../../function/src/router.js';
 import type { SendRequestFields } from './app-options.js';
@@ -67,10 +67,6 @@ const RETRY_RECHECK_MS = 1_000;
 // status than the request's (the link's view lagging), waits before it is tried again (F015): longer than a not-yet-due
 // recheck, so an outage is not hammered, and set at all, so a quiet app never leaves the request stuck.
 const RECOVERY_RECHECK_MS = 5_000;
-// How far before its claim a sending request marked before F015 (with no start time by this Mac's clock) is looked for
-// in chat.db: its claimedAt is the bridge's time, so the window allows for that much clock skew between the two. It may
-// reach an earlier send's row, which the bridge refuses when another request was sent as it.
-const LEGACY_SKEW_ALLOWANCE_MS = 5 * 60_000;
 // The longest a timer waits before it checks again whether its request is due (F016): well inside Node's limit (2^31-1
 // ms, about 24.8 days, past which a timer fires at once), and how late a send due while the Mac slept may go out.
 const MAX_TIMER_WAIT_MS = 60_000;
@@ -314,15 +310,14 @@ export class Sender {
   }
 
   // What chat.db holds for a sending request (a claimed one was never sent, so is never looked for): its row (a clean one
-  // first) sent since this Mac began sending it (by this sender's own start, else the link's sendingStartedAt, else
-  // legacySinceMs's legacy allowance), as an attempt begun then.
+  // first) sent since this Mac began sending it (by this sender's own start, else the link's sendingStartedAt, else its
+  // lease start), as an attempt begun then.
   private async foundRow(fields: SendRequestFields, ownStart: number | undefined): Promise<RecoverInput['found']> {
-    const startedAt = ownStart ?? timeMs(fields['sendingStartedAt']);
-    const where = { to: String(fields['to']), textHash: String(fields['textHash']), since: startedAt ?? legacySinceMs(fields) };
+    const startedAt = ownStart ?? timeMs(fields['sendingStartedAt']) ?? leaseStartMs(fields) ?? Date.now();
+    const where = { to: String(fields['to']), textHash: String(fields['textHash']), since: startedAt };
     const row = await this.withChatDb((chatDb) => findSentRow(chatDb, where));
     if (row === undefined) return null;
-    const at = startedAt ?? leaseStartMs(fields) ?? Date.now();
-    return { sentMessageGuid: row.messageGuid, service: row.service, at, error: row.error !== 0 };
+    return { sentMessageGuid: row.messageGuid, service: row.service, at: startedAt, error: row.error !== 0 };
   }
 
   // A failure names its class only: a node:sqlite or bridge error message can quote the request.
@@ -343,26 +338,22 @@ function leaseStartMs(fields: SendRequestFields): number | undefined {
   return (fields['status'] === 'sending' ? timeMs(fields['sendingAt']) : undefined) ?? timeMs(fields['claimedAt']);
 }
 
-// From when a sending request with no start time by this Mac's clock (marked before F015) is looked for in chat.db
-// (F015), epoch ms by this Mac's clock, as chat.db's dates are: LEGACY_SKEW_ALLOWANCE_MS before its claimedAt.
-function legacySinceMs(fields: SendRequestFields): number {
-  return (timeMs(fields['claimedAt']) ?? 0) - LEGACY_SKEW_ALLOWANCE_MS;
-}
-
-// When its lease ends, epoch ms: claimLeaseSeconds (the default for a request from before F015) after it started (when
-// this sender began sending it, if it did, else as the link holds it); never without a start, as the bridge sees it.
+// When its lease ends, epoch ms: claimLeaseSeconds after it started (when this sender began sending it, if it did, else
+// as the link holds it); never without a start or a lease.
 function leaseEndMs(fields: SendRequestFields, ownStart: number | undefined): number {
   const startMs = ownStart ?? leaseStartMs(fields);
   const leaseSeconds = fields['claimLeaseSeconds'];
-  if (startMs === undefined) return Number.POSITIVE_INFINITY;
-  return startMs + (typeof leaseSeconds === 'number' ? leaseSeconds : DEFAULT_CLAIM_LEASE_SECONDS) * 1_000;
+  if (startMs === undefined || typeof leaseSeconds !== 'number') return Number.POSITIVE_INFINITY;
+  return startMs + leaseSeconds * 1_000;
 }
 
-// osascript's failure is messages_error, unless a new conversation could not run (screen_locked, accessibility_denied);
-// no row within the grace, no_match; a row with a send error, send_error; else sent.
+// osascript's failure is messages_error, unless a new conversation could not run (screen_locked, accessibility_denied),
+// or could not be verified (ui_unverified: unconfirmed, as the owner may still send the conversation left open); no row
+// within the grace, unconfirmed as no_match (it may have gone out); a row with a send error, send_error; else sent.
+// Unconfirmed is never retried.
 function recordedOf({ sent, match }: SendAttempt): Recorded {
-  if (!sent.ok) return { result: 'error', error: sent.error, outcome: 'failed', reason: sent.reason ?? 'messages_error' };
-  if (match === undefined) return { result: 'no_match', outcome: 'failed', reason: 'no_match' };
+  if (!sent.ok) return { result: 'error', error: sent.error, outcome: sent.reason === 'ui_unverified' ? 'unconfirmed' : 'failed', reason: sent.reason ?? 'messages_error' };
+  if (match === undefined) return { result: 'no_match', outcome: 'unconfirmed', reason: 'no_match' };
   if (match.error !== 0) return { result: 'error', error: `Messages error ${match.error}`, outcome: 'failed', reason: 'send_error' };
   return { result: 'sent', outcome: 'sent', sentMessageGuid: match.messageGuid };
 }

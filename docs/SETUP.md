@@ -216,6 +216,9 @@ The build:
   BRIDGE_SIGN_IDENTITY='<identity>' pnpm --dir packages/daemon run build:app --target prod
   ```
 
+- Locks the app down: it can't be run as plain Node or with a debugger, and it loads only its own code, checked
+  against a hash, with your bridge's address packed inside. So no other program on your Mac can borrow the app's
+  permissions or point it at another bridge.
 - Installs a LaunchAgent at `~/Library/LaunchAgents/dev.imessage-fire-bridge.mac.plist` and starts the app.
 
 The app is called **iMessage Fire Bridge**. It lives in the menu bar only, with no Dock icon.
@@ -235,7 +238,9 @@ Open **System Settings > Privacy & Security** and allow the app at the path the 
 - **Automation > Messages**: needed to send texts. macOS asks the first time the app sends.
 - **Accessibility**: only for the fallback send method. When a text to someone with no existing chat fails, the app
   opens a new conversation in Messages and presses Return for you, which needs this permission. macOS may also ask to
-  let the app control System Events for this; allow it (**Privacy & Security > Automation**).
+  let the app control System Events for this; allow it (**Privacy & Security > Automation**). Before pressing Return,
+  the app checks that Messages is in front and shows the recipient and your exact text. If not, it presses nothing,
+  leaves the conversation open, and the send shows as **Unconfirmed** in the bridge panel's **History** tab.
 
 After granting Full Disk Access, restart the app so it picks it up:
 

@@ -22,8 +22,9 @@
 // F019 (API 15): pause all sends: settings.sendsPaused reads whether every send is paused, settings.setSendsPaused (the
 // Mac app's only) pauses or resumes, and a claim of a due request answers { claimed: false, paused: true } while paused.
 // Hardening (API 16): outbox.listPending and outbox.edit answer each request's requesting app (requestedBy, as
-// outbox.history does) instead of its raw client_id.
-export const API_VERSION = 16;
+// outbox.history does) instead of its raw client_id. API 17: the unconfirmed status and recordAttempt outcome, and
+// textHash hashes the normalized text.
+export const API_VERSION = 17;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
@@ -93,9 +94,10 @@ export function textWithCaptions(body: string | null, attachments: readonly { ca
 export const MAX_SEND_TEXT_LENGTH = MAX_TEXT_LENGTH;
 /**
  * Where a send request is (D03 outbox): F012's statuses, F013's retry_wait (a failed attempt waits to retry), F016's
- * scheduled (waiting for its sendAt), and F017's cancelled (by the owner or an agent, before the Mac sent it).
+ * scheduled (waiting for its sendAt), F017's cancelled (by the owner or an agent, before the Mac sent it), and
+ * unconfirmed: it may have been sent but no sent row confirms it (check Messages), so it is never sent again.
  */
-export type OutboxStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait' | 'sent' | 'delivered' | 'failed' | 'cancelled';
+export type OutboxStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait' | 'sent' | 'delivered' | 'failed' | 'unconfirmed' | 'cancelled';
 /**
  * How long a claimed or sending request is the Mac app's before it may be recovered (F015), in seconds from its claimedAt
  * or sendingAt, when system/settings sets none: past the Mac app's 60 s wait for a sent row, and some clock skew.
@@ -206,9 +208,14 @@ export function handleMatchKey(handle: string): string | undefined {
   return digits === '' ? undefined : digits.slice(-10);
 }
 
-/** The lowercase hex SHA-256 of this text's UTF-8 bytes: what the bridge stores and the Mac app matches its sent row by. */
+/** A send's text as both sides hash it (and the Mac app shows it in a new conversation): NFC, CRLF and CR as LF, trailing white space trimmed. */
+export function normalizedSendText(text: string): string {
+  return text.normalize('NFC').replace(/\r\n?/g, '\n').trimEnd();
+}
+
+/** The lowercase hex SHA-256 of this text's normalized UTF-8 bytes: what the bridge stores and the Mac app matches its sent row by. */
 export async function textHash(text: string): Promise<string> {
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', UTF8.encode(text)));
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', UTF8.encode(normalizedSendText(text))));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 

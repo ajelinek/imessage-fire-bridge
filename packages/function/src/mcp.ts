@@ -187,7 +187,8 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
       description:
         'Gives where a send_text request is: scheduled (waiting for its sendAt), queued, claimed or sending (the Mac has ' +
         'it), retry_wait (an attempt failed, for a reason; it is tried again at nextAttemptAt), sent, delivered, failed ' +
-        'with a reason, or cancelled (by cancel_send); when it is scheduled for (sendAt in UTC, localSendAt in its timezone, all null when it was sent ' +
+        'with a reason, unconfirmed (it may have been sent but could not be confirmed: check Messages; never tried again), ' +
+        'or cancelled (by cancel_send); when it is scheduled for (sendAt in UTC, localSendAt in its timezone, all null when it was sent ' +
         'at once), its sent and delivered times, and each attempt to send it (its service, method and result). Never its text.',
       inputSchema: sendRequestInput,
     },
@@ -218,7 +219,8 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
       title: 'List send history',
       description:
         "Lists the owner's send requests, newest first by creation, in any status (scheduled, queued, claimed, sending, " +
-        "retry_wait, sent, delivered, failed, cancelled): each one's requestId, `to`, text, status, reason, createdAt, " +
+        'retry_wait, sent, delivered, failed, unconfirmed (it may have been sent but could not be confirmed: check ' +
+        "Messages), cancelled): each one's requestId, `to`, text, status, reason, createdAt, " +
         'updatedAt, sentAt, deliveredAt, sentMessageGuid, nextAttemptAt, its schedule (sendAt in UTC, localSendAt and ' +
         'timezone; all null to send now), requestedBy (the app that created it: id, the same id as in the Connected apps ' +
         'list, its name, and whether it is revoked), and each attempt (n, service, method, at, result and error code; never ' +

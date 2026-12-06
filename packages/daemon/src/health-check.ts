@@ -77,7 +77,7 @@ const TOKEN_LETTERS = 10;
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
 // The request statuses that end the test send, sent or not, and the reason a request fails at once for its recipient.
 const SENT: readonly string[] = ['sent', 'delivered'];
-const NOT_SENT: readonly string[] = ['failed', 'cancelled'];
+const NOT_SENT: readonly string[] = ['failed', 'unconfirmed', 'cancelled'];
 const INVALID_RECIPIENT = 'invalid_recipient';
 // The HTTP status of the bridge refusing a create's input (its recipient), as against the session or an outage.
 const BAD_REQUEST = 400;
@@ -374,10 +374,11 @@ function permissionsResult(permissions: PermissionView[]): StepResult {
   return failed('permissions', `${lines.join(' ')} ${COPY.permissions[1]}`);
 }
 
-/** A request that ended unsent: refused at once for its recipient, or failed or cancelled (with its reason code). */
+/** A request that ended unsent or unconfirmed: refused at once for its recipient, failed, cancelled or maybe sent. */
 function notSentResult({ status, reason }: SendStatus): StepResult {
   if (reason === INVALID_RECIPIENT) return failed('recipient');
   const why = reason === null ? status : `${status}: ${reason}`;
+  if (status === 'unconfirmed') return failed('sendFailed', `The test text may have been sent but couldn’t be confirmed (${why}); check Messages.`);
   return failed('sendFailed', `Messages couldn’t send the test text (${why}); see History for the reason.`);
 }
 

@@ -1,13 +1,14 @@
 // F008 fixtures for attachment captioning: an attachment file on the fixture Mac (a photo, its attachment row's fields,
 // FixtureAttachment), fixture captioner scripts (sh, written by the test into a temp folder) that print a caption,
-// record each run's argv and environment to files beside them, sleep, exit non-zero, print nothing or start a child
+// record each run's argv and environment (and, when asked, its working folder and which paths it could read) to files
+// beside them, sleep, exit non-zero, print nothing or start a child
 // that outlives them, and the owner's captioning choice saved through the app's own setting. Also every document the
 // bridge's database holds, in every collection, read as an administrator (TS009), and a stand-in for the Captioning
 // window (its view and IPC as main.ts gives the window's controller them, TS002, TS007), and the recorded linked app with the owner's custom command saved in it
 // (withCaptioning), with the placeholder, caption and timeout the caption scenarios share. No fixture runs the real
-// claude or codex.
+// claude, codex or opencode.
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, vi } from 'vitest';
 import { collectionDocuments, collectionIds, type FirestoreDocument } from '../../function/test/support.js';
@@ -29,9 +30,11 @@ export const TEST_TIMEOUT_MS = 60_000;
 /**
  * How a fixture captioner run behaves: the caption it prints (none unless given), its exit code (0 unless given), how
  * long it sleeps first (none unless given), and whether it first starts a child that sleeps on (its process ID
- * recorded), for the timeout's kill (TS005).
+ * recorded), for the timeout's kill (TS005), holding the run's output unless childLeavesOutput.
  */
-export type CaptionerBehavior = { caption?: string; exitCode?: number; sleepS?: number; startsChild?: boolean };
+export type CaptionerBehavior = { caption?: string; exitCode?: number; sleepS?: number; startsChild?: boolean; childLeavesOutput?: boolean; recordsFolder?: boolean; reads?: string[] };
+/** The working folder a run recorded (with recordsFolder): its physical path, its mode (octal) and a copy of its files. */
+export type RecordedFolder = { path: string; mode: string; files: Record<string, string> };
 /** A fixture captioner: the command the owner enters (Custom, or a preset's CLI name), and its record of each run. */
 export type FixtureCaptioner = {
   /** The custom command, naming the attachment's path as {file}; for a preset's CLI, its name. */
@@ -44,6 +47,10 @@ export type FixtureCaptioner = {
   processIds(): number[];
   /** The environment the last run got, by name. */
   environment(): Map<string, string>;
+  /** The last run's working folder, once recorded (recordsFolder): each file's bytes as hex, 'folder' for a folder. */
+  workingFolder(): RecordedFolder | undefined;
+  /** Each path the run tried to read (reads), as `read <path>` or `denied <path>`. */
+  reads(): string[];
 };
 
 /**
@@ -89,17 +96,27 @@ export function fixtureCaptioner(dir: string, behavior: CaptionerBehavior = {}):
  * exit code. It uses only the shell's built-ins and absolute paths, since the app sets its own search path.
  */
 export function fixtureExecutable(dir: string, name: string, behavior: CaptionerBehavior = {}): FixtureCaptioner {
-  const [argvFile, envFile, pidFile, doneFile] = ['argv', 'env', 'pids', 'done'].map((kind) => join(dir, `${name}.${kind}`)) as [string, string, string, string];
-  writeFileSync(join(dir, name), captionerScript(behavior, { argvFile, envFile, pidFile, doneFile }));
+  const kinds = ['argv', 'env', 'pids', 'done', 'folder', 'files', 'reads'];
+  const files = Object.fromEntries(kinds.map((kind) => [kind, join(dir, `${name}.${kind}`)])) as ScriptFiles;
+  writeFileSync(join(dir, name), captionerScript(behavior, files));
   chmodSync(join(dir, name), 0o755);
   const lines = (file: string, separator: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split(separator).filter(Boolean) : []);
   return {
     command: name,
-    runs: () => lines(argvFile, '\n\n').map((run) => run.split('\n')),
-    finished: () => existsSync(doneFile),
-    processIds: () => lines(pidFile, '\n').map(Number),
-    environment: () => new Map(lines(envFile, '\n').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])),
+    runs: () => lines(files.argv, '\n\n').map((run) => run.split('\n')),
+    finished: () => existsSync(files.done),
+    processIds: () => lines(files.pids, '\n').map(Number),
+    environment: () => new Map(lines(files.env, '\n').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])),
+    workingFolder: () => recordedFolder(lines(files.folder, '\n'), files.files),
+    reads: () => lines(files.reads, '\n'),
   };
+}
+
+// The working folder a run recorded: its path and mode lines, once both are written, and the copy of its files.
+function recordedFolder([path, mode]: string[], copy: string): RecordedFolder | undefined {
+  if (path === undefined || mode === undefined) return undefined;
+  const entries = readdirSync(copy, { withFileTypes: true });
+  return { path, mode, files: Object.fromEntries(entries.map((entry) => [entry.name, entry.isDirectory() ? 'folder' : readFileSync(join(copy, entry.name)).toString('hex')])) };
 }
 
 /** The owner's choice of a custom command, as the Captioning window saves it. */
@@ -182,19 +199,32 @@ export async function everyBridgeDocument(): Promise<FirestoreDocument[]> {
   return (await Promise.all((await collectionIds()).map((id) => collectionDocuments(id)))).flat();
 }
 
-// The script: records its argv and environment, optionally starts a sleeping child (its PID recorded with its own),
-// sleeps, marks itself finished, prints the caption and exits.
-function captionerScript({ caption, exitCode = 0, sleepS, startsChild = false }: CaptionerBehavior, files: { argvFile: string; envFile: string; pidFile: string; doneFile: string }): string {
+/** Where a fixture script records each kind of thing, beside itself. */
+type ScriptFiles = Record<'argv' | 'env' | 'pids' | 'done' | 'folder' | 'files' | 'reads', string>;
+
+// The script: records its argv and environment, optionally its working folder (a copy of its files first, then its
+// path and mode) and whether it can read each path given, optionally starts a sleeping child (its PID recorded with its
+// own), sleeps, marks itself finished, prints the caption and exits.
+// The script line starting the sleeping child, holding the run's output unless it leaves it; its PID is recorded here.
+function childStart(leavesOutput: boolean | undefined, pids: string): string {
+  return `/bin/sleep 60 ${leavesOutput ? '> /dev/null ' : ''}& printf '%s\\n' "$!" >> ${pids}`;
+}
+
+function captionerScript({ caption, exitCode = 0, sleepS, startsChild = false, childLeavesOutput, recordsFolder = false, reads = [] }: CaptionerBehavior, files: ScriptFiles): string {
   const quoted = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+  const tryRead = (path: string): string =>
+    `if /bin/cat ${quoted(path)} > /dev/null 2>&1; then printf 'read %s\\n' ${quoted(path)}; else printf 'denied %s\\n' ${quoted(path)}; fi >> ${quoted(files.reads)}`;
   return [
     '#!/bin/sh',
-    `for argument in "$@"; do printf '%s\\n' "$argument" >> ${quoted(files.argvFile)}; done`,
-    `printf '\\n' >> ${quoted(files.argvFile)}`,
-    `/usr/bin/env > ${quoted(files.envFile)}`,
-    `printf '%s\\n' "$$" >> ${quoted(files.pidFile)}`,
-    ...(startsChild ? [`/bin/sleep 60 & printf '%s\\n' "$!" >> ${quoted(files.pidFile)}`] : []),
+    `for argument in "$@"; do printf '%s\\n' "$argument" >> ${quoted(files.argv)}; done`,
+    `printf '\\n' >> ${quoted(files.argv)}`,
+    `/usr/bin/env > ${quoted(files.env)}`,
+    ...(recordsFolder ? [`/bin/cp -R . ${quoted(files.files)}`, `{ /bin/pwd -P; /usr/bin/stat -f %Lp .; } > ${quoted(files.folder)}`] : []),
+    ...reads.map(tryRead),
+    `printf '%s\\n' "$$" >> ${quoted(files.pids)}`,
+    ...(startsChild ? [childStart(childLeavesOutput, quoted(files.pids))] : []),
     ...(sleepS === undefined ? [] : [`/bin/sleep ${sleepS}`]),
-    `: > ${quoted(files.doneFile)}`,
+    `: > ${quoted(files.done)}`,
     ...(caption === undefined ? [] : [`printf '%s' ${quoted(caption)}`]),
     `exit ${exitCode}`,
     '',

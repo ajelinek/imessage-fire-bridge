@@ -2,10 +2,11 @@
 // plus its claimLeaseSeconds, copied at create, 120 by default) is recovered by the Mac app's outbox.recover with what it
 // found in chat.db. A claimed request goes back in the queue (no attempt counted) whatever was found: it was never sent,
 // so any row is another send's. For a sending one, a clean row records it sent (unless another request was sent as that
-// row: then it counts as none), an errored row a send_error attempt, and no row a no_match one, each failure under F013's
-// rule. A request whose lease has not ended, or that is not claimed or sending, is never recovered, nor one by a finding
-// made for another status than its stored one (the Mac app's view of it out of date). The Mac app's calls
-// are made here as it makes them (createCaller); no text is ever sent. TS006: the guards and each transition; API 9.
+// row: then it counts as none), an errored row a send_error attempt under F013's rule, and no row a no_match one that
+// ends it unconfirmed (it may have gone out), never retried. A request whose lease has not ended, or that is not
+// claimed or sending, is never recovered, nor one by a finding made for another status than its stored one (the Mac
+// app's view of it out of date). The Mac app's calls are made here as it makes them (createCaller); no text is ever
+// sent. TS006: the guards and each transition; API 9.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { TRPCError } from '@trpc/server';
@@ -150,7 +151,7 @@ test('a sending request with a clean row is recorded sent as that row, through t
   expect(await storedFields(requestId)).toMatchObject({ sendingAt: { nullValue: null }, sendingMethod: { nullValue: null }, sendingStartedAt: { nullValue: null } });
 });
 
-test('a sending request whose only row is the one another request was sent as gets a no_match attempt @TS006 @errorPath', { timeout: 30_000 }, async () => {
+test('a sending request whose only row is the one another request was sent as ends unconfirmed @TS006 @errorPath', { timeout: 30_000 }, async () => {
   // Given a short lease, a request sent as the row, and another with the same text, sending, past its lease.
   await writeSendSettings({ claimLeaseSeconds: LEASE_SECONDS });
   const first = await sending();
@@ -159,10 +160,10 @@ test('a sending request whose only row is the one another request was sent as ge
   await delay(PAST_LEASE_MS);
 
   // When the Mac app recovers it with that row.
-  expect(await mac.outbox.recover({ requestId, status: 'sending', found: CLEAN_ROW })).toEqual({ recovered: true, status: 'retry_wait' });
+  expect(await mac.outbox.recover({ requestId, status: 'sending', found: CLEAN_ROW })).toEqual({ recovered: true, status: 'unconfirmed' });
 
-  // Then it counts as no row: a no_match attempt, waiting to retry; the first request is still sent as the row.
-  expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'retry_wait', reason: 'no_match', sentMessageGuid: null, attempts: [{ n: 1, result: 'no_match' }] });
+  // Then it counts as no row: a no_match attempt, unconfirmed; the first request is still sent as the row.
+  expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'unconfirmed', reason: 'no_match', sentMessageGuid: null, attempts: [{ n: 1, result: 'no_match' }] });
   expect(await agent.outbox.status({ requestId: first })).toMatchObject({ status: 'sent', sentMessageGuid: SENT_GUID });
 });
 
@@ -179,20 +180,21 @@ test('a recovered send whose message is synced and delivered already is delivere
 });
 
 test.each([
-  { finding: 'no row', found: null, result: 'no_match', reason: 'no_match' },
-  { finding: 'an errored row', found: ERRORED_ROW, result: 'error', reason: 'send_error' },
-] as const)('a sending request with $finding gets a $reason attempt after its lease, and waits to retry @TS006 @errorPath', { timeout: 30_000 }, async ({ found, result, reason }) => {
+  { finding: 'no row', found: null, result: 'no_match', reason: 'no_match', status: 'unconfirmed', nextAttemptAt: null },
+  { finding: 'an errored row', found: ERRORED_ROW, result: 'error', reason: 'send_error', status: 'retry_wait', nextAttemptAt: expect.any(String) },
+] as const)('a sending request with $finding gets a $reason attempt after its lease, and is then $status @TS006 @errorPath', { timeout: 30_000 }, async ({ found, result, reason, status, nextAttemptAt }) => {
   // Given a short lease, and a request the Mac app was sending, past its lease.
   await writeSendSettings({ claimLeaseSeconds: LEASE_SECONDS });
   const requestId = await sending();
   await delay(PAST_LEASE_MS);
 
   // When the Mac app recovers it with that finding.
-  expect(await mac.outbox.recover({ requestId, status: 'sending', found })).toEqual({ recovered: true, status: 'retry_wait' });
+  expect(await mac.outbox.recover({ requestId, status: 'sending', found })).toEqual({ recovered: true, status });
 
-  // Then one failed attempt is recorded for that reason, by the method it was sending by, and it waits to retry.
+  // Then one attempt is recorded for that reason, by the method it was sending by: with no row it may have gone out, so
+  // it ends unconfirmed, never retried; an errored row waits to retry.
   const attempt = { n: 1, service: 'iMessage', method: 'chat', result, at: new Date(found === null ? STARTED_AT : ROW_AT).toISOString() };
-  expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'retry_wait', reason, nextAttemptAt: expect.any(String), attempts: [attempt] });
+  expect(await agent.outbox.status({ requestId })).toMatchObject({ status, reason, nextAttemptAt, attempts: [attempt] });
   expect(await storedFields(requestId)).toMatchObject({ sendingAt: { nullValue: null }, sendingMethod: { nullValue: null } });
 });
 
@@ -201,8 +203,8 @@ test('a recovered sending request\'s failure on its last attempt ends it failed,
   const requestId = await sending();
   await delay(PAST_LEASE_MS);
 
-  expect(await mac.outbox.recover({ requestId, status: 'sending', found: null })).toEqual({ recovered: true, status: 'failed' });
-  expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'failed', reason: 'attempts_exhausted', attempts: [{ n: 1, result: 'no_match' }] });
+  expect(await mac.outbox.recover({ requestId, status: 'sending', found: ERRORED_ROW })).toEqual({ recovered: true, status: 'failed' });
+  expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'failed', reason: 'attempts_exhausted', attempts: [{ n: 1, result: 'error' }] });
 });
 
 /** An agent queues a text to a phone number: its requestId. */

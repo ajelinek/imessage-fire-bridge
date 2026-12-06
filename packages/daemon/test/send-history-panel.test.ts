@@ -13,7 +13,7 @@ import { deleteClientRecord, requestTrpc } from '../../function/test/support.js'
 import { LOAD_FAILED } from '../src/bridge-list-feed.js';
 import { SEND_HISTORY_CHANNELS, sendHistoryPanel, type SendHistorySnapshot } from '../src/send-history-panel.js';
 import { latestSnapshot as latestOn, openedPopover, type PopoverStandIn } from './popover-support.js';
-import { queueSend, statusReaches, useSendSettings, withSendingApp } from './send-support.js';
+import { GRACE_MS, queueSend, statusReaches, useSendSettings, withSendingApp } from './send-support.js';
 import { EMULATOR_TOKEN_LIFETIME_S, JANE, registeredClientId, waitForMenuLines, withLaunchedApp } from './support.js';
 
 const PRELOAD = join(import.meta.dirname, '..', 'src', 'popover-preload.cts');
@@ -45,6 +45,22 @@ test('the owner opens the popover and sees the recent send history, its failure 
       { requestId: sent.requestId, status: 'sent', attempts: [{ n: 1, result: 'sent' }], requestedBy: { revoked: false } },
       { requestId: failed.requestId, status: 'failed', reason: 'attempts_exhausted', attempts: [{ n: 1, result: 'error' }], requestedBy: { revoked: false } },
     ]);
+  }),
+);
+
+test('an unconfirmed send is in the history with its reason, and raises the failed-send badge as a failure does', { timeout: 60_000 }, () =>
+  withSendingApp(async ({ launched: { app }, messages, token }) => {
+    // Given a send Messages took but wrote no row for, so it ended unconfirmed.
+    messages.behavior = 'writesNothing';
+    const request = await queueSend(token, JANE);
+    await statusReaches(token, request.requestId, 'unconfirmed', GRACE_MS + SNAPSHOT_WAIT_MS);
+
+    // When the owner opens the popover, then its history lists it first, unconfirmed with its reason.
+    const stand = openPopover(app);
+    const history = await snapshotIsBridgeHistory(stand, token, (sends) => sends[0]?.requestId === request.requestId);
+    expect(history.sends[0]).toMatchObject({ status: 'unconfirmed', reason: 'no_match', attempts: [{ n: 1, result: 'no_match' }] });
+    // And the failed-send badge counts it, unseen.
+    expect(app.failedSends.active).toBe(true);
   }),
 );
 

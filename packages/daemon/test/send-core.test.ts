@@ -2,7 +2,8 @@
 // withMacFixture), the osascript call's argv and its failure note (TS103), and TS107's refusals of the owner-run script's
 // argument check; F013's SMS send (TS003) and RCS confirmation (TS007). F014: the method escalation for a new handle
 // (TS001, TS003), the new-conversation send's argv, URL and preconditions (TS001, TS002, TS004, TS005), and the script's
-// --method (TS007). No send runs: osascript, ioreg and open are a recording stand-in, and the argument check runs nothing.
+// --method (TS007); its verify-then-press abort (ui_unverified), and matching by the normalized text hash. No send
+// runs: osascript, ioreg and open are a recording stand-in, and the argument check runs nothing.
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { ChatDb } from '../src/chat-db.js';
@@ -145,18 +146,45 @@ test('an SMS send to a handle with an SMS chat goes to that chat whatever the pr
     expect(resolveSendTarget(chatDb(), JANE, 'SMS', 'participant')).toEqual({ method: 'ui', target: JANE, service: 'SMS' });
   }));
 
-test('a new-conversation send checks the screen, opens an imessage: URL with the text, then presses Return, argv only @F014-TS001', async () => {
+test('a new-conversation send checks the screen, opens an imessage: URL with the text, then verifies and presses Return, argv only @F014-TS001', async () => {
   const mac = recordingMac(UNLOCKED);
   await expect(sendViaMessages(mac.run, { method: 'ui', target: NO_CHAT, text: TEXT })).resolves.toEqual({ ok: true });
-  const [ioreg, open, [command, flag, script, endOfOptions, ...argv] = []] = mac.calls;
+  const [ioreg, open, [command, flag, script = '', endOfOptions, ...argv] = []] = mac.calls;
   expect(ioreg).toEqual([IOREG, '-n', 'Root', '-d1', '-a']);
   expect(open).toEqual([OPEN, `imessage:${NO_CHAT}?body=${encodeURIComponent(TEXT)}`]);
   expect([command, flag, endOfOptions]).toEqual([OSASCRIPT, '-e', '--']);
-  expect(argv).toEqual([expect.stringMatching(/^\d+$/)]);
-  expect(script).toContain('tell application "Messages" to activate');
-  expect(script).toContain('keystroke return');
+  expect(argv).toEqual([expect.stringMatching(/^\d+$/), NO_CHAT, TEXT]);
+  // The script presses Return only once Messages is frontmost and its front window has the focused compose field holding
+  // exactly the text and a recipient naming the handle; else it raises its own error number, pressing nothing.
+  for (const part of ['tell application "Messages" to activate', 'frontmost', 'entire contents of front window', 'AXFocused', 'considering case', 'number 9001', 'keystroke return']) expect(script).toContain(part);
+  expect(script).not.toContain(TEXT);
+  expect(script).not.toContain(NO_CHAT);
+  // Inside the System Events tell, "focused" compiles as a UI element property, not a local variable.
+  expect(script).not.toMatch(/\b(set|if) focused\b/);
   expect(mac.calls).toHaveLength(3);
 });
+
+test('a new conversation the script cannot verify fails as ui_unverified, quoting nothing @errorPath', async () => {
+  const mac = recordingMac(UNLOCKED, { status: 1, stdout: '', stderr: 'execution error: The new conversation could not be verified. (9001)\n' });
+  await expect(sendViaMessages(mac.run, { method: 'ui', target: NO_CHAT, text: TEXT })).resolves.toEqual({ ok: false, error: 'osascript exit 1 (9001)', reason: 'ui_unverified' });
+});
+
+test('a new conversation carries the text as it is hashed: NFC, LF line endings, no trailing white space, in its URL and its verification', async () => {
+  const mac = recordingMac(UNLOCKED);
+  await sendViaMessages(mac.run, { method: 'ui', target: NO_CHAT, text: 'Café at 7\r\nsee you \n' });
+  const normalized = 'Café at 7\nsee you';
+  expect(mac.calls[1]).toEqual([OPEN, `imessage:${NO_CHAT}?body=${encodeURIComponent(normalized)}`]);
+  expect(mac.calls[2]?.slice(-2)).toEqual([NO_CHAT, normalized]);
+});
+
+test('a sent row whose text differs from the request\'s only in line endings, trailing white space or Unicode form confirms it', () =>
+  withChatDb(async (mac, chatDb) => {
+    const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
+    const since = Date.now();
+    const written = mac.messages.write(jane, { text: 'Café at 7\r\nsee you\n', fromMe: true });
+    const match = await confirmSent(chatDb(), { method: 'chat', target: jane.guid, textHash: await textHash('Café at 7\nsee you'), since, graceMs: 0 });
+    expect(match).toEqual({ messageGuid: written.guid, error: 0, service: 'iMessage' });
+  }));
 
 test('a new-conversation send by SMS opens an sms: URL @F014-TS002', async () => {
   const mac = recordingMac(UNLOCKED);

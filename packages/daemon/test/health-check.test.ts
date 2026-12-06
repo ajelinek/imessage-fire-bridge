@@ -355,6 +355,14 @@ test('when Messages fails the send, the test send fails naming Messages on this 
     expect(stepOf(failed, 'send')).toMatchObject({ status: 'failed', part: 'Messages on this Mac', hint: expect.stringMatching(/History/) });
     expect(failed.outcome).toBe('failed');
     expect(await outboxRows()).toMatchObject([{ status: 'failed' }]);
+
+    // When Messages takes the send but no row confirms it, so the request ends unconfirmed.
+    await clearOutbox();
+    messages.behavior = 'writesNothing';
+    const unconfirmed = await runFromPanel(stand, { handle: JANE });
+    // Then the test send failed, its hint saying the text may have been sent and to check Messages.
+    expect(stepOf(unconfirmed, 'send')).toMatchObject({ status: 'failed', part: 'Messages on this Mac', hint: expect.stringMatching(/may have been sent.*check Messages/) });
+    expect(await outboxRows()).toMatchObject([{ status: 'unconfirmed' }]);
   }),
 );
 
