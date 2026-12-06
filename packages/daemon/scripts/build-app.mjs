@@ -2,13 +2,14 @@
 //   pnpm --dir packages/daemon run build:app [--target emulator|prod] [--no-install]
 // It compiles the daemon, stages it with production dependencies only (`pnpm deploy --prod`, hoisted, so the
 // .app holds real directories rather than pnpm's workspace symlinks), fixes the bridge address into the stage
-// (bridge-config.json, read by main.ts), strips the bridge's code the compile pulled in for its types (only the two
+// (bridge-config.json, read by main.ts) with a fresh build id beside it (F024, build-info.json), strips the bridge's code the compile pulled in for its types (only the two
 // dependency-free leaf modules the app runs stay), and packages and signs the .app with @electron/packager: ad hoc by
 // default, with a named identity only when BRIDGE_SIGN_IDENTITY is set. Then it writes the per-user LaunchAgent
 // and loads it for the owner's session, booting out the previous job first on a rebuild. --no-install writes the
 // LaunchAgent definition next to the app instead and runs no launchctl step. Output goes to packages/daemon/out
 // (gitignored, rebuilt every run).
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -44,7 +45,7 @@ const STAGE_IGNORE = [
 /**
  * @typedef {'emulator' | 'prod'} BuildTarget
  * @typedef {(args: string[]) => Promise<void>} Launchctl
- * @typedef {{ appPath: string; executablePath: string; configPath: string; plistPath: string; label: string }} BuiltApp
+ * @typedef {{ appPath: string; executablePath: string; configPath: string; buildInfoPath: string; plistPath: string; label: string }} BuiltApp
  */
 
 /**
@@ -56,12 +57,12 @@ export async function buildApp({ target, outDir, launchAgentsDir = LAUNCH_AGENTS
   const plistPath = join(install ? launchAgentsDir : outDir, `${BUNDLE_ID}.plist`);
   const session = `gui/${process.getuid?.()}`;
   if (install && existsSync(plistPath)) await unloadPrevious(launchctl, session);
-  const { stageDir, configFile } = await stageApp(target, outDir);
-  const { appPath, executablePath } = await packageApp({ stageDir, outDir, configFile });
+  const { stageDir, configFile, buildInfoFile } = await stageApp(target, outDir);
+  const { appPath, executablePath } = await packageApp({ stageDir, outDir, unpacked: [configFile, buildInfoFile] });
   writeLaunchAgent(plistPath, executablePath);
   if (install) await launchctl(['bootstrap', session, plistPath]);
-  const configPath = join(appPath, 'Contents', 'Resources', 'app.asar.unpacked', configFile);
-  return { appPath, executablePath, configPath, plistPath, label: BUNDLE_ID };
+  const unpackedDir = join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
+  return { appPath, executablePath, configPath: join(unpackedDir, configFile), buildInfoPath: join(unpackedDir, buildInfoFile), plistPath, label: BUNDLE_ID };
 }
 
 if (isCliEntry(import.meta.url)) await main();
@@ -89,11 +90,13 @@ async function stageApp(target, outDir) {
   rmSync(stageDir, { recursive: true, force: true });
   const deploy = ['--filter', '@imessage-fire-bridge/daemon', 'deploy', '--prod', '--config.node-linker=hoisted', stageDir];
   execFileSync('pnpm', deploy, { cwd: REPO_ROOT, stdio: 'inherit' });
-  // The compiled module, so the build resolves the address exactly as the app's own code does.
-  const { BRIDGE_CONFIG_FILE, bridgeConfigJson, bridgeTarget } = await import('../lib/daemon/src/bridge.js');
+  // The compiled module, so the build resolves the address (and writes its id) exactly as the app's own code reads them.
+  const { BRIDGE_CONFIG_FILE, BUILD_INFO_FILE, bridgeConfigJson, bridgeTarget, buildInfoJson } = await import('../lib/daemon/src/bridge.js');
   writeFileSync(join(stageDir, BRIDGE_CONFIG_FILE), bridgeConfigJson(bridgeTarget(target)));
+  // F024: a fresh id per build, so the app can tell it was rebuilt (and must be allowed again in System Settings).
+  writeFileSync(join(stageDir, BUILD_INFO_FILE), buildInfoJson(`${new Date().toISOString()}-${randomUUID()}`));
   stripBridgeCode(stageDir);
-  return { stageDir, configFile: BRIDGE_CONFIG_FILE };
+  return { stageDir, configFile: BRIDGE_CONFIG_FILE, buildInfoFile: BUILD_INFO_FILE };
 }
 
 // Leaves only the leaf modules under the stage's lib/function, and fails the build if any other bridge file remains.
@@ -109,7 +112,7 @@ function stripBridgeCode(stageDir) {
   if (left.join() !== kept.join()) throw new Error(`build-app: the staged app holds bridge files beyond its leaf modules: ${left.join(', ')}`);
 }
 
-async function packageApp({ stageDir, outDir, configFile }) {
+async function packageApp({ stageDir, outDir, unpacked }) {
   const { productName, devDependencies } = JSON.parse(readFileSync(join(PACKAGE_DIR, 'package.json'), 'utf8'));
   const [appDir] = await packager({
     dir: stageDir,
@@ -122,9 +125,9 @@ async function packageApp({ stageDir, outDir, configFile }) {
     // The stage installs no electron to infer the version from; it is exact-pinned in package.json.
     electronVersion: devDependencies.electron,
     extendInfo: { LSUIElement: true },
-    // Unpacked beside app.asar so the build's bridge address stays readable outside Electron; the app reads it
+    // Unpacked beside app.asar so the build's bridge address and id stay readable outside Electron; the app reads them
     // through app.asar as usual.
-    asar: { unpack: configFile },
+    asar: { unpack: `{${unpacked.join(',')}}` },
     // `pnpm deploy --prod` already left production dependencies only.
     prune: false,
     ignore: STAGE_IGNORE,

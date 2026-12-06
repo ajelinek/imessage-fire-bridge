@@ -1,5 +1,6 @@
 // F026: the owner docs (README.md and docs/SETUP.md) name only pnpm scripts that exist in the package they run in,
-// and the guide names the real signing secret, database id and connector path. Pure file reads: no emulator.
+// and the guide names the real signing secret, database id and connector path. F024 TS008: its setup check walks through
+// the Permissions check. Pure file reads: no emulator.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -45,6 +46,14 @@ test('the guide names the real signing secret, database id and connector path', 
   expect(guide()).toContain(`firebase functions:secrets:set ${secret}`);
   expect(guide()).toContain(`firebase firestore:databases:create ${database} `);
   expect(guide()).toContain(`https://<your-project-id>.web.app${mcpPath}`);
+});
+
+test('the guide\'s setup check walks through the Permissions check and keeps a place for the Health Check @F024-TS008', () => {
+  const check = guide().split('## 14. Check your setup')[1]?.split('\n## ')[0] ?? '';
+  expect(check).toContain('**Permissions**');
+  expect(check).toContain('**Open System Settings**');
+  expect(check).toContain('<!-- F027 Health Check menu item goes here -->');
+  expect(check).not.toContain('F024');
 });
 
 test.each(DOCS)('%s uses placeholders, never the upstream project host, API key or app id', (doc) => {
