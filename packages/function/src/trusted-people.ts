@@ -7,7 +7,8 @@
 // transaction on the document and system/settings: a phone number that is none in the owner's region is refused as
 // invalid_phone, one or an email that matches another entry's (handleMatchKey) as a duplicate, and an add beyond
 // MAX_TRUSTED_PEOPLE as full. The sender matcher is built from one read of the list per call, never cached, so a change
-// takes effect on the next read. Nothing here logs.
+// takes effect on the next read; a send's trusted-message basis (outbox create's askedBy) is checked the same way, with
+// the cited message, at send time. Nothing here logs.
 import { randomUUID } from 'node:crypto';
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { handleMatchKey, normalizeRecipient, type PhoneRegion } from './api-contract.js';
@@ -84,11 +85,19 @@ export function removeTrustedPerson(id: string): Promise<TrustedPersonRemoved | 
  * (no handle) never is.
  */
 export async function trustedSenders(): Promise<SenderCheck> {
-  const keys = new Set(entriesOf(await trustedUsersDocument().get()).flatMap(matchKeys));
-  return (handle) => {
-    const key = handle === null ? undefined : handleMatchKey(handle);
-    return key !== undefined && keys.has(key);
-  };
+  const entryOf = senderLookup(await trustedUsersDocument().get());
+  return (handle) => entryOf(handle) !== undefined;
+}
+
+/**
+ * The full name of the trusted person who sent this stored message, read with the list now; undefined unless the message
+ * exists, is no one-time code, is not the owner's own, and its sender handle is on the list.
+ */
+export async function trustedAuthorOf(messageGuid: string): Promise<string | undefined> {
+  const [message, list] = await db.getAll(db.collection('messages').doc(messageGuid), trustedUsersDocument());
+  if (!message?.exists || message.get('isOtp') !== false || message.get('isFromMe') !== false) return undefined;
+  const handle: unknown = message.get('senderHandle');
+  return typeof handle === 'string' ? senderLookup(list)(handle)?.fullName : undefined;
 }
 
 // Runs the change on the stored entries and the owner's default phone region (system/settings, read in the same
@@ -131,6 +140,15 @@ function fieldsOf({ fullName, phone, email }: TrustedPersonInput, region: PhoneR
 function handleOfKind(value: string, email: boolean, region?: PhoneRegion): string | undefined {
   const recipient = normalizeRecipient(value, region);
   return recipient.kind === 'handle' && recipient.handle.includes('@') === email ? recipient.handle : undefined;
+}
+
+// The stored list's entry a sender handle (in any stored form) matches by handleMatchKey; none for the owner (no handle).
+function senderLookup(list: DocumentSnapshot | undefined): (handle: string | null) => StoredEntry | undefined {
+  const byKey = new Map(entriesOf(list).flatMap((entry) => matchKeys(entry).map((key) => [key, entry] as const)));
+  return (handle) => {
+    const key = handle === null ? undefined : handleMatchKey(handle);
+    return key === undefined ? undefined : byKey.get(key);
+  };
 }
 
 function matchKeys({ phone, email }: StoredEntry): string[] {

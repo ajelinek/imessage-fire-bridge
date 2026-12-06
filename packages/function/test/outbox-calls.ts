@@ -6,36 +6,34 @@
 import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
 import { appRouter } from '../src/router.js';
-import { outboxDocuments } from './support.js';
+import { ASKED_BY_OWNER, outboxDocuments } from './support.js';
 
 export type Service = 'iMessage' | 'SMS' | 'RCS';
 export type Method = 'chat' | 'participant' | 'ui';
 export type Failure = { service?: Service; method?: Method; result?: 'error' | 'no_match'; reason?: string };
 /** When a queued request goes: none to send now, or a local sendAt (in its timezone, else the owner's). */
 export type Schedule = { sendAt?: string; timezone?: string };
-/** A queued request's text (QUEUED_TEXT unless given) and schedule. */
-export type QueueOptions = Schedule & { text?: string };
+/** A queued request's text (QUEUED_TEXT unless given), schedule, and the client that queues it (`agent` unless given). */
+export type QueueOptions = Schedule & { text?: string; by?: Caller };
+type Caller = ReturnType<typeof appRouter.createCaller>;
 
 const QUEUED_TEXT = 'Running 10 min late, save me a seat';
 // How long a due request may take to be claimed, past its nextAttemptAt.
 const DUE_WAIT_MS = 5_000;
 
-/** The agent's client id: the createdBy of every request agent queues. */
-export const AGENT_CLIENT_ID = 'connector';
-
-/** The Mac app's calls, and an agent's. */
+/** The Mac app's calls, and an agent's (client id "connector": the createdBy of every request it queues). */
 export const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
-export const agent = appRouter.createCaller({ uid: 'owner', clientId: AGENT_CLIENT_ID, macApp: false });
+export const agent = appRouter.createCaller({ uid: 'owner', clientId: 'connector', macApp: false });
 
-/** An agent queues a text to this recipient (queued, or with a sendAt scheduled when it is still ahead): its requestId. */
-export async function queue(to: string, { text = QUEUED_TEXT, ...schedule }: QueueOptions = {}): Promise<string> {
+/** A client queues a text to this recipient (queued, or with a sendAt scheduled when it is still ahead): its requestId. */
+export async function queue(to: string, { text = QUEUED_TEXT, by = agent, ...schedule }: QueueOptions = {}): Promise<string> {
   const requestId = randomUUID();
-  const created = await agent.outbox.create({ requestId, to, text, ...schedule });
+  const created = await by.outbox.create({ requestId, to, text, ...schedule, askedBy: ASKED_BY_OWNER });
   if (schedule.sendAt === undefined) expect(created).toMatchObject({ status: 'queued' });
   return requestId;
 }
 
-/** An agent queues a text, and its first attempt finds no chat (no_match), so it waits to retry: its requestId. */
+/** A client queues a text, and its first attempt finds no chat (no_match), so it waits to retry: its requestId. */
 export async function queueRetryWait(to: string, options?: QueueOptions): Promise<string> {
   const requestId = await queue(to, options);
   expect(await failAttempt(requestId, { result: 'no_match', reason: 'no_match' })).toBe('retry_wait');

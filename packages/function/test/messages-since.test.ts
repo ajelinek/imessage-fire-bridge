@@ -5,7 +5,7 @@
 // TS004: a rebuild makes old cursors stale. TS005: bad cursors and limits are tool errors. TS006: the untrusted-content
 // notice. TS007: every wipe call increments system/settings' syncEpoch and still deletes only messages and chats.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { UNTRUSTED_NOTICE } from '../src/mcp.js';
+import { TRUST_NOTICE } from '../src/mcp.js';
 import {
   clearCloudCopy,
   collectionDocuments,
@@ -46,7 +46,7 @@ const FROM_JANE = { isFromMe: false, senderHandle: JANE, senderName: 'Jane Doe' 
 const FROM_BOB = { isFromMe: false, senderHandle: BOB, senderName: 'Bob Smith' };
 const FROM_ME = { isFromMe: true, senderHandle: null, senderName: null };
 const ME = { handle: null, name: null, isMe: true };
-const unchanged = { senderTrusted: false, edited: null, unsent: false, replyToGuid: null };
+const unchanged = { trust: 'untrusted', edited: null, unsent: false, replyToGuid: null };
 const GROUP_SUMMARY = { chatGuid: GROUP, name: 'Soccer Group', isGroup: true };
 const DM_SUMMARY = { chatGuid: DM_JANE, name: 'Jane Doe', isGroup: false };
 // The history stored before the agent first checks: three messages.
@@ -72,7 +72,7 @@ const NEW_HITS = [
     reactions: [{ from: { ...BOB_IN, isMe: false }, type: 'like', at: iso(11) }],
     chat: GROUP_SUMMARY,
   },
-  { messageGuid: 'a-new-second', sentAt: iso(12), service: 'iMessage', from: ME, text: 'On my way', ...unchanged, reactions: [], chat: DM_SUMMARY },
+  { messageGuid: 'a-new-second', sentAt: iso(12), service: 'iMessage', from: ME, text: 'On my way', ...unchanged, trust: 'owner', reactions: [], chat: DM_SUMMARY },
   { messageGuid: 'm-new-third', sentAt: iso(13), service: 'iMessage', from: { ...BOB_IN, isMe: false }, text: 'See you there', ...unchanged, reactions: [], chat: GROUP_SUMMARY },
 ];
 const NOTHING_NEW = { messages: [], hasMore: false };
@@ -104,7 +104,7 @@ test('messages_since with no cursor gives a starting cursor; with it, exactly th
   const start = await readTool({});
 
   // Then it gets a cursor and no messages: it starts from now.
-  expect(start).toMatchObject({ notice: UNTRUSTED_NOTICE, ...NOTHING_NEW, cursor: expect.any(String) });
+  expect(start).toMatchObject({ notice: TRUST_NOTICE, ...NOTHING_NEW, cursor: expect.any(String) });
 
   // When new messages are stored, and the agent calls with that cursor.
   await seedCloudCopy(CHATS, NEW_MESSAGES);
@@ -199,7 +199,7 @@ test('a rebuild makes an old cursor stale; a fresh cursor then works @TS004 @err
   await seedCloudCopy(CHATS, OLD_HISTORY);
 
   // Then the old cursor is stale: no messages, no cursor, so the agent knows to start again.
-  expect(await readTool({ cursor: old['cursor'] })).toEqual({ notice: UNTRUSTED_NOTICE, stale: true, cursor: null, ...NOTHING_NEW });
+  expect(await readTool({ cursor: old['cursor'] })).toEqual({ notice: TRUST_NOTICE, stale: true, cursor: null, ...NOTHING_NEW });
 
   // When the agent takes a fresh cursor, and then a message is stored.
   const fresh = await readTool({});
@@ -254,7 +254,7 @@ test('every messages_since result carries the untrusted-content notice, and the 
   // And every result carries the notice, in its structured content and in its text, which is that same content.
   for (const result of [start, page, empty, stale]) {
     expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toMatchObject({ notice: UNTRUSTED_NOTICE });
+    expect(result.structuredContent).toMatchObject({ notice: TRUST_NOTICE });
     expect(JSON.parse(toolText(result))).toEqual(result.structuredContent);
   }
 });

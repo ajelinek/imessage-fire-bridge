@@ -3,7 +3,7 @@
 // TS003-TS004: a thread in order with names, reactions, edits, unsends and replies, one-time codes left out. TS005: every
 // result carries the untrusted-content notice. TS006: a bad call is a tool error that never echoes its input.
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { UNTRUSTED_NOTICE } from '../src/mcp.js';
+import { TRUST_NOTICE } from '../src/mcp.js';
 import {
   chatGuids,
   clearCloudCopy,
@@ -90,7 +90,7 @@ const THREAD = [
     sentAt: iso(1),
     service: 'iMessage',
     from: JANE_PERSON,
-    senderTrusted: false,
+    trust: 'untrusted',
     text: "Who's in for Saturday?",
     edited: null,
     unsent: false,
@@ -100,15 +100,15 @@ const THREAD = [
       { from: BOB_PERSON, type: 'emoji', emoji: '⚽', at: iso(3) },
     ],
   },
-  { messageGuid: 'm2-reply', sentAt: iso(4), service: 'iMessage', from: ME, senderTrusted: false, text: 'Me! Bring the ball?', edited: null, unsent: false, replyToGuid: 'm1-question', reactions: [] },
-  { messageGuid: 'm4-edited', sentAt: iso(6), service: 'iMessage', from: BOB_PERSON, senderTrusted: false, text: 'See you at 10', edited: iso(7), unsent: false, replyToGuid: null, reactions: [] },
-  { messageGuid: 'm5-unsent', sentAt: iso(8), service: 'iMessage', from: JANE_PERSON, senderTrusted: false, text: null, edited: null, unsent: true, replyToGuid: null, reactions: [] },
+  { messageGuid: 'm2-reply', sentAt: iso(4), service: 'iMessage', from: ME, trust: 'owner', text: 'Me! Bring the ball?', edited: null, unsent: false, replyToGuid: 'm1-question', reactions: [] },
+  { messageGuid: 'm4-edited', sentAt: iso(6), service: 'iMessage', from: BOB_PERSON, trust: 'untrusted', text: 'See you at 10', edited: iso(7), unsent: false, replyToGuid: null, reactions: [] },
+  { messageGuid: 'm5-unsent', sentAt: iso(8), service: 'iMessage', from: JANE_PERSON, trust: 'untrusted', text: null, edited: null, unsent: true, replyToGuid: null, reactions: [] },
   {
     messageGuid: 'm6-photo',
     sentAt: iso(10),
     service: 'iMessage',
     from: BOB_PERSON,
-    senderTrusted: false,
+    trust: 'untrusted',
     text: '[Attachment] A dog with a ball',
     edited: null,
     unsent: false,
@@ -207,7 +207,7 @@ test('every list_chats and read_thread result carries the untrusted-content noti
   // And every result carries the notice, in its structured content and in its text, which is that same content.
   for (const result of results) {
     expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toMatchObject({ notice: UNTRUSTED_NOTICE });
+    expect(result.structuredContent).toMatchObject({ notice: TRUST_NOTICE });
     expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
   }
 });

@@ -41,6 +41,11 @@ export type ScheduleView = { sendAt: string; localSendAt: string; timezone: stri
  * schedule, only for a request created with a sendAt.
  */
 export type Created = { requestId: string; status: OutboxStatus; alreadyExisted?: true } & Partial<ScheduleView>;
+/**
+ * Who asked for a request, as stored and answered: the owner, or a trusted person's stored message (router.ts checks it
+ * before creating), with that person's name at send time.
+ */
+export type AskedBy = { kind: 'owner' } | { kind: 'trusted_message'; messageGuid: string; fullName: string };
 /** What outbox.create answers when a sendAt names no zone and the owner's is not known (F016): nothing is stored. */
 export const NO_TIMEZONE = 'no_timezone';
 /** Why a request to a recipient fails at once: no handle or chat, or a chat that is not stored. */
@@ -69,6 +74,8 @@ export type SendStatus = {
   /** When a request in retry_wait is due to be claimed again. */
   nextAttemptAt: string | null;
   attempts: Attempt[];
+  /** Who asked for it; null for a request stored before askedBy existed. */
+  askedBy: AskedBy | null;
 } & { [Field in keyof ScheduleView]: ScheduleView[Field] | null };
 /**
  * What outbox.recover answers (F015): the request's new status, or why it was left as it is: its lease has not ended, it
@@ -100,9 +107,10 @@ const ATTEMPTS_EXHAUSTED = 'attempts_exhausted';
  * recipient with the same text and sendAt, else undefined (a conflict). A recipient that is no handle or chat, or a chat
  * that is not stored, makes it failed at once; any other is scheduled while its sendAt is ahead (F016), else queued. Its
  * limits, and (F025) the region its recipient is read in, are system/settings' at creation. NO_TIMEZONE when its sendAt
- * names no zone and the owner's is not known.
+ * names no zone and the owner's is not known. It stores who asked as given (askedBy, already checked); a replay answers
+ * the stored request whatever its askedBy.
  */
-export async function createSend({ requestId, to, text, sendAt, timezone }: CreateSendInput, createdBy: string): Promise<Created | typeof NO_TIMEZONE | undefined> {
+export async function createSend({ requestId, to, text, sendAt, timezone }: CreateSendInput, createdBy: string, askedBy: AskedBy): Promise<Created | typeof NO_TIMEZONE | undefined> {
   const hash = await textHash(text);
   const ref = outboxDocument(requestId);
   return db.runTransaction(async (transaction) => {
@@ -117,7 +125,7 @@ export async function createSend({ requestId, to, text, sendAt, timezone }: Crea
     const reason = failureOf(recipient, chat);
     const status = newStatus(reason, schedule);
     const when = schedule.sendAtMs === null ? {} : { sendAt: Timestamp.fromMillis(schedule.sendAtMs), timezone: schedule.timezone };
-    transaction.create(ref, { ...fields, text, status, reason, ...newLimits(settings), ...NEW_REQUEST, ...when, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    transaction.create(ref, { ...fields, text, askedBy, status, reason, ...newLimits(settings), ...NEW_REQUEST, ...when, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     return { requestId, status, ...scheduleView(schedule) };
   });
 }
@@ -152,6 +160,7 @@ export function sendStatusOf(snapshot: DocumentSnapshot): SendStatus {
     sentMessageGuid: get('sentMessageGuid'),
     nextAttemptAt: time('nextAttemptAt'),
     attempts,
+    askedBy: get('askedBy'),
     ...scheduleShown(snapshot),
   };
 }

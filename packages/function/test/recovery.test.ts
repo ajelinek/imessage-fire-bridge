@@ -13,7 +13,7 @@ import { TRPCError } from '@trpc/server';
 import { afterAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { appRouter } from '../src/router.js';
-import { clearSendState, outboxDocuments, seedCloudCopy, writeSendSettings } from './support.js';
+import { ASKED_BY_OWNER, clearSendState, outboxDocuments, seedCloudCopy, writeSendSettings } from './support.js';
 
 const TEXT = 'Running 10 min late, save me a seat';
 const PHONE = '+15551234567';
@@ -210,7 +210,7 @@ test('a recovered sending request\'s failure on its last attempt ends it failed,
 /** An agent queues a text to a phone number: its requestId. */
 async function queue(): Promise<string> {
   const requestId = randomUUID();
-  expect(await agent.outbox.create({ requestId, to: PHONE, text: TEXT })).toMatchObject({ status: 'queued' });
+  expect(await agent.outbox.create({ requestId, to: PHONE, text: TEXT, askedBy: ASKED_BY_OWNER })).toMatchObject({ status: 'queued' });
   return requestId;
 }
 

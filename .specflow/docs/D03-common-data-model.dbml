@@ -196,7 +196,8 @@ Table outbox {
   reason string [note: 'Why it failed or was rejected. Non-sensitive. F012: invalid_recipient, chat_not_found, messages_error, no_match, send_error. F013: a hard failure with attempts left moves to retry_wait (reason = that failure, nextAttemptAt set); the last allowed attempt ends failed with attempts_exhausted. F014: screen_locked and accessibility_denied (ui method preconditions) are hard failures too. unconfirmed keeps no_match (no row after the grace or at lease recovery) or ui_unverified (the new-conversation window check failed, so Return was not pressed)']
   sentAt timestamp [note: 'F012: when the Mac recorded the send confirmed in chat.db']
   deliveredAt timestamp [note: 'F012: from the sent message\'s deliveredAt, set when the sync stores it (settled after each sync write, in a transaction that re-checks status = sent)']
-  createdBy string [not null, note: 'oauthClients.clientId. The menu-bar app is a registered client too']
+  createdBy string [not null, note: 'oauthClients.clientId. The menu-bar app is a registered client too. Only this client, or the Mac app, may edit or cancel the request (another is refused as other_app)']
+  askedBy json [note: 'Who asked for the send (API 18; required on create, missing on older requests, shown as null): { kind: "owner" }, or { kind: "trusted_message", messageGuid, fullName }: a stored message the function verified at create (exists, isOtp false, not isFromMe, sender on trustedUsers) and the matched entry\'s fullName then. Not part of the replay match. send_status and the send history return it']
   createdAt timestamp [not null]
   updatedAt timestamp [not null]
   editedAt timestamp [note: 'F017: server time of the last edit (outbox.edit)']
@@ -258,9 +259,9 @@ Table system {
     backoffBaseSeconds up to 86400; defaultPhoneRegion one of PHONE_REGIONS' codes; keepAwakeWhileSending a boolean. A
     refusal is an answer, { changed: false, problems: [{ field, message }] }, every problem, nothing stored; messages
     name the setting and its range and quote no input. A wrong type, unknown field or empty change is BAD_REQUEST.
-  - trustedUsers: an AI guard, NOT a send allowlist. It lists the people (full name, email, phone) the AI may
-    auto-respond to and do work for. A message sender is trusted when its handle matches an entry's email or phone. The function marks each message it returns with senderTrusted, computed when it reads the message,
-    so changing the list never rewrites messages. Skills use that flag to decide whether to act without asking.
+  - trustedUsers: an AI guard, NOT a send allowlist. It lists the people (full name, email, phone) whose texts may ask
+    the AI for a reply or an action. A message sender is trusted when its handle matches an entry's email or phone. The function labels each message it returns with trust (owner, trusted or untrusted), computed when it reads the message,
+    so changing the list never rewrites messages. Skills use that label to decide whether to act without asking, and a send citing a trusted message (outbox askedBy) is verified against this list at create.
     Phone numbers match on the last 10 digits. Only the owner writes it, from the menu-bar app, inside a transaction.
     MCP can only read it, so an injected text cannot make an agent trust its sender. The list stays small, far below the 1 MiB document limit.
     Built in F018 (API 14; trusted-people.ts). Stored as { data: { entries }, updatedAt (server time) }; a missing
@@ -274,9 +275,9 @@ Table system {
     lowercased, else a handle's digits, the last 10 (all when fewer). Consequence, as specified: two numbers whose last
     10 digits agree match (e.g. +44 5551234567 and +1 555 123 4567). A phone or email whose key equals another entry's
     is refused as a duplicate (CONFLICT); an add beyond 200 entries is refused (PRECONDITION_FAILED); an unknown id is
-    NOT_FOUND. senderTrusted is computed from one read of this document per read call (read_thread, search_messages,
-    messages_since), never cached, and never stored on a message. The owner's own messages (from.isMe) are never
-    trusted: the owner is not an entry, and chat.db's is_from_me cannot tell the owner's typing from a text the bridge
+    NOT_FOUND. trust is computed from one read of this document per read call (read_thread, search_messages,
+    messages_since), never cached, and never stored on a message. The owner's own messages (from.isMe) are labelled
+    owner, never trusted, and cannot be cited as a trusted message: the owner is not an entry, and chat.db's is_from_me cannot tell the owner's typing from a text the bridge
     sent for a (possibly injected) agent, so those never come back to agents as trusted input.
   The captioning command is never stored here. It stays in local daemon config, so a Firestore write cannot run code on the Mac.
   '''

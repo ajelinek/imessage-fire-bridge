@@ -4,7 +4,7 @@
 // first, with sender names and each hit's chat. TS002: filters. TS003: chat names. TS004: the per-call cap. TS005:
 // one-time codes never appear nor take a place. TS006: the untrusted-content notice, and bad calls are tool errors.
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { UNTRUSTED_NOTICE } from '../src/mcp.js';
+import { TRUST_NOTICE } from '../src/mcp.js';
 import {
   chatGuids,
   clearCloudCopy,
@@ -65,9 +65,9 @@ const ME = { handle: null, name: null, isMe: true };
 const JANE_PERSON = { ...JANE_IN, isMe: false };
 const BOB_PERSON = { ...BOB_IN, isMe: false };
 const GROUP_SUMMARY = { chatGuid: GROUP, name: 'Soccer Group', isGroup: true };
-const unchanged = { senderTrusted: false, edited: null, unsent: false, replyToGuid: null };
+const unchanged = { trust: 'untrusted', edited: null, unsent: false, replyToGuid: null };
 const DINNER_FRIDAY = [
-  { messageGuid: 'd3-me-dm', sentAt: iso(5), service: 'iMessage', from: ME, text: 'dinner friday with the kids', ...unchanged, reactions: [], chat: { chatGuid: DM_JANE, name: 'Jane Doe', isGroup: false } },
+  { messageGuid: 'd3-me-dm', sentAt: iso(5), service: 'iMessage', from: ME, text: 'dinner friday with the kids', ...unchanged, trust: 'owner', reactions: [], chat: { chatGuid: DM_JANE, name: 'Jane Doe', isGroup: false } },
   { messageGuid: 'd2-bob-group', sentAt: iso(3), service: 'iMessage', from: BOB_PERSON, text: 'Friday works. Dinner at 7', ...unchanged, reactions: [], chat: GROUP_SUMMARY },
   {
     messageGuid: 'd1-jane-group',
@@ -179,7 +179,7 @@ test('every search result carries the untrusted-content notice, and both tools s
   // And every result carries the notice, in its structured content and in its text, which is that same content.
   for (const result of results) {
     expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toMatchObject({ notice: UNTRUSTED_NOTICE });
+    expect(result.structuredContent).toMatchObject({ notice: TRUST_NOTICE });
     expect(JSON.parse(toolText(result))).toEqual(result.structuredContent);
   }
 });

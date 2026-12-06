@@ -4,7 +4,8 @@
 // first, one row per send: recipient, text, a status chip (a shape and a word, never colour alone), when it was created
 // (or, scheduled, when it goes) and "by" the app that requested it, the name the Connected apps menu shows; a failed,
 // unconfirmed (it may have been sent) or retrying send adds its reason line and a scan cue. Details discloses the
-// send's trace in place: its times, the app (with its full id, as the menu names it) and each attempt (number, time,
+// send's trace in place: its times, the app (with its full id, as the menu names it), who asked ("you", or a trusted
+// person's text) and each attempt (number, time,
 // service, method, outcome; never a body). The heading counts the sends and sums up the failures. The list's frame,
 // states, rows and open-status chips are the shell's shared parts (Popover.ui); this adds only what is history's own.
 // Untrusted text (recipients, messages, app names, reasons) is only ever set with textContent. F023: while the owner
@@ -165,6 +166,7 @@
     fact(facts, 'Delivered', send.deliveredAt && fullTime(send.deliveredAt));
     fact(facts, 'Scheduled', send.sendAt && formatTime(send.sendAt, send.timezone));
     facts.append(el('dt', undefined, 'App'), appFact(send.requestedBy));
+    fact(facts, 'Asked by', askedByLabel(send.askedBy));
     const trace = el('div', 'sh-trace');
     trace.append(facts, attemptsOf(send.attempts));
     return trace;
@@ -172,6 +174,12 @@
 
   function fact(facts, term, value) {
     if (value) facts.append(el('dt', undefined, term), el('dd', undefined, value));
+  }
+
+  /** Who asked for the send: "you" (the owner), "Jane Doe’s text" (a trusted person's message); none for an older send. */
+  function askedByLabel(askedBy) {
+    if (askedBy?.kind === 'owner') return 'you';
+    return askedBy?.kind === 'trusted_message' ? `${askedBy.fullName}’s text` : undefined;
   }
 
   /** The app as the Connected apps menu names it: its name (or Unknown), Revoked, and its full id to select and compare. */

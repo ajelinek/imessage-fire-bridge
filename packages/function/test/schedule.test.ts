@@ -11,6 +11,7 @@ import { API_VERSION } from '../src/api-contract.js';
 import { instantOfLocal, localOfInstant } from '../src/local-time.js';
 import { appRouter } from '../src/router.js';
 import {
+  ASKED_BY_OWNER,
   clearOutbox,
   collectionDocuments,
   connectAsOwner,
@@ -54,7 +55,7 @@ test('an agent schedules a text in the owner\'s zone with send_text, and send_st
   await writeOwnerTimezone(CHICAGO);
 
   // When an agent schedules a text for 09:00 on a future date, naming no zone.
-  const sent = await readToolAs(agent, 'send_text', { to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00` });
+  const sent = await readToolAs(agent, 'send_text', { to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, askedBy: ASKED_BY_OWNER });
 
   // Then it is scheduled for 09:00 Chicago time (15:00 UTC in January), and the zone is shown back.
   const schedule = { sendAt: `${AHEAD}T15:00:00.000Z`, localSendAt: `${AHEAD}T09:00:00`, timezone: CHICAGO };
@@ -74,7 +75,7 @@ test('an agent schedules a text in the owner\'s zone with send_text, and send_st
 test('a caller who names another zone has sendAt read in it, and that zone shown back @TS002', async () => {
   await writeOwnerTimezone(CHICAGO);
 
-  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, timezone: 'europe/london' });
+  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, timezone: 'europe/london', askedBy: ASKED_BY_OWNER });
 
   expect(created).toMatchObject({ status: 'scheduled', sendAt: `${AHEAD}T09:00:00.000Z`, localSendAt: `${AHEAD}T09:00:00`, timezone: LONDON });
 });
@@ -93,7 +94,7 @@ test.each([
 });
 
 test('a scheduled time in a DST gap is stored at the instant it moves to, and shown at its real local time @TS003', async () => {
-  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: '2027-03-14T02:30', timezone: NEW_YORK });
+  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: '2027-03-14T02:30', timezone: NEW_YORK, askedBy: ASKED_BY_OWNER });
 
   expect(created).toMatchObject({ sendAt: '2027-03-14T07:30:00.000Z', localSendAt: '2027-03-14T03:30:00', timezone: NEW_YORK });
 });
@@ -103,10 +104,10 @@ test('with no owner zone and no timezone, a schedule is refused as a preconditio
   await writeSendSettings({ maxAttempts: 4 });
 
   // When a client schedules a text naming no zone, it is refused.
-  await expect(agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00` })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  await expect(agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, askedBy: ASKED_BY_OWNER })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 
   // And an agent's send_text fails with a message naming timezone.
-  const refused = await toolResultAs(agent, 'send_text', { to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00` });
+  const refused = await toolResultAs(agent, 'send_text', { to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, askedBy: ASKED_BY_OWNER });
   expect(refused.isError).toBe(true);
   expect(toolText(refused)).toContain('timezone');
 
@@ -126,7 +127,7 @@ test.each([
 ])('$input is refused as a bad request, and nothing is stored @TS004 @errorPath', async ({ schedule }) => {
   await writeOwnerTimezone(CHICAGO);
 
-  await expect(agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, ...schedule })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  await expect(agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, ...schedule, askedBy: ASKED_BY_OWNER })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
 
   expect(await outboxDocuments()).toEqual([]);
 });
@@ -134,7 +135,7 @@ test.each([
 test('a sendAt in the past is queued to send now, with its sendAt and zone stored and shown @TS005', async () => {
   await writeOwnerTimezone(CHICAGO);
 
-  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: '2026-01-15T09:00' });
+  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: '2026-01-15T09:00', askedBy: ASKED_BY_OWNER });
 
   const schedule = { sendAt: '2026-01-15T15:00:00.000Z', localSendAt: '2026-01-15T09:00:00', timezone: CHICAGO };
   expect(created).toMatchObject({ status: 'queued', ...schedule });
@@ -143,7 +144,7 @@ test('a sendAt in the past is queued to send now, with its sendAt and zone store
 });
 
 test('a send-now request shows no schedule @TS005', async () => {
-  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT });
+  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, askedBy: ASKED_BY_OWNER });
 
   expect(created).toEqual({ requestId: created.requestId, status: 'queued' });
   expect(await agentCaller.outbox.status({ requestId: created.requestId })).toMatchObject({ status: 'queued', sendAt: null, localSendAt: null, timezone: null });
@@ -153,7 +154,7 @@ test.each([5, 20])('a sendAt %i years out is scheduled, and no claim takes it @T
   await writeOwnerTimezone(CHICAGO);
   const year = new Date().getUTCFullYear() + years;
 
-  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${year}-06-01T09:00` });
+  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${year}-06-01T09:00`, askedBy: ASKED_BY_OWNER });
 
   expect(created).toMatchObject({ status: 'scheduled', localSendAt: `${year}-06-01T09:00:00`, timezone: CHICAGO });
   expect(await mac.outbox.claim({ requestId: created.requestId })).toEqual({ claimed: false });
@@ -164,7 +165,7 @@ test('a scheduled request is not claimed before its sendAt, then is claimed and 
   // Given a text scheduled a few seconds ahead, in Chicago time.
   await writeOwnerTimezone(CHICAGO);
   const sendAt = localOfInstant(Date.now() + 3_000, CHICAGO);
-  const { requestId } = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt });
+  const { requestId } = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt, askedBy: ASKED_BY_OWNER });
 
   // When the Mac app claims it before then, it gets nothing, and the request stays scheduled.
   expect(await mac.outbox.claim({ requestId })).toEqual({ claimed: false });
@@ -186,20 +187,20 @@ test('a scheduled request is not claimed before its sendAt, then is claimed and 
 test('the same requestId with the same recipient, text and sendAt answers the stored request; another sendAt conflicts @TS008', async () => {
   await writeOwnerTimezone(CHICAGO);
   const requestId = randomUUID();
-  const first = await agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00` });
+  const first = await agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, askedBy: ASKED_BY_OWNER });
 
   // The same schedule (written as the same instant in the same zone named explicitly) answers the stored request.
-  const replayed = await agentCaller.outbox.create({ requestId, to: '(555) 123-4567', text: TEXT, sendAt: `${AHEAD}T09:00:00`, timezone: CHICAGO });
+  const replayed = await agentCaller.outbox.create({ requestId, to: '(555) 123-4567', text: TEXT, sendAt: `${AHEAD}T09:00:00`, timezone: CHICAGO, askedBy: ASKED_BY_OWNER });
   expect(replayed).toEqual({ ...first, alreadyExisted: true });
 
   // Another time, or none, conflicts.
-  await expect(agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT, sendAt: `${AHEAD}T10:00` })).rejects.toMatchObject({ code: 'CONFLICT' });
-  await expect(agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT })).rejects.toMatchObject({ code: 'CONFLICT' });
+  await expect(agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT, sendAt: `${AHEAD}T10:00`, askedBy: ASKED_BY_OWNER })).rejects.toMatchObject({ code: 'CONFLICT' });
+  await expect(agentCaller.outbox.create({ requestId, to: PHONE, text: TEXT, askedBy: ASKED_BY_OWNER })).rejects.toMatchObject({ code: 'CONFLICT' });
 
   // And a send-now request replayed with a sendAt conflicts.
   const sendNow = randomUUID();
-  await agentCaller.outbox.create({ requestId: sendNow, to: PHONE, text: TEXT });
-  await expect(agentCaller.outbox.create({ requestId: sendNow, to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00` })).rejects.toMatchObject({ code: 'CONFLICT' });
+  await agentCaller.outbox.create({ requestId: sendNow, to: PHONE, text: TEXT, askedBy: ASKED_BY_OWNER });
+  await expect(agentCaller.outbox.create({ requestId: sendNow, to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, askedBy: ASKED_BY_OWNER })).rejects.toMatchObject({ code: 'CONFLICT' });
 });
 
 test('the bridge speaks API 10 or later; the Mac app sets the owner\'s zone, keeping the other settings, and later schedules use it; only the Mac app may @TS009', async () => {
@@ -219,7 +220,7 @@ test('the bridge speaks API 10 or later; the Mac app sets the owner\'s zone, kee
   expect(settings?.['updatedAt']).toMatchObject({ timestampValue: expect.any(String) });
 
   // And a schedule naming no zone is read in it.
-  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00` });
+  const created = await agentCaller.outbox.create({ requestId: randomUUID(), to: PHONE, text: TEXT, sendAt: `${AHEAD}T09:00`, askedBy: ASKED_BY_OWNER });
   expect(created).toMatchObject({ sendAt: `${AHEAD}T09:00:00.000Z`, timezone: LONDON });
 
   // And a later change moves it.

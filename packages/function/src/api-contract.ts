@@ -17,14 +17,16 @@
 // F025 (API 13): the owner's settings (settings.get and settings.update, the Mac app's only), and the recipient rule reads
 // a phone number typed without a country code in the owner's default phone region (PHONE_REGIONS).
 // F018 (API 14): trusted people: the trusted namespace lists the owner's trusted people to any client and takes adds,
-// updates and removes from the Mac app only; every message a read returns carries senderTrusted, matched by
-// handleMatchKey (a phone number's last 10 digits, an email case-folded).
+// updates and removes from the Mac app only; every message a read returns says whether its sender is on the list, matched
+// by handleMatchKey (a phone number's last 10 digits, an email case-folded).
 // F019 (API 15): pause all sends: settings.sendsPaused reads whether every send is paused, settings.setSendsPaused (the
 // Mac app's only) pauses or resumes, and a claim of a due request answers { claimed: false, paused: true } while paused.
 // Hardening (API 16): outbox.listPending and outbox.edit answer each request's requesting app (requestedBy, as
 // outbox.history does) instead of its raw client_id. API 17: the unconfirmed status and recordAttempt outcome, and
-// textHash hashes the normalized text.
-export const API_VERSION = 17;
+// textHash hashes the normalized text. API 18: outbox.create requires askedBy (the owner, or a trusted person's message
+// the bridge checks), which status and history answer; a read message's trust (owner, trusted or untrusted) replaces
+// senderTrusted; a client that is not the Mac app edits or cancels only the requests it created.
+export const API_VERSION = 18;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API

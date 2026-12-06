@@ -56,6 +56,8 @@ export const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
 /** Where every test client asks to be sent back after sign-in: the address its DCR registration and the Claude fixture declare. */
 export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
+/** The send basis a send the owner asked for names (outbox.create's and send_text's askedBy). */
+export const ASKED_BY_OWNER = { kind: 'owner' } as const;
 /** The bridge's invalid_grant description for a sign-in code or refresh token once the owner has signed its app out (F004). */
 const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 

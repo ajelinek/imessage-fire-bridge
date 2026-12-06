@@ -124,9 +124,12 @@ export function cancelSend(options: BridgeCallOptions, requestId: string): Promi
   return mutation(undefined, () => bridgeClient(options).outbox.cancel.mutate({ requestId }));
 }
 
-/** outbox.create (F027's test send): queues this text to this recipient under this requestId; resolves with its status. */
+/**
+ * outbox.create (F027's test send): queues this text to this recipient under this requestId, as the owner's own send
+ * (askedBy owner: the owner asks for it in the Mac app); resolves with its status.
+ */
 export function createSend(options: BridgeCallOptions, input: { requestId: string; to: string; text: string }): Promise<Created> {
-  return mutation(undefined, () => bridgeClient(options).outbox.create.mutate(input));
+  return mutation(undefined, () => bridgeClient(options).outbox.create.mutate({ ...input, askedBy: { kind: 'owner' } }));
 }
 
 /** outbox.status (F027): where the request is (never its text); a requestId the bridge does not hold is refused (NOT_FOUND). */
