@@ -5,14 +5,14 @@
 // shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
 // (app-status.ts), the options (app-options.ts), the sync with its cloud-copy view, rebuild and schedule (F007) and
 // captioning choice (F008, linked-sync.ts), and its one-alert gate (alert-gate.ts), (F012) the sender of the queued texts
-// (sender.ts), and (F016) the owner's time zone kept in step
-// with the bridge (owner-timezone.ts). The status is a latest-value snapshot with listeners; the link's open send requests
-// and their changes pass through, and to the sender. F017: the tray popover's panels make their bridge calls through
-// callBridge, as the sync and the sender do. F019: whether every send is paused is held by sendPause (send-pause.ts),
-// read on becoming linked and cleared on leaving; the sender holds every send while it says paused, and resumes on its
-// change to not paused. F023: the sync's health and the unseen failed sends (failed-sends.ts) pass through for the
-// menu-bar status (status-view.ts). F024: the permissions check (permissions.ts) polls from start() until stop(), in
-// every state, and its lost permission is the status's first attention source.
+// (sender.ts), and (F016) the owner's time zone kept in step with the bridge (owner-timezone.ts). The status is a
+// latest-value snapshot with listeners; the link's open send requests and their changes pass through, and to the
+// sender. F017: the tray popover's panels make their bridge calls through callBridge, as the sync and the sender do.
+// F019: whether every send is paused is held by sendPause (send-pause.ts), read on becoming linked and cleared on
+// leaving; the sender holds every send while it says paused, and resumes on its change to not paused. F023: the sync's
+// health and the unseen failed sends (failed-sends.ts) pass through for the menu-bar status (status-view.ts). F024: the
+// permissions check (permissions.ts) polls from start() until stop(), in every state, and its lost permission is the
+// status's first attention source.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -111,7 +111,6 @@ export class BridgeApp {
   get firebaseUser(): User | null {
     return this.link?.auth.currentUser ?? null;
   }
-
 
   /** What the menu's cloud-copy line shows (F007): see LinkedSync.cloudCopy, also outside Linked (TS014). */
   get cloudCopy(): CloudCopyView | undefined {

@@ -57,12 +57,13 @@ export type LaunchedApp = {
   exits: number[];
 };
 /**
- * What a test may set for the launch: the sign-in flow timeout and the outage retry delay, shortened, the bridge's fetch, the check for whether the Mac has a network, the app's API
- * version, the confirmation alert (an alertStandIn's; when omitted, any alert fails the step that shows it), the
- * runner the app's `security` calls go through (recorded either way; the real one when omitted), the fixture Mac
- * the app syncs messages from (sync-support's withMacFixture; no sync when omitted), and (F012) how it sends: without
- * a runner of its own, its osascript runner refuses every send, so no test ever runs the real osascript. F024: the
- * permissions check's stand-in probes (permissions.test.ts); with none, the check is inert.
+ * What a test may set for the launch: the sign-in flow timeout and the outage retry delay, shortened, the bridge's
+ * fetch, the check for whether the Mac has a network, the app's API version, the confirmation alert (an alertStandIn's;
+ * when omitted, any alert fails the step that shows it), the runner the app's `security` calls go through (recorded
+ * either way; the real one when omitted), the fixture Mac the app syncs messages from (sync-support's withMacFixture;
+ * no sync when omitted), and (F012) how it sends: without a runner of its own, its osascript runner refuses every send,
+ * so no test ever runs the real osascript. F024: the permissions check's stand-in probes (permissions.test.ts); with
+ * none, the check is inert.
  */
 type LaunchOptions = Partial<
   Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync' | 'send' | 'permissions'>

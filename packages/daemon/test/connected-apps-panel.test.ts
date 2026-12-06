@@ -54,7 +54,7 @@ const PRELOAD = join(import.meta.dirname, '..', 'src', 'popover-preload.cts');
 const REVOKE_PATH = '/trpc/apps.revoke';
 const REVOKED = { ok: true, message: 'Revoked' };
 const TRY_AGAIN = { ok: false, message: 'That didn’t work. Try again.' };
-const NO_LONGER_CONNECTED = { ok: false, message: 'This app is no longer connected.' };
+const NO_LONGER_CONNECTED = { ok: true, message: 'This app is no longer connected.' };
 const UNREACHABLE = { ok: false, message: 'Couldn’t reach the bridge. Try again in a moment.' };
 const NOT_LINKED = { ok: false, message: expect.stringMatching(/linked/i) as unknown };
 // How long a snapshot takes to follow a change at the bridge (the answer, then the list fetch).
@@ -155,6 +155,9 @@ test('revoking this Mac signs the app out at once and ends its Firebase session 
     expect(await readAppItem(keychain)).toBeUndefined();
     // And Claude Code still works as the owner.
     await expectStillWorks(claudeCodeId, claudeCodeFirst.refresh_token);
+    // And once all that has settled, no second sign-out raced it: the bridge still ended this sign-in, and no refresh failed.
+    expect(menuShown(app).lines).toEqual(['Signed out', BRIDGE_ENDED_DETAIL]);
+    expect(launched.errors.filter((line) => line.startsWith('refreshing the bridge session'))).toEqual([]);
   });
 });
 
@@ -209,10 +212,13 @@ test('failures reach the owner as fixed lines, and a malformed intent never reac
       expect(await stand.intent(CONNECTED_APPS_CHANNELS.revoke, { id: clientRecordId(claudeId) }, {})).toEqual({ ok: false, message: expect.any(String) });
       expect(callsTo(bridge, REVOKE_PATH)).toBe(calls);
 
-      // An id the bridge refuses as malformed answers that it didn't work; one it no longer holds, that it is gone.
+      // An id the bridge refuses as malformed answers that it didn't work; one it no longer holds is already gone, and
+      // the list drops it.
       expect(await stand.intent(CONNECTED_APPS_CHANNELS.revoke, { id: 'not-a-record-id' })).toEqual(TRY_AGAIN);
       await deleteClientRecord(claudeCodeId);
       expect(await stand.intent(CONNECTED_APPS_CHANNELS.revoke, { id: clientRecordId(claudeCodeId) })).toEqual(NO_LONGER_CONNECTED);
+      expect((await waitForListed(stand, 2)).map(({ name }) => name).sort()).toEqual(['Claude', APP_NAME]);
+      expect(menuShown(launched.app).lines[0]).toBe('Linked');
 
       // A revoke that cannot reach the bridge answers so, and revokes nothing.
       bridge.stopAnswering(REVOKE_PATH);

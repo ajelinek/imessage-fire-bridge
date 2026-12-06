@@ -255,10 +255,9 @@ test(
 );
 
 /**
- * Runs a history scenario's steps with an empty cloud copy (and no connected app but this Mac, for the menu's rows), a
- * test reader watching it, the Mac's Messages database holding the fixture history (written before the app first
- * links, with the menu's cloud-copy lines recorded from then) and the app linked to the bridge as sync-call-record's
- * recorded setup has it.
+ * Runs a history scenario's steps with an empty cloud copy, a test reader watching it, the Mac's Messages database
+ * holding the fixture history (written before the app first links, with the menu's cloud-copy lines recorded from then)
+ * and the app linked to the bridge as sync-call-record's recorded setup has it.
  */
 async function withFixtureHistoryLinked(steps: LinkedWithHistory): Promise<void> {
   await clearCloudCopy();

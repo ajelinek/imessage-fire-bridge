@@ -1,4 +1,4 @@
-// The Linked menu's cloud-copy section (F007 overview "Menu"), beside the Connected Apps section: a separator, the
+// The Linked menu's cloud-copy section (F007 overview "Menu"): a separator, the
 // disabled cloud-copy line (a history load's percent, a rebuild's phase and progress or an unfinished one resuming, or
 // up to date), the disabled prompt line while a rebuild is recommended (TS007), "Rebuild Cloud Copy…" (disabled while
 // a rebuild runs, so enabled during a plain load), and the "Rebuild Schedule" submenu of radio items, the saved choice

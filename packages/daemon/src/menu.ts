@@ -2,14 +2,14 @@
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
 // cloud-copy section (F007, cloud-copy-menu.ts) sits before that separator; outside Linked, an unfinished rebuild's
 // line does (F007 TS014). Also the confirmation alert (F007) a rebuild shows, and (F008) the intent that opens the
-// Captioning window. F017: the Linked
-// menu's "Open Bridge Panel…", right after the detail line, opens the tray popover. F019: right after it, the Linked
-// menu's "Pause All Sends" checkbox, checked while every send is paused, asks for the opposite state (not known counts
-// as not paused). F023: right after it, the Linked menu's status section (status-menu.ts), given the status; the
-// attention icon while an attention source is active, and a tooltip naming each source, a recommended rebuild and the
-// pause; menuSectionsFor builds every section from the core, for main.ts and the tests alike. F027: every state's menu
-// offers "Run Health Check…" (Linked: right after "Open Bridge Panel…"; elsewhere right after the state's action, or its
-// detail line), which opens the tray popover on the Health Check panel. Pure, so each state is tested without Electron.
+// Captioning window. F017: the Linked menu's "Open Bridge Panel…", right after the detail line, opens the tray popover.
+// F019: right after it, the Linked menu's "Pause All Sends" checkbox, checked while every send is paused, asks for the
+// opposite state (not known counts as not paused). F023: right after it, the Linked menu's status section
+// (status-menu.ts), given the status; the attention icon while an attention source is active, and a tooltip naming each
+// source, a recommended rebuild and the pause; menuSectionsFor builds every section from the core, for main.ts and the
+// tests alike. F027: every state's menu offers "Run Health Check…" (Linked: right after "Open Bridge Panel…"; elsewhere
+// right after the state's action, or its detail line), which opens the tray popover on the Health Check panel. Pure, so
+// each state is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus, BridgeApp } from './app.js';
@@ -42,7 +42,7 @@ export type MenuIntents = {
  * A confirmation alert, as Electron's dialog.showMessageBox takes it (a warning for a rebuild, F007); it answers with the
  * index of the button chosen.
  */
-export type ConfirmAlert = { type: 'none' | 'warning'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
+export type ConfirmAlert = { type: 'warning'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
 /**
  * What the menu's sections are built from beyond the status: the cloud copy's view and schedule (F007), (F019) whether
  * every send is paused (not known when undefined), and (F023) the status section; each one absent shows none.

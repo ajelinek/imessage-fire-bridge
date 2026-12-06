@@ -11,6 +11,8 @@
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="6" height="6" rx="1.5"/><rect x="11.5" y="3.5" width="6" height="6" rx="1.5"/><rect x="2.5" y="11.5" width="6" height="6" rx="1.5"/><rect x="11.5" y="11.5" width="6" height="6" rx="1.5"/></svg>';
   const FAILED_ANSWER = 'That didn’t work. Try again.';
   const UNNAMED_APP = 'Unnamed app';
+  // What the status line announces for each done answer from main.
+  const DONE_LINES = { 'Signed out': 'This Mac was revoked and signed out.', Revoked: 'App revoked.' };
 
   Popover.addPanel({ id: 'connected-apps', label: 'Connected Apps', icon: ICON, order: 50, render: renderPanel });
 
@@ -107,7 +109,7 @@
       // Revoked: its row is about to go, so focus goes to the heading rather than back to the row's Revoke… button.
       state.opener = undefined;
       dialog.close();
-      panel.shell.announce(answer.message === 'Signed out' ? 'This Mac was revoked and signed out.' : 'App revoked.');
+      panel.shell.announce(DONE_LINES[answer.message] ?? answer.message);
     } else {
       lines.error.textContent = answer?.message ?? FAILED_ANSWER;
       action.disabled = false;
