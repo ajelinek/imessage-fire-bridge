@@ -10,7 +10,7 @@ import { BridgeListFeed, isRecord, isString, LOAD_FAILED, type BridgeListCore, t
 import { BridgeRefusalError } from './link.js';
 import type { IntentAnswer } from './pending-sends-panel.js';
 import type { PopoverPanel } from './popover-window.js';
-import { listConnectedApps, revokeConnectedApp } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 /** The panel's IPC channels: its snapshot, and its intents (named again in popover-preload.cts's PANELS table). */
 export const CONNECTED_APPS_CHANNELS = {
@@ -34,7 +34,7 @@ const REFUSALS: Readonly<Record<number, string>> = { 400: TRY_AGAIN };
 
 /** The Connected Apps panel on this core, for the popover's controller (popover-window.ts). */
 export function connectedAppsPanel(core: ConnectedAppsCore): PopoverPanel {
-  const feed = new BridgeListFeed(core, (options) => listConnectedApps(options), LOAD_FAILED, { refetchOnOutboxChange: false });
+  const feed = new BridgeListFeed(core, (options) => bridgeTrpc(options).apps.list.query(), LOAD_FAILED, { refetchOnOutboxChange: false });
   return feed.panel(CONNECTED_APPS_CHANNELS, {
     [CONNECTED_APPS_CHANNELS.revoke]: async (input) => {
       if (!isRecord(input) || !isString(input['id'])) return NOT_SENT;
@@ -42,7 +42,7 @@ export function connectedAppsPanel(core: ConnectedAppsCore): PopoverPanel {
       return feed.change({
         // This Mac signs out inside the call, so the refetch that follows finds it unlinked.
         call: async (options) => {
-          const revoked = await revokeConnectedApp(options, id).catch(goneAsUndefined);
+          const revoked = await bridgeTrpc(options).apps.revoke.mutate({ id }).catch(goneAsUndefined);
           if (revoked?.isThisCaller === true) await core.endRevokedSignIn();
           return revoked;
         },

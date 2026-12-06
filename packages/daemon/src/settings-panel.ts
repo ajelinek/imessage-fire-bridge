@@ -14,7 +14,7 @@ import type { KeepAwake } from './keep-awake.js';
 import type { BridgeCallOptions } from './link.js';
 import { BridgeListFeed, isRecord, isString, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
 import type { PopoverPanel } from './popover-window.js';
-import { getSettings, updateSettings } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 /** The panel's IPC channels: its snapshot, and its intents (named again in popover-preload.cts's PANELS table). */
 export const SETTINGS_CHANNELS = {
@@ -50,7 +50,7 @@ const SETTING_TYPES: Readonly<Record<keyof OwnerSettings, (value: unknown) => bo
 export function settingsPanel(core: BridgeListCore, keepAwake: Pick<KeepAwake, 'setEnabled'>): PopoverPanel {
   // Each fetch turns keep-awake on or off as the bridge's setting says (keep-awake holds nothing outside Linked).
   const fetchSettings = async (options: BridgeCallOptions) => {
-    const settings = await getSettings(options);
+    const settings = await bridgeTrpc(options).settings.get.query();
     keepAwake.setEnabled(settings.keepAwakeWhileSending);
     return { settings, regions: [...REGIONS] };
   };
@@ -59,7 +59,7 @@ export function settingsPanel(core: BridgeListCore, keepAwake: Pick<KeepAwake, '
     [SETTINGS_CHANNELS.save]: (input) => {
       const patch = patchOf(input);
       if (patch === undefined) return notSaved(CHECK_INPUT);
-      return feed.change({ call: (options) => updateSettings(options, patch), answer: answerOf, failed: notSaved, refusals: REFUSALS });
+      return feed.change({ call: (options) => bridgeTrpc(options).settings.update.mutate(patch), answer: answerOf, failed: notSaved, refusals: REFUSALS });
     },
   });
 }

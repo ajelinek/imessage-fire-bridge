@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BridgeApp } from './app.js';
 import type { SendPause } from './send-pause.js';
-import { cancelSend, createSend, sendStatus } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 /** The text every run sends: fixed and self-identifying (no digits, so it never reads as a one-time code). */
 export const HEALTH_CHECK_TEXT = 'iMessage Fire Bridge health check. You can delete this message.';
@@ -65,14 +65,16 @@ export class HealthCheck {
     if (this.core.sendPause.paused === true) return refused('Sending is paused: turn off Pause All Sends, then run the check again.');
     const requestId = randomUUID();
     try {
-      await this.core.callBridge((options) => createSend(options, { requestId, to, text: HEALTH_CHECK_TEXT }));
+      // askedBy owner: the owner asks for the test send in the Mac app.
+      const create = { requestId, to, text: HEALTH_CHECK_TEXT, askedBy: { kind: 'owner' } } as const;
+      await this.core.callBridge((options) => bridgeTrpc(options).outbox.create.mutate(create));
       return endedAt(await this.follow(requestId));
     } catch {
       return { outcome: 'failed', message: 'The bridge refused the test text or didn’t answer; check the handle and that the menu shows Linked.' };
     } finally {
       // Never a text left to go out later (even when the create's answer was lost); a refused cancel is ignored.
       const { status } = this.state;
-      if (!SENT.includes(status) && !NOT_SENT.includes(status)) await this.core.callBridge((options) => cancelSend(options, requestId)).catch(() => undefined);
+      if (!SENT.includes(status) && !NOT_SENT.includes(status)) await this.core.callBridge((options) => bridgeTrpc(options).outbox.cancel.mutate({ requestId })).catch(() => undefined);
     }
   }
 
@@ -81,7 +83,7 @@ export class HealthCheck {
     const { pollMs = POLL_MS, timeoutMs = TIMEOUT_MS } = this.options;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const { status } = await this.core.callBridge((options) => sendStatus(options, requestId));
+      const { status } = await this.core.callBridge((options) => bridgeTrpc(options).outbox.status.query({ requestId }));
       if (status !== this.state.status) this.update({ status });
       const left = deadline - Date.now();
       if (status === 'delivered' || NOT_SENT.includes(status) || left <= 0) return status;

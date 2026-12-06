@@ -38,7 +38,7 @@ import { runProcess, type RunProcess } from './keychain.js';
 import type { BridgeCallOptions, OutboxChange } from './link.js';
 import type { Logger } from './logger.js';
 import { confirmWindowClearAt, findSentRow, sendAndConfirm, resolveSendTarget, type SendAttempt } from './send-core.js';
-import { claimSend, markSending, recordAttempt, recoverSend } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 /** How the app sends (tests' seams): the osascript runner (the real one when omitted) and the confirmation's timings. */
 export type SendOptions = { run?: RunProcess; confirmGraceMs?: number; confirmPollMs?: number };
@@ -228,7 +228,7 @@ export class Sender {
 
   private async send(chatDb: ChatDb, requestId: string, signal: AbortSignal): Promise<void> {
     const { call } = this.options;
-    const claimed = await call((options) => claimSend(options, requestId, signal));
+    const claimed = await call((options) => bridgeTrpc(options).outbox.claim.mutate({ requestId }, { signal }));
     if (!claimed.claimed) {
       this.declined(requestId, claimed.paused === true);
       return;
@@ -264,7 +264,7 @@ export class Sender {
     const target = resolveSendTarget(chatDb, claimed.to, claimed.service, claimed.lastMethod);
     const { method } = target;
     const startedAt = Date.now();
-    await call((options) => markSending(options, { requestId, method, startedAt }));
+    await call((options) => bridgeTrpc(options).outbox.markSending.mutate({ requestId, method, startedAt }));
     this.sendingSince.set(requestId, startedAt);
     const named = `requestId=${requestId} attempt=${claimed.attempt}`;
     logger.info(`send started: ${named} service=${claimed.service} method=${method}`);
@@ -273,7 +273,7 @@ export class Sender {
     this.attemptEnds.set(requestId, Date.now());
     const { result, error, ...recorded } = recordedOf(attempt);
     const service = attempt.match?.service ?? claimed.service;
-    const { status } = await call((options) => recordAttempt(options, { requestId, attempt: { service, method, at: attempt.at, result, error }, ...recorded }));
+    const { status } = await call((options) => bridgeTrpc(options).outbox.recordAttempt.mutate({ requestId, attempt: { service, method, at: attempt.at, result, error }, ...recorded }));
     this.sendingSince.delete(requestId);
     const reason = recorded.reason === undefined ? '' : ` reason=${recorded.reason}`;
     logger.info(`send attempt recorded: ${named} service=${service} method=${method} result=${result}${reason} status=${status}`);
@@ -298,7 +298,7 @@ export class Sender {
     const status = ownStart !== undefined || fields['status'] === 'sending' ? 'sending' : 'claimed';
     const found = status === 'sending' ? await this.foundRow(fields, ownStart) : null;
     this.attemptEnds.set(requestId, Date.now());
-    const recovered = await call((options) => recoverSend(options, { requestId, status, found }));
+    const recovered = await call((options) => bridgeTrpc(options).outbox.recover.mutate({ requestId, status, found }));
     if (recovered.recovered || recovered.reason !== 'not_expired') this.sendingSince.delete(requestId);
     if (recovered.recovered) {
       logger.info(`send recovered: requestId=${requestId} status=${recovered.status}`);

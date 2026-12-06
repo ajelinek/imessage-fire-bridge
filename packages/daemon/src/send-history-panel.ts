@@ -10,7 +10,7 @@ import type { BridgeApp } from './app.js';
 import { BridgeListFeed, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
 import type { BridgeCallOptions } from './link.js';
 import type { PopoverPanel } from './popover-window.js';
-import { listSendHistory } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 /** The panel's IPC channels: its snapshot, and its refresh and (F023) seen intents (named again in popover-preload.cts's PANELS table). */
 export const SEND_HISTORY_CHANNELS = { snapshot: 'send-history:snapshot', refresh: 'send-history:refresh', seen: 'send-history:seen' } as const;
@@ -27,7 +27,7 @@ const SEEN = { ok: true } as const;
 /** The Send History panel on this core, for the popover's controller (popover-window.ts). */
 export function sendHistoryPanel(core: SendHistoryCore): PopoverPanel {
   const fetchHistory = async (options: BridgeCallOptions): Promise<SendHistory> => {
-    const history = await listSendHistory(options);
+    const history = await bridgeTrpc(options).outbox.history.query({});
     core.failedSends.observe(history);
     return history;
   };

@@ -5,7 +5,7 @@ import { readlinkSync } from 'node:fs';
 import { isTimeZone } from '../../function/src/local-time.js';
 import type { BridgeCallOptions } from './link.js';
 import type { Logger } from './logger.js';
-import { setOwnerTimezone } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 /** Where the Mac's zone is read (tests' seam): the system's when omitted. */
 export type OwnerTimezoneOptions = { read?: () => string };
@@ -55,7 +55,7 @@ export class OwnerTimezoneSync {
     const { read = systemTimezone, logger, call } = this.options;
     const zone = read();
     try {
-      await call((options) => setOwnerTimezone(options, zone, signal));
+      await call((options) => bridgeTrpc(options).settings.setOwnerTimezone.mutate({ timezone: zone }, { signal }));
       logger.info(`owner time zone sent: ${zone}`);
     } catch (error) {
       if (!signal.aborted) logger.error(`owner time zone not sent (${error instanceof Error ? error.name : 'error'}): ${zone}`);

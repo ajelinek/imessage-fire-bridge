@@ -5,7 +5,7 @@
 // nothing. Every change of the value reaches each listener. Lines name the event and an error's class only.
 import type { BridgeCallOptions } from './link.js';
 import type { Logger } from './logger.js';
-import { sendPauseStatus, setSendsPaused } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 type SendPauseOptions = {
   logger: Logger;
@@ -37,7 +37,7 @@ export class SendPause {
   async refresh(): Promise<void> {
     const generation = this.generation;
     try {
-      const { sendsPaused } = await this.options.call((options) => sendPauseStatus(options));
+      const { sendsPaused } = await this.options.call((options) => bridgeTrpc(options).settings.sendsPaused.query());
       this.adoptFrom(generation, sendsPaused);
     } catch (error) {
       this.options.logger.error(`send pause not read (${error instanceof Error ? error.name : 'error'})`);
@@ -47,7 +47,7 @@ export class SendPause {
   /** Pauses or resumes every send through the bridge, adopting its answer; rejects, the value unchanged, when that fails. */
   async set(paused: boolean): Promise<void> {
     const generation = this.generation;
-    const { sendsPaused } = await this.options.call((options) => setSendsPaused(options, paused));
+    const { sendsPaused } = await this.options.call((options) => bridgeTrpc(options).settings.setSendsPaused.mutate({ paused }));
     this.adoptFrom(generation, sendsPaused);
   }
 

@@ -12,7 +12,7 @@ import type { BridgeCallOptions } from './link.js';
 import { resetAlert, RESET_CHOSEN } from './menu.js';
 import type { SyncHealthView } from './sync-health.js';
 import { MessageSync, type MessageSyncOptions } from './sync.js';
-import { pushMessages, wipeCloudCopy } from './trpc.js';
+import { bridgeTrpc } from './trpc.js';
 
 export type LinkedSyncOptions = Pick<AppOptions, 'messageSync' | 'logger'> &
   Pick<MessageSyncOptions, 'bridgeUrl'> & {
@@ -68,8 +68,8 @@ export class LinkedSync {
       bridgeUrl,
       logger,
       captioning: () => this.captioning?.choice ?? CAPTIONING_OFF,
-      push: (input, signal) => syncCall((call) => pushMessages(call, input, signal)),
-      wipe: (signal) => syncCall((call) => wipeCloudCopy(call, signal)),
+      push: (input, signal) => syncCall((call) => bridgeTrpc(call).sync.pushMessages.mutate(input, { signal })),
+      wipe: (signal) => syncCall((call) => bridgeTrpc(call).sync.wipe.mutate(undefined, { signal })),
       onCloudCopy: (view) => {
         if (this.sync === sync) for (const listener of this.listeners) listener(view);
       },
