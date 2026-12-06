@@ -22,7 +22,8 @@
 // each pass sends the changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the
 // change cursor is saved with the watermark. Log lines carry counts, ROWIDs, durations and error classes only
 // (sync-log.ts): never text, handles, names, GUIDs or emoji; a call's count lines are logged once the bridge confirms
-// it, never on each retry.
+// it, never on each retry. F023: each pass's outcome, with its start time, goes to the sync's health (sync-health.ts:
+// the last confirmed pass, and a failure that persists past the sync error threshold), which the menu-bar status reads.
 import { watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
@@ -35,6 +36,7 @@ import { HistoryState, neverLoaded, storedFewer, type CloudCopyView, type Rebuil
 import { ApiVersionMismatchError, isRefusal } from './link.js';
 import { failureLine, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
+import { SYNC_ERROR_AFTER_MS, SyncHealth, type SyncHealthView } from './sync-health.js';
 import { pushedLine, rowsOf, skippedLines, trimmedLines, unlinkedLines, unsentLines, wipedLine, withheldLines, type RowRange } from './sync-log.js';
 import { captionedAttachments, isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
@@ -47,7 +49,8 @@ export type PowerEvents = {
  * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, the sync call
  * timeout, the wait for a chat link and (F008) for a message's captions, and the captioner's search path, which tests
  * set; the system's power notices (no sleep hold when omitted); and
- * the time the app reads as now for the rebuild schedule and a load's finish time (F007; Date.now when omitted).
+ * the time the app reads as now for the rebuild schedule and a load's finish time (F007; Date.now when omitted); and
+ * (F023) how long sync fails with no confirmed pass before the status says so (a minute when omitted).
  */
 export type MessageSyncPaths = {
   messagesDir: string;
@@ -55,6 +58,7 @@ export type MessageSyncPaths = {
   userDataDir: string;
   pollMs?: number;
   callTimeoutMs?: number;
+  syncErrorAfterMs?: number;
   chatLinkWaitMs?: number;
   captionWaitMs?: number;
   captionerSearchPath?: readonly string[];
@@ -75,6 +79,8 @@ export type MessageSyncOptions = MessageSyncPaths & {
   rebuildDue?: RebuildDue;
   /** The owner's captioning choice now (F008); captioning is off when omitted. */
   captioning?: () => CaptioningChoice;
+  /** Each change to the sync's health (F023): its last confirmed pass, or whether it is failing. */
+  onHealth?: () => void;
 };
 /**
  * What one chunk of rows read: the first and last ROWIDs it covers, the Messages ID of its last row, whether more rows
@@ -109,6 +115,8 @@ export class MessageSync {
   private readonly unlinkedSince = new Map<number, number>();
   // The captions the messages after the watermark wait for (F008, memory only).
   private readonly captions: CaptionQueue;
+  // The last confirmed pass and whether sync fails persistently (F023, memory only).
+  private readonly syncHealth: SyncHealth;
   // The Messages folder's watch (under the folder's own name) and each watched file's.
   private readonly watchers = new Map<string, FSWatcher>();
   private pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -128,6 +136,7 @@ export class MessageSync {
   private readonly suspend = (): void => {
     this.suspended = true;
     clearTimeout(this.retryTimer);
+    this.syncHealth.suspended();
   };
   // Waking from sleep releases the triggers and starts a pass for the rows written meanwhile.
   private readonly resume = (): void => {
@@ -141,6 +150,12 @@ export class MessageSync {
     this.history = new HistoryState({ userDataDir, bridgeUrl, onCloudCopy, now, logger, changedAt: () => this.changes.cursor });
     const { captioning = () => CAPTIONING_OFF, captionWaitMs: waitMs, captionerSearchPath: searchPath } = options;
     this.captions = new CaptionQueue({ choice: captioning, waitMs, searchPath, logger, onSettled: () => this.trigger() });
+    this.syncHealth = new SyncHealth({ errorAfterMs: options.syncErrorAfterMs ?? SYNC_ERROR_AFTER_MS, onChange: () => options.onHealth?.() });
+  }
+
+  /** The sync's health for the menu-bar status (F023): its last confirmed pass, and whether it is failing. */
+  get health(): SyncHealthView {
+    return this.syncHealth.view;
   }
 
   /** What the menu's cloud-copy line shows (F007); undefined until the watermark is known. */
@@ -181,6 +196,7 @@ export class MessageSync {
     this.stopped = true;
     this.stopping.abort();
     this.captions.stop();
+    this.syncHealth.stop();
     this.options.power?.removeListener('suspend', this.suspend);
     this.options.power?.removeListener('resume', this.resume);
     for (const watcher of this.watchers.values()) watcher.close();
@@ -204,11 +220,13 @@ export class MessageSync {
 
   // A failed pass is logged and tried again from the watermark after the retry delay (a trigger queued during it does
   // not cut the delay short), but a pass whose call was abandoned at the timeout runs again at once on a trigger queued
-  // meanwhile, so a hung call cannot hold up sync; the delay doubles either way.
+  // meanwhile, so a hung call cannot hold up sync; the delay doubles either way. Each pass's outcome goes to the health.
   private async runPasses(): Promise<void> {
     do {
       this.queued = false;
+      const startedAt = Date.now();
       const outcome = await this.passOrLog();
+      this.syncHealth.passEnded(outcome === 'confirmed', startedAt);
       if (outcome === 'confirmed') continue;
       if (outcome === 'failed' || !this.queued) {
         this.retryLater();

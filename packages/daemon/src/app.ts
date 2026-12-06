@@ -10,7 +10,8 @@
 // and their changes pass through, and to the sender. F017: the tray popover's panels make their bridge calls through
 // callBridge, as the sync and the sender do. F019: whether every send is paused is held by sendPause (send-pause.ts),
 // read on becoming linked and cleared on leaving; the sender holds every send while it says paused, and resumes on its
-// change to not paused.
+// change to not paused. F023: the sync's health and the unseen failed sends (failed-sends.ts) pass through for the
+// menu-bar status (status-view.ts).
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -19,6 +20,7 @@ import { apiMismatchStatus, heldStartStatus, isBridgeRefusal, isExpiredSession, 
 import { refreshStoredSession, startSession, type SignInOptions } from './bridge-auth.js';
 import { ConnectedAppsSection } from './connected-apps-section.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
+import { FailedSends } from './failed-sends.js';
 import type { CloudCopyView } from './history-state.js';
 import { Keychain } from './keychain.js';
 import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, type OutboxChange } from './link.js';
@@ -65,6 +67,8 @@ export class BridgeApp {
   private readonly ownerTimezone: OwnerTimezoneSync | undefined;
   /** Whether every send is paused (F019): the app's one owner of it, read by the menu, the sender and the popover. */
   readonly sendPause: SendPause;
+  /** Whether a failed send is unseen in History (F023), acknowledged on this Mac. */
+  readonly failedSends: FailedSends;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -91,6 +95,7 @@ export class BridgeApp {
     this.messageSync = new LinkedSync({ ...options, alerts, bridgeUrl: options.bridge.baseUrl, syncCall: (request) => this.syncCall(request) });
     const { messageSync, send, logger } = options;
     this.sendPause = new SendPause({ logger, call: (request) => this.syncCall(request) });
+    this.failedSends = new FailedSends({ userDataDir: messageSync?.userDataDir, bridgeUrl: options.bridge.baseUrl });
     if (messageSync !== undefined) {
       const { messagesDir } = messageSync;
       const pause = { paused: () => this.sendPause.paused === true, onPaused: () => this.sendPause.observe(true) };
@@ -135,6 +140,16 @@ export class BridgeApp {
   /** The owner's captioning choice kept on this Mac (F008): saved at once; none without message sync. */
   get captioning(): LinkedSync['captioning'] {
     return this.messageSync.captioning;
+  }
+
+  /** The running sync's health (F023): its last confirmed pass and whether it fails persistently; none while none runs. */
+  get syncHealth(): LinkedSync['health'] {
+    return this.messageSync.health;
+  }
+
+  /** Each change to the sync's health, and the sync stopping (F023). */
+  onSyncHealth(listener: () => void): () => void {
+    return this.messageSync.onHealth(listener);
   }
 
   /** The open send requests the link holds, by requestId; empty while unlinked. */

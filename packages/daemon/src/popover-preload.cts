@@ -5,6 +5,8 @@
 // shell's window.popover.hide(), which asks main to hide the popover (Escape with no dialog open). No ipcRenderer, no
 // channel the page can name, no Node. A sandboxed preload can require no module of the app's, so each panel's channels
 // are named again here, as its main-side module names them (a test checks they match). A later panel adds one entry.
+// F023: the Status panel's entry, Send History's seen intent, and the shell's window.popover.onSelect(callback), which
+// gets the id of the panel main asks the page to select (once, when it opens the popover on a panel).
 import electron = require('electron');
 
 const { contextBridge, ipcRenderer } = electron;
@@ -14,15 +16,17 @@ type PanelChannels = { snapshot: string; intents: Readonly<Record<string, string
 
 const PANELS: Readonly<Record<string, PanelChannels>> = {
   pendingSends: { snapshot: 'pending-sends:snapshot', intents: { edit: 'pending-sends:edit', cancel: 'pending-sends:cancel', refresh: 'pending-sends:refresh' } },
-  sendHistory: { snapshot: 'send-history:snapshot', intents: { refresh: 'send-history:refresh' } },
+  sendHistory: { snapshot: 'send-history:snapshot', intents: { refresh: 'send-history:refresh', seen: 'send-history:seen' } },
   settings: { snapshot: 'settings:snapshot', intents: { save: 'settings:save', refresh: 'settings:refresh' } },
+  status: { snapshot: 'status:snapshot', intents: {} },
   trustedPeople: {
     snapshot: 'trusted-people:snapshot',
     intents: { add: 'trusted-people:add', update: 'trusted-people:update', remove: 'trusted-people:remove', refresh: 'trusted-people:refresh' },
   },
 };
-// The shell's own channel: hide the popover.
+// The shell's own channels: hide the popover; and (F023) select a panel, as main asks.
 const HIDE_CHANNEL = 'popover:hide';
+const SELECT_CHANNEL = 'popover:select';
 
 /** A panel's functions for the page: its snapshots, and its intents, each answered by main. */
 function panelApi({ snapshot, intents }: PanelChannels): Record<string, (input: unknown) => unknown> {
@@ -38,4 +42,7 @@ function panelApi({ snapshot, intents }: PanelChannels): Record<string, (input: 
 contextBridge.exposeInMainWorld('popover', {
   ...Object.fromEntries(Object.entries(PANELS).map(([panel, channels]) => [panel, panelApi(channels)])),
   hide: (): void => ipcRenderer.send(HIDE_CHANNEL),
+  onSelect: (callback: unknown): void => {
+    if (typeof callback === 'function') ipcRenderer.on(SELECT_CHANNEL, (_event, panelId: unknown) => typeof panelId === 'string' && callback(panelId));
+  },
 });

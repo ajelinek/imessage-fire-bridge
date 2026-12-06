@@ -323,7 +323,7 @@ The bridge ships its own agent skills to MCP clients that support skills, so eve
 
 _Gets a new owner running in one sitting and keeps the Mac side healthy and visible._
 
-### 🔵 F023 — Menu-Bar Status and Alerts
+### 🟢 F023 — Menu-Bar Status and Alerts
 
 The menu bar shows at a glance whether the bridge is working and flags anything that needs the owner.
 

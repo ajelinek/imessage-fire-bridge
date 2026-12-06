@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, onTestFinished, vi } from 'vitest';
 import type { SendStatus } from '../../function/src/outbox-store.js';
-import { deleteOutboxDocument, requestTrpc, writeSendSettings } from '../../function/test/support.js';
+import { deleteOutboxDocument, requestTrpc, writeFirestoreDocument, writeSendSettings } from '../../function/test/support.js';
 import type { RunProcess } from '../src/keychain.js';
 import type { OwnerTimezoneOptions } from '../src/owner-timezone.js';
 import { appTestToken } from './sync-call-record.js';
@@ -221,6 +221,11 @@ export function osascriptCalls({ calls }: Pick<FakeMessages, 'calls'>): Osascrip
 /** Whether this osascript call sent through the SMS account. */
 export function sentAsSms({ args }: OsascriptCall): boolean {
   return args[1]?.includes(SMS_ACCOUNT) ?? false;
+}
+
+/** At the end of the test, removes any pause of all sends from system/settings (F019), its other fields kept. */
+export function resumeWhenFinished(): void {
+  onTestFinished(() => writeFirestoreDocument('system/settings', {}, ['data.sendsPaused', 'data.sendsPausedAt']));
 }
 
 /** Sets the bridge's send settings for texts queued from now to the end of the test (F013), then removes them. */

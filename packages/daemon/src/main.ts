@@ -10,7 +10,9 @@
 // other windows. A later panel adds one entry to the popover's panels below. F021 adds the Send History panel. F025 adds
 // the Settings panel and keep-awake (keep-awake.ts), which holds Electron's powerSaveBlocker while the owner's setting is
 // on and sends are pending. F019: the Linked menu's "Pause All Sends" sets the core's send pause, and the menu follows
-// every change of it. The Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
+// every change of it. F023: the menu also follows every change of the status (status-view.ts: outbox, pause, sync health,
+// failed sends), its sections built by menu.ts's menuSectionsFor; the popover gains the Status panel, and opens on the
+// panel the menu names. The Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -35,11 +37,13 @@ import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget 
 import { CaptioningWindow, type CaptioningWindowView } from './captioning-window.js';
 import { KeepAwake } from './keep-awake.js';
 import { consoleLogger, failureLine } from './logger.js';
-import { MENU_ICON_FILES, menuFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
+import { MENU_ICON_FILES, menuFor, menuSectionsFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
 import { pendingSendsPanel } from './pending-sends-panel.js';
 import { POPOVER_HIDE_CHANNEL, PopoverWindow, type PopoverWindowView } from './popover-window.js';
 import { sendHistoryPanel } from './send-history-panel.js';
 import { settingsPanel } from './settings-panel.js';
+import { statusPanel } from './status-panel.js';
+import { onStatusViewChange } from './status-view.js';
 import { trustedPeoplePanel } from './trusted-people-panel.js';
 
 let tray: Tray | undefined;
@@ -77,11 +81,11 @@ async function start(): Promise<void> {
   // F025: keep-awake, which the Settings panel turns on or off as the bridge's setting says (off until then).
   const blocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number) => powerSaveBlocker.stop(id) };
   const keepAwake = new KeepAwake({ core, blocker, logger: consoleLogger });
-  // The popover's panels, in order: one entry per panel (F017, F021, F018, F025).
+  // The popover's panels, in order: one entry per panel (F017, F021, F018, F025, F023).
   const popover = new PopoverWindow({
     createWindow: popoverWindow,
     ipc: ipcMain,
-    panels: [pendingSendsPanel(core), sendHistoryPanel(core), trustedPeoplePanel(core), settingsPanel(core, keepAwake)],
+    panels: [pendingSendsPanel(core), sendHistoryPanel(core), trustedPeoplePanel(core), settingsPanel(core, keepAwake), statusPanel(core)],
   });
   const intents: MenuIntents = {
     quit: () => void core.quit().catch(logFailure('quit')),
@@ -96,7 +100,7 @@ async function start(): Promise<void> {
       show();
     },
     openCaptioning: () => captioning.open(),
-    openPopover: () => popover.open(),
+    openPopover: (panelId) => popover.open(panelId),
     // F019: the menu is shown again either way, so the checkbox always shows the state the core holds.
     setSendsPaused: (paused) =>
       void core.sendPause
@@ -105,8 +109,8 @@ async function start(): Promise<void> {
         .finally(show),
   };
   const show = () => showMenu(core, intents);
-  core.sendPause.onChange(show);
-  core.onStatus(show);
+  // F023: the status, the pause (F019) and every other part of the menu-bar status.
+  onStatusViewChange(core, show);
   core.onConnectedApps(show);
   core.onCloudCopy(show);
   await core.start().catch(logFailure('start'));
@@ -125,9 +129,7 @@ function fixedBridge(): BridgeTarget {
 // fetch).
 function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
-  const connectedApps = { view: core.connectedApps, revoking: core.revoking, nowMs: Date.now() };
-  const cloudCopy = core.cloudCopy && { ...core.cloudCopy, schedule: core.rebuildSchedule?.choice };
-  const view = menuFor(core.status, intents, { connectedApps, cloudCopy, sendsPaused: core.sendPause.paused });
+  const view = menuFor(core.status, intents, menuSectionsFor(core, { nowMs: Date.now() }));
   const image = iconImage(view.icon);
   if (tray) tray.setImage(image);
   else tray = new Tray(image);

@@ -5,13 +5,18 @@
 // alerts a revoke and (F007) a rebuild show, and (F008) the intent that opens the Captioning window. F017: the Linked
 // menu's "Open Bridge Panel…", right after the detail line, opens the tray popover. F019: right after it, the Linked
 // menu's "Pause All Sends" checkbox, checked while every send is paused, asks for the opposite state (not known counts
-// as not paused). Pure, so each state is tested without Electron.
+// as not paused). F023: right after it, the Linked menu's status section (status-menu.ts), given the status; the
+// attention icon while an attention source is active, and a tooltip naming each source, a recommended rebuild and the
+// pause; menuSectionsFor builds every section from the core, for main.ts and the tests alike. Pure, so each state is
+// tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
-import type { AppStatus } from './app.js';
+import type { AppStatus, BridgeApp } from './app.js';
 import { cloudCopyItems, unlinkedCloudCopyItems, type CloudCopySection } from './cloud-copy-menu.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 import type { RebuildSchedule } from './rebuild-schedule.js';
+import { attentionPhrases, statusItems, type StatusSection } from './status-menu.js';
+import { statusView, type StatusCore } from './status-view.js';
 
 /**
  * The template icon variant: hollow envelope while signed out or signing in, solid once linked, and solid with a
@@ -29,7 +34,8 @@ export type MenuIntents = {
   rebuild(): void;
   setRebuildSchedule(schedule: RebuildSchedule): void;
   openCaptioning(): void;
-  openPopover(): void;
+  /** Opens the tray popover (F023: on the panel with this id, when given). */
+  openPopover(panelId?: string): void;
   setSendsPaused(paused: boolean): void;
 };
 /**
@@ -51,9 +57,15 @@ export type ConnectedAppsSection = {
 export type ConfirmAlert = { type: 'none' | 'warning'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
 /**
  * What the menu's sections are built from beyond the status: the Connected Apps section (F004), the cloud copy's view and
- * schedule (F007), and (F019) whether every send is paused (not known when undefined); each one absent shows none.
+ * schedule (F007), (F019) whether every send is paused (not known when undefined), and (F023) the status section; each
+ * one absent shows none.
  */
-export type MenuSections = { connectedApps?: ConnectedAppsSection; cloudCopy?: CloudCopySection; sendsPaused?: boolean };
+export type MenuSections = { connectedApps?: ConnectedAppsSection; cloudCopy?: CloudCopySection; sendsPaused?: boolean; status?: StatusSection | undefined };
+/** The time now and the locale and time zone the menu's dates are written in (the system's when omitted; tests pin them). */
+export type MenuClock = Pick<ConnectedAppsSection, 'nowMs' | 'locale' | 'timeZone'>;
+/** The core the menu's sections are built from (main.ts's BridgeApp). */
+export type MenuCore = Pick<BridgeApp, 'connectedApps' | 'revoking' | 'cloudCopy' | 'rebuildSchedule'> & StatusCore;
+type MenuDates = { date(epochMs: number): string; time(epochMs: number): string };
 
 /**
  * Each icon's @1x file in the package's assets folder; Electron loads the @2x file beside it, and the
@@ -75,6 +87,9 @@ const APP_TITLE = 'iMessage Fire Bridge';
 const POPOVER_LABEL = 'Open Bridge Panel…';
 // The Linked menu's checkbox that pauses and resumes every send (F019).
 const PAUSE_LABEL = 'Pause All Sends';
+// The Linked tooltip's parts for a recommended rebuild (F007) and (F023) a pause.
+const REBUILD_NOTE = 'rebuild recommended';
+const PAUSED_NOTE = 'sending paused';
 // The Connected Apps section's copy (F004 overview "New strings").
 const SECTION_LABEL = 'Connected Apps';
 const VIEW_LINES = { loading: 'Loading…', empty: 'No connected apps', failed: 'Couldn’t load connected apps', refreshFailed: 'Couldn’t refresh connected apps' };
@@ -132,26 +147,59 @@ const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
  * The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined),
  * and while a rebuild is recommended (F007 TS007), the attention icon and a tooltip that says so; outside Linked, with
  * an unfinished rebuild's line after the state's action (or detail line), keeping the state's icon and tooltip (TS014);
- * while linked, "Pause All Sends" checked when sendsPaused is true (F019).
+ * while linked, "Pause All Sends" checked when sendsPaused is true (F019); and while linked (F023), the status section
+ * after it, the attention icon while a source is active, and the tooltip naming each source, then a recommended rebuild,
+ * then the pause.
  */
-export function menuFor(status: AppStatus, intents: MenuIntents, { connectedApps, cloudCopy, sendsPaused }: MenuSections = {}): MenuView {
+export function menuFor(status: AppStatus, intents: MenuIntents, sections: MenuSections = {}): MenuView {
+  const { connectedApps, cloudCopy, sendsPaused } = sections;
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
-  const prompted = status.state === 'linked' && cloudCopy?.rebuildRecommended === true;
+  const linked = status.state === 'linked';
+  const notes = linked ? linkedNotes(sections) : { parts: [], attention: false };
   return {
     items: [
       disabledLine(statusLine),
       disabledLine(detailLine),
       ...actions,
-      ...(status.state === 'linked'
-        ? [{ label: POPOVER_LABEL, click: () => intents.openPopover() }, pauseItem(sendsPaused === true, intents), ...cloudCopyItems(cloudCopy, intents), ...sectionItems(connectedApps, intents)]
+      ...(linked
+        ? [
+            { label: POPOVER_LABEL, click: () => intents.openPopover() },
+            pauseItem(sendsPaused === true, intents),
+            ...statusItems(sections.status, intents),
+            ...cloudCopyItems(cloudCopy, intents),
+            ...sectionItems(connectedApps, intents),
+          ]
         : unlinkedCloudCopyItems(cloudCopy)),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },
     ],
-    tooltip: `${APP_TITLE}: ${statusLine}${prompted ? ', rebuild recommended' : ''}`,
-    icon: prompted ? 'attention' : icon,
+    tooltip: [`${APP_TITLE}: ${statusLine}`, ...notes.parts].join(', '),
+    icon: notes.attention ? 'attention' : icon,
   };
+}
+
+/**
+ * The Linked menu's tooltip parts after its status, in order (the active attention sources, a recommended rebuild, the
+ * pause), and whether it needs attention: a source active or a rebuild recommended (F007); never the pause.
+ */
+function linkedNotes({ cloudCopy, sendsPaused, status }: MenuSections): { parts: string[]; attention: boolean } {
+  const sources = attentionPhrases(status);
+  const prompted = cloudCopy?.rebuildRecommended === true;
+  const parts = [...sources, ...(prompted ? [REBUILD_NOTE] : []), ...(sendsPaused === true ? [PAUSED_NOTE] : [])];
+  return { parts, attention: prompted || sources.length > 0 };
+}
+
+/**
+ * The menu's sections from the core, as main.ts builds them for each menu (and the tests read): the Connected Apps
+ * section with its dates read against `nowMs` in this locale and time zone (the system's when omitted), the cloud copy
+ * with its schedule, whether every send is paused, and (F023) the status section while linked, its date read the same way.
+ */
+export function menuSectionsFor(core: MenuCore, clock: MenuClock): MenuSections {
+  const connectedApps = { view: core.connectedApps, revoking: core.revoking, ...clock };
+  const cloudCopy = core.cloudCopy && { ...core.cloudCopy, schedule: core.rebuildSchedule?.choice };
+  const view = statusView(core);
+  return { connectedApps, cloudCopy, sendsPaused: core.sendPause.paused, status: view && { ...view, ...clock } };
 }
 
 /** The alert that confirms revoking this app (F004 overview "Revoke alert"); Revoke is its default button. */
@@ -302,10 +350,11 @@ function lastUsedText(elapsedMs: number): string {
   return `used ${Math.floor(elapsedMs / DAY_MS)} days ago`;
 }
 
-type MenuDates = { date(epochMs: number): string; time(epochMs: number): string };
-
-/** Short month and day (with the year when it isn't this year), and the short time, in the section's locale and time zone. */
-function menuDates({ nowMs, locale, timeZone }: ConnectedAppsSection): MenuDates {
+/**
+ * Short month and day (with the year when it isn't this year), and the short time, in the clock's locale and time zone;
+ * shared by the Connected Apps section and (F023) the status section.
+ */
+export function menuDates({ nowMs, locale, timeZone }: MenuClock): MenuDates {
   const format = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { timeZone, ...options });
   const year = format({ year: 'numeric' });
   const thisYear = year.format(nowMs);

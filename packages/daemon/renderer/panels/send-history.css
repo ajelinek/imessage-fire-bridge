@@ -33,7 +33,8 @@
   color: var(--error);
 }
 
-/* The finished statuses' marks: a ring (sent), a filled dot (delivered), a cross (failed), a dash (cancelled). */
+/* The finished statuses' marks: a ring (sent), a filled dot (delivered), a dash (cancelled); the failed cross is the
+   shell's panel-mark-failed (F023). */
 .sh-mark-sent {
   border: 1.5px solid var(--success);
   border-radius: 50%;
@@ -42,14 +43,6 @@
 .sh-mark-delivered {
   border-radius: 50%;
   background: var(--success);
-}
-
-.sh-mark-failed {
-  width: 7px;
-  height: 7px;
-  background:
-    linear-gradient(45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%),
-    linear-gradient(-45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%);
 }
 
 .sh-mark-cancelled {

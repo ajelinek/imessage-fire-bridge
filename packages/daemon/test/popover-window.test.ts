@@ -3,12 +3,13 @@
 // channel and replays every channel's latest one each time the window's page loads (first open and any reload), sends a
 // publish at once while the page is ready, and routes each intent to its panel only from the popover's own page. The
 // sandboxed preload names the Pending Sends panel's channels itself, as the panel module exports them; F025 TS014 (tagged
-// @F025-TS014): and the Settings panel's.
+// @F025-TS014): and the Settings panel's. F023 TS009 (tagged @F023-TS009): the popover opens on a requested panel, its
+// page told once, when ready, by a select message that is never replayed; the preload names that channel too.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { PENDING_SENDS_CHANNELS } from '../src/pending-sends-panel.js';
-import type { PopoverPanel } from '../src/popover-window.js';
+import { POPOVER_SELECT_CHANNEL, type PopoverPanel } from '../src/popover-window.js';
 import { SETTINGS_CHANNELS } from '../src/settings-panel.js';
 import { popoverStandIn } from './popover-support.js';
 
@@ -86,6 +87,46 @@ test('the popover keeps each panel\'s latest snapshot, replays it on every page 
     { channel: 'first:snapshot', snapshot: { n: 4 } },
     { channel: 'second:snapshot', snapshot: { m: 1 } },
   ]);
+});
+
+test('the popover opens on a requested panel: one select message once its page is ready, never replayed @F023-TS009', () => {
+  // Given the popover's controller with a panel that has published.
+  const first = panelStandIn('first:snapshot', {});
+  const stand = popoverStandIn([first.panel]);
+  first.publish({ n: 1 });
+
+  // When the owner opens it on the History panel, nothing is sent before its page has loaded.
+  stand.controller.open('send-history');
+  const [window] = stand.windows;
+  if (window === undefined) throw new Error('no window');
+  expect(window.sent).toEqual([]);
+
+  // Then once its page loads it gets the snapshots, then exactly one select message naming the panel.
+  window.ready();
+  expect(window.sent).toEqual([
+    { channel: 'first:snapshot', snapshot: { n: 1 } },
+    { channel: POPOVER_SELECT_CHANNEL, snapshot: 'send-history' },
+  ]);
+
+  // And a reload replays the snapshots but not the select.
+  window.ready();
+  expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual(['send-history']);
+
+  // When it is opened again with no panel, no select is sent; with one, while its page is ready, one at once.
+  stand.controller.open();
+  expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual(['send-history']);
+  stand.controller.open('status');
+  expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual(['send-history', 'status']);
+
+  // And a new window opened with no panel is sent no select.
+  window.close();
+  stand.controller.open();
+  stand.windows[1]?.ready();
+  expect(stand.windows[1]?.snapshots(POPOVER_SELECT_CHANNEL)).toEqual([]);
+});
+
+test('the popover\'s preload names the select channel @F023-TS009', () => {
+  expect(readFileSync(PRELOAD, 'utf8')).toContain(`'${POPOVER_SELECT_CHANNEL}'`);
 });
 
 test.each([

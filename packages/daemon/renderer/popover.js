@@ -18,6 +18,9 @@
 // from the Pending Sends panel) puts focus back on a dialog's opener or the heading; field (a labelled input), the alert
 // (a modal alertdialog with Keep as its safe default and a destructive action) and showBlocked (a dialog's notice and
 // disabled action) are shared by the Pending Sends and Trusted People panels. Their CSS is popover.css's panel- rules.
+// F023: the shell's API also selects a panel's tab by its id (shell.select), which main asks for, once, when it opens the
+// popover on a panel (window.popover.onSelect); an unknown id is ignored. Popover.ui's time wording grows (moved here from
+// the Send History panel on the Status panel's second use) a short time, a full date and a <time> element built from them.
 (() => {
   const tabs = document.getElementById('tabs');
   const panels = document.getElementById('panels');
@@ -27,12 +30,14 @@
   const MAX_SHORTCUT = 8;
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
-  /** The shell's API a panel gets: the status line, shown until the next announcement. */
+  /** The shell's API a panel gets: the status line, shown until the next announcement; and (F023) selecting a panel's tab. */
   const shell = {
     announce(message, isError = false) {
       status.textContent = message;
       status.classList.toggle('error', isError);
     },
+    /** Selects and focuses the tab of the panel with this id (F023); an unknown id is ignored. */
+    select: (panelId) => select(built.findIndex(({ definition }) => definition.id === panelId), true),
   };
 
   function addPanel(panel) {
@@ -99,26 +104,33 @@
     return built.findIndex(({ tab }) => tab.getAttribute('aria-selected') === 'true');
   }
 
-  // Arrows, Home and End move between the tabs (roving tabindex).
-  tabs.addEventListener('keydown', (event) => {
-    const moves = { ArrowRight: selectedIndex() + 1, ArrowLeft: selectedIndex() - 1, Home: 0, End: built.length - 1 };
-    if (!(event.key in moves)) return;
-    event.preventDefault();
-    select((moves[event.key] + built.length) % built.length, true);
-  });
+  listenForSelection();
+  /** The ways a tab is selected beyond a click: the keys, and (F023) main opening the popover on a panel. */
+  function listenForSelection() {
+    // Main asks once, when it opens the popover on a panel (the menu's "A send failed — Show in History…").
+    window.popover.onSelect(shell.select);
 
-  // Cmd+1..8 select a tab; Escape hides the window. Both wait while a dialog is open: it takes Escape itself, and a tab
-  // change would hide the section holding the modal dialog.
-  document.addEventListener('keydown', (event) => {
-    if (document.querySelector('dialog[open]') !== null) return;
-    const digit = Number(event.key);
-    if (event.metaKey && Number.isInteger(digit) && digit >= 1 && digit <= MAX_SHORTCUT) {
+    // Arrows, Home and End move between the tabs (roving tabindex).
+    tabs.addEventListener('keydown', (event) => {
+      const moves = { ArrowRight: selectedIndex() + 1, ArrowLeft: selectedIndex() - 1, Home: 0, End: built.length - 1 };
+      if (!(event.key in moves)) return;
       event.preventDefault();
-      select(digit - 1, true);
-    } else if (event.key === 'Escape') {
-      window.popover.hide();
-    }
-  });
+      select((moves[event.key] + built.length) % built.length, true);
+    });
+
+    // Cmd+1..8 select a tab; Escape hides the window. Both wait while a dialog is open: it takes Escape itself, and a tab
+    // change would hide the section holding the modal dialog.
+    document.addEventListener('keydown', (event) => {
+      if (document.querySelector('dialog[open]') !== null) return;
+      const digit = Number(event.key);
+      if (event.metaKey && Number.isInteger(digit) && digit >= 1 && digit <= MAX_SHORTCUT) {
+        event.preventDefault();
+        select(digit - 1, true);
+      } else if (event.key === 'Escape') {
+        window.popover.hide();
+      }
+    });
+  }
 
   const LOADING_DELAY_MS = 300;
   const GROUP_PREFIX = /^(?:iMessage|SMS|RCS|any);[+-];/;
@@ -165,10 +177,41 @@
     return el('p', 'panel-text', text.slice(0, TEXT_PREVIEW).replace(/\s+/g, ' '));
   }
 
-  /** A time in this zone (the system's when none), with the zone's short name. */
-  function formatTime(iso, timeZone) {
-    const options = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
-    return new Intl.DateTimeFormat(undefined, timeZone ? { ...options, timeZone } : options).format(new Date(iso));
+  /**
+   * The panels' time wording, in the system's zone unless named: formatTime (a time with its zone's short name),
+   * shortTime ("3:42 PM" today, else "Dec 1, 3:42 PM"; with `weekday`, "Tue 3:42 PM" this week), fullTime (its full
+   * date) and timeElement (a <time> reading `text`, its short wording when none, its full date in the title).
+   */
+  function timeWords() {
+    const WEEK_MS = 6 * 24 * 60 * 60 * 1000;
+    const format = (date, options) => new Intl.DateTimeFormat(undefined, options).format(date);
+
+    function formatTime(iso, timeZone) {
+      const options = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' };
+      return format(new Date(iso), timeZone ? { ...options, timeZone } : options);
+    }
+
+    function shortTime(iso, { weekday = false } = {}) {
+      const date = new Date(iso);
+      const now = new Date();
+      const clock = { hour: 'numeric', minute: '2-digit' };
+      if (date.toDateString() === now.toDateString()) return format(date, clock);
+      if (weekday && now - date < WEEK_MS) return format(date, { weekday: 'short', ...clock });
+      return format(date, { month: 'short', day: 'numeric', ...clock });
+    }
+
+    function fullTime(iso) {
+      return format(new Date(iso), { dateStyle: 'full', timeStyle: 'long' });
+    }
+
+    function timeElement(iso, text = shortTime(iso)) {
+      const time = el('time', undefined, text);
+      time.dateTime = iso;
+      time.title = fullTime(iso);
+      return time;
+    }
+
+    return { formatTime, shortTime, fullTime, timeElement };
   }
 
   /** A status chip: its mark (by its class), then its word. */
@@ -333,8 +376,8 @@
   }
 
   const ui = Object.freeze({
-    el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, stateView, listView, returnFocus,
-    dialogLines, field, showBlocked, alert, sheet,
+    el, button, recipientLabel, recipientLine, textLine, OPEN_STATUSES, chip, stateView, listView, returnFocus,
+    dialogLines, field, showBlocked, alert, sheet, ...timeWords(),
   });
 
   window.Popover = Object.freeze({ addPanel, ui });
