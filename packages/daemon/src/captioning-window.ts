@@ -6,7 +6,8 @@
 // every field (captioning-setting.ts) before it saves at once; the answer is "Saved" or the reason it was not, for the
 // window's status line. The channels are named here and, again, in the preload (captioning-preload.cts), which a
 // sandbox lets require no module of the app's. Nothing here logs.
-import { CAPTIONING_OFF, type CaptioningSetting, type ChoiceRefusal } from './captioning-setting.js';
+import { CAPTIONING_OFF, MAX_CUSTOM_COMMAND_LENGTH, type CaptioningSetting, type ChoiceRefusal } from './captioning-setting.js';
+import type { PopoverIpc, PopoverWindowView } from './popover-window.js';
 
 /** The IPC channels: main sends the snapshot on one, and answers the renderer's save on the other. */
 export const CAPTIONING_CHANNELS = { snapshot: 'captioning:snapshot', save: 'captioning:save' } as const;
@@ -14,18 +15,10 @@ export const CAPTIONING_CHANNELS = { snapshot: 'captioning:snapshot', save: 'cap
 export type CaptioningSnapshot = { captioner: CaptioningSetting['choice']['captioner']; customCommand: string };
 /** The answer to a save: whether it was saved, and the window's status line. */
 export type SaveAnswer = { saved: boolean; message: string };
-/** The window, as main.ts makes it from a BrowserWindow: sends to its page, focuses it, and tells its page's IPC apart. */
-export type CaptioningWindowView = {
-  send(channel: string, snapshot: CaptioningSnapshot): void;
-  focus(): void;
-  /** Whether an IPC message came from this window's page (its webContents). */
-  isFrom(sender: unknown): boolean;
-  /** Its page finished loading. */
-  onReady(listener: () => void): void;
-  onClosed(listener: () => void): void;
-};
-/** ipcMain, as the controller uses it: a handler for an invoked channel. */
-export type CaptioningIpc = { handle(channel: string, handler: (event: { sender: unknown }, input: unknown) => unknown): void };
+/** The window, as main.ts makes it from a BrowserWindow: the popover's window seam, focused rather than shown, and sent only the snapshot. */
+export type CaptioningWindowView = Omit<PopoverWindowView, 'show' | 'send'> & { send(channel: string, snapshot: CaptioningSnapshot): void; focus(): void };
+/** ipcMain, as the controller uses it: the same seam as the popover's. */
+export type CaptioningIpc = PopoverIpc;
 /** The setting the window saves to (none without message sync), how a window is made, and ipcMain. */
 export type CaptioningWindowOptions = { setting: () => CaptioningSetting | undefined; createWindow: () => CaptioningWindowView; ipc: CaptioningIpc };
 
@@ -35,7 +28,7 @@ const NOT_SAVED: SaveAnswer = { saved: false, message: 'Couldn’t save. Close t
 const REFUSALS: Readonly<Record<ChoiceRefusal, string>> = {
   unknownCaptioner: 'Choose a captioner.',
   noCommand: 'Enter a command for Custom.',
-  commandTooLong: 'The command is too long: at most 4,000 characters.',
+  commandTooLong: `The command is too long: at most ${MAX_CUSTOM_COMMAND_LENGTH.toLocaleString('en-US')} characters.`,
   invalidCommand: 'The command can’t contain a null character.',
 };
 

@@ -51,7 +51,7 @@ const POPOVER_GAP = 4;
 type WindowPage = { preload: string; page: string; title: string };
 type HardenedWindow = { window: BrowserWindow; bringToFront: () => void; view: Omit<PopoverWindowView, 'show'> };
 
-// The app lives in the menu bar: closing its only window (Captioning) leaves it running and syncing (D10).
+// The app lives in the menu bar: closing any of its windows (Captioning, the tray popover) leaves it running and syncing (D10).
 app.on('window-all-closed', () => {});
 void app.whenReady().then(start);
 

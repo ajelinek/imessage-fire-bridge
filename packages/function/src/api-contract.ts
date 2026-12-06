@@ -64,7 +64,7 @@ export const MAX_ATTACHMENTS_PER_MESSAGE = 100;
 export const MAX_MIME_TYPE_LENGTH = 255;
 export const MAX_CAPTION_LENGTH = 4_000;
 // What starts each caption's line in a captioned message's stored text (F008).
-export const CAPTION_LINE_PREFIX = '[Attachment] ';
+const CAPTION_LINE_PREFIX = '[Attachment] ';
 
 /**
  * The first `max` UTF-16 code units of this text (one fewer when the cut would split a surrogate pair); a text within

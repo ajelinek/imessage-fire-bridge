@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { MAX_ATTACHMENTS_PER_MESSAGE, MAX_MIME_TYPE_LENGTH, MAX_NAME_LENGTH } from '../../function/src/api-contract.js';
-import { everyBridgeDocument, fixtureExecutable, photoAttachment, withCaptioning } from './captioning-support.js';
+import { CAPTION, everyBridgeDocument, fixtureExecutable, photoAttachment, PLACEHOLDER, TEST_TIMEOUT_MS, withCaptioning } from './captioning-support.js';
 import {
   bridgeLogLinesWithin,
   bridgeLogSize,
@@ -29,13 +29,12 @@ import {
 } from './support.js';
 import { isWipeCall, withRecordedLinkedApp } from './sync-call-record.js';
 
-// Messages' placeholder for an attachment in a message's text.
-const PLACEHOLDER = '￼';
-const CAPTION = 'A red bicycle leaning on a brick wall.';
-// How long the slow captioner sleeps before it prints (TS004), and how long the test then waits for the held messages.
-const SLOW_CAPTIONER_S = 3;
+// A caption of a screenshot of a verification text: a code and a keyword (F005's one-time-code rule).
+const CODE_CAPTION = 'Verification code 482913';
+// How long the slow captioner sleeps before it prints (TS004): past the sync budget "Before" may take, plus a margin,
+// so it is still captioning once "Before" is in. Then how long the test waits for the held messages.
+const SLOW_CAPTIONER_S = SYNC_BUDGET_MS / 1_000 + 3;
 const AFTER_CAPTION_BUDGET_MS = SYNC_BUDGET_MS;
-const TEST_TIMEOUT_MS = 60_000;
 
 test('with nothing saved, captioning is off: a photo\'s metadata syncs at once with no caption, and no captioner runs @F008-TS001 @happyPath', async () => {
   // Given fake `claude` and `codex` executables on the captioner's search path, which record any run.
@@ -162,6 +161,25 @@ test('an edit of a captioned message keeps its caption line, and an unsend keeps
     // Then its text is null and it keeps its attachments, caption and all.
     const unsent = await storedMatching(look.guid, { text: null, retractedAt: new Date(unsentAtMs) }, unsentAtMs, { before: edited });
     expect(unsent['attachments']).toEqual(captioned['attachments']);
+    // And a caption that is not code-like never flagged it as a one-time code.
+    expect([captioned['isOtp'], edited['isOtp'], unsent['isOtp']]).toEqual([false, false, false]);
+  }),
+);
+
+test('a caption holding a one-time code flags its message isOtp, and an edit of the body keeps it flagged @F008-TS010 @edgePath', { timeout: TEST_TIMEOUT_MS }, () =>
+  // Given the owner saved a custom command whose caption reads like a verification code.
+  withCaptioning({ caption: CODE_CAPTION }, async ({ mac, jane, dir }) => {
+    // When Jane (a full phone number) texts "Look at this", not a one-time code on its own, with a photo.
+    const look = mac.messages.write(jane, { text: `Look at this${PLACEHOLDER}`, attachments: [photoAttachment(dir)] });
+    // Then the cloud copy holds it with the caption line, flagged isOtp.
+    const captioned = await storedMatching(look.guid, { text: `Look at this\n[Attachment] ${CODE_CAPTION}` }, look.writtenAtMs);
+    expect(captioned['isOtp']).toBe(true);
+
+    // When Jane edits its body to "Look at that".
+    const editedAtMs = mac.messages.edit(look, { text: `Look at that${PLACEHOLDER}` });
+    // Then it keeps its caption line and stays flagged isOtp.
+    const edited = await storedMatching(look.guid, { text: `Look at that\n[Attachment] ${CODE_CAPTION}`, editedAt: new Date(editedAtMs) }, editedAtMs, { before: captioned });
+    expect(edited['isOtp']).toBe(true);
   }),
 );
 
