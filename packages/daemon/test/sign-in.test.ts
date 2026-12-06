@@ -50,7 +50,7 @@ test('on first launch the owner signs in once in the browser and the app becomes
     expect(returnAddress.hostname).toBe('127.0.0.1');
     const html = await (await fetch(consentUrl)).text();
     expectConsentPageShowsAppName(html);
-    expect(html).toContain(`<code id="host">${returnAddress.host}</code>`);
+    expect(html).toContain(`<code id="host">${returnAddress.origin}</code>`);
 
     // When the owner signs in with Google and approves, and the browser follows the redirect back.
     await approveOnConsentPage(html, idToken);

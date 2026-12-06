@@ -13,17 +13,18 @@ import {
   type UserCredential,
 } from 'firebase/auth';
 import { connectFirestoreEmulator, getFirestore, type Firestore } from 'firebase/firestore';
+import { EMULATOR_OWNER_UID } from '../scripts/emulator-env.mjs';
 import { BRIDGE_DATABASE_ID, PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
 import { EMULATOR_OWNER_HEADERS, FIRESTORE_EMULATOR } from './firestore-records.js';
 
-export type GoogleAccount = { sub: string; email: string };
+type GoogleAccount = { sub: string; email: string };
 /** A client Firebase app on the emulators, with Firestore on the bridge's database; close() ends it. */
 export type BridgeClient = { db: Firestore; close(): Promise<void> };
 /** A client Firebase session signed in on the Auth emulator, with Firestore on the bridge's database; close() ends it. */
 export type FirebaseSession = BridgeClient & { user: User };
 
-/** Fixed owner UID in the Auth emulator. */
-export const EMULATOR_OWNER_UID = 'emulator-owner';
+// The bridge's pinned owner on the emulator (emulator-env.mjs forces OWNER_UID to it).
+export { EMULATOR_OWNER_UID };
 
 const AUTH_EMULATOR_URL = 'http://127.0.0.1:9099';
 const AUTH_EMULATOR_ADMIN = `${AUTH_EMULATOR_URL}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
@@ -35,8 +36,8 @@ export async function ownerIdToken(): Promise<string> {
   return (await signInWithGoogle(EMULATOR_OWNER_GOOGLE)).idToken;
 }
 
-/** Signs a Google account in on the Auth emulator (creating its user if new). */
-export async function signInWithGoogle(account: GoogleAccount): Promise<{ user: User; idToken: string }> {
+// Signs a Google account in on the Auth emulator (creating its user if new).
+async function signInWithGoogle(account: GoogleAccount): Promise<{ user: User; idToken: string }> {
   const { user, close } = await googleSession(account);
   try {
     return { user, idToken: await user.getIdToken() };

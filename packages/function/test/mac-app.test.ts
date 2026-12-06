@@ -1,12 +1,14 @@
 // F009 TS007 (closes D04 advisory A4): only the owner's Mac app holds base-URL access. A sign-in for the bridge's public
 // address makes that app the Mac app, and signs any other Mac app out of base-URL access (latest sign-in wins); a
 // base-URL token of an app that is not the Mac app, or from before F009, is refused at every base-URL call. A connector's
-// /mcp sign-in neither makes nor unmakes the Mac app, and keeps working.
+// /mcp sign-in neither makes nor unmakes the Mac app, and keeps working. The Mac app's own Firebase session (a custom
+// token) never approves a sign-in: the consent page takes only the owner's Google sign-in.
 import { expect, test } from 'vitest';
 import {
   callTool,
   clientRecord,
   clientRecordId,
+  completeAuthorization,
   type Connection,
   connectWith,
   deleteMacAppPointer,
@@ -15,6 +17,7 @@ import {
   longLivedCopy,
   macAppPointer,
   MCP_URL,
+  ownerClaimSession,
   ownerIdToken,
   PUBLIC_BASE_URL,
   refresh,
@@ -114,6 +117,24 @@ test.each(BASE_URL_CALLS)('a base-URL token from before F009 (its record names n
   // When it makes the call with its access token, then it is refused as not the Mac app, and so is its refresh.
   await expectNotMacApp(await send(held));
   await expectRefreshRefused(app);
+});
+
+test("the Mac app's Firebase session cannot approve a sign-in on the consent page: only the owner's Google sign-in can @errorPath", async () => {
+  // Given the owner's account exists, and the Mac app signed in and holds its owner-claim Firebase session.
+  await restoreEmulatorOwner();
+  const macApp = await connectWith(await ownerIdToken(), PUBLIC_BASE_URL, 'Mac app');
+  const session = await ownerClaimSession(macApp.tokens.access_token);
+  try {
+    // When that session's ID token is posted to approve another client's sign-in.
+    const consent = await startAuthorization(await registerClient('Some connector'));
+    const response = await completeAuthorization(consent.pending, await session.user.getIdToken());
+
+    // Then it is refused as not the owner, and the reply carries no sign-in code or redirect.
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'not_owner' });
+  } finally {
+    await session.close();
+  }
 });
 
 /** GET /trpc/read.listChats as the Mac app would: this bearer token, at the app's API version. */

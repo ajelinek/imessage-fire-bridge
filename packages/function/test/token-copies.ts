@@ -32,20 +32,16 @@ export function expiredAccessToken(accessToken: string): Promise<string> {
 }
 
 /**
- * An access or refresh token with this live one's claims but no `ver`, as the bridge issued before revocation existed
- * (F004), signed with the emulator bridge's own key and good for lifetimeS from now. Its errors quote no token or key.
+ * A token with this live one's claims, each override replacing one (undefined drops it), signed with the emulator
+ * bridge's own key and good for lifetimeS from now: a test's stand-in for a token that outlives the emulator's 5-second
+ * access tokens (F005), or one the bridge never issued (another subject, no version).
  */
-export function versionlessCopy(liveToken: string, lifetimeS: number): Promise<string> {
-  return longLivedCopy(liveToken, lifetimeS, ['ver']);
-}
-
-/**
- * A token with this live one's claims (less any dropped), signed with the emulator bridge's own key and good for
- * lifetimeS from now: a test's stand-in for a token that outlives the emulator's 5-second access tokens (F005).
- */
-export async function longLivedCopy(liveToken: string, lifetimeS: number, dropped: string[] = []): Promise<string> {
+export async function longLivedCopy(liveToken: string, lifetimeS: number, overrides: Record<string, unknown> = {}): Promise<string> {
   const { key, claims } = await liveClaims(liveToken, 'token');
-  for (const claim of dropped) delete claims[claim];
+  for (const [claim, value] of Object.entries(overrides)) {
+    if (value === undefined) delete claims[claim];
+    else claims[claim] = value;
+  }
   return signedCopy(key, claims, nowSeconds(), lifetimeS);
 }
 

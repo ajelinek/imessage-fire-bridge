@@ -6,6 +6,7 @@
 // creates no account, while the Mac app's own access token still gets the owner's sign-in.
 // F004 TS012: a sign-in code issued before the owner revoked its client is refused at the exchange, the app's list drops
 // the client, and only a fresh consent with its existing registration brings it back.
+// A code or token carrying no version (the bridge has issued none since F004) is refused at the exchange, the refresh and /mcp.
 import { randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { SignJWT } from 'jose';
@@ -27,12 +28,14 @@ import {
   expiredAccessToken,
   ISSUED_OR_RUN,
   listedAppIds,
+  longLivedCopy,
   MCP_URL,
   ownerClaimSession,
   ownerIdToken,
   postMcp,
   PUBLIC_BASE_URL,
   randomVerifier,
+  refresh,
   registerClient,
   requestFirebaseToken,
   restoreEmulatorOwner,
@@ -47,6 +50,10 @@ type Misuse = {
 };
 /** A misuse at /firebase-token: the access token the caller sends (none when undefined), given the app's own connection. */
 type LinkMisuse = { misuse: string; accessToken: (app: ConnectedClient) => Promise<string | undefined> };
+
+// A copied token's lifetime, past the few steps that use it, and the override that drops its version.
+const COPY_LIFETIME_S = 60;
+const VERSIONLESS = { ver: undefined };
 
 const MISUSES: Misuse[] = [
   {
@@ -68,6 +75,24 @@ const MISUSES: Misuse[] = [
     misuse: 'calls a tool with an access token signed by another key',
     attempt: async ({ clientId }) => postMcp(`Bearer ${await forgedAccessToken(clientId)}`),
     refusal: expectInvalidToken,
+  },
+  {
+    misuse: 'calls a tool with its access token re-signed without a version',
+    attempt: async ({ tokens }) => postMcp(`Bearer ${await longLivedCopy(tokens.access_token, COPY_LIFETIME_S, VERSIONLESS)}`),
+    refusal: expectInvalidToken,
+  },
+  {
+    misuse: 'refreshes with its refresh token re-signed without a version',
+    attempt: async ({ clientId, tokens }) => refresh(clientId, await longLivedCopy(tokens.refresh_token, COPY_LIFETIME_S, VERSIONLESS)),
+    refusal: expectInvalidGrant,
+  },
+  {
+    misuse: 'exchanges a new sign-in code re-signed without a version',
+    attempt: async ({ clientId, idToken }) => {
+      const approval = await authorizeWith(clientId, idToken);
+      return exchangeCode(clientId, { ...approval, code: await longLivedCopy(approval.code, COPY_LIFETIME_S, VERSIONLESS) });
+    },
+    refusal: expectInvalidGrant,
   },
 ];
 
@@ -119,8 +144,7 @@ test.each(LINK_MISUSES)("a caller that $misuse at the bridge's Firebase sign-in 
   expectNotSignedIn(response);
   expect(await response.json()).not.toHaveProperty('customToken');
 
-  // And no Firebase account other than the owner's exists: the misuse created none. Other files' dedicated accounts
-  // stand for the owner's on the shared emulator (stay-connected.test.ts), so the check is against the accounts before it.
+  // And the misuse created no Firebase account: the accounts are those from before it.
   expect(await emulatorAccountUids()).toEqual(accounts);
 
   // And the app's own access token still gets a sign-in token for the owner's account carrying the owner claim.

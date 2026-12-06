@@ -3,6 +3,7 @@
 // served at the public root. A self-registered client may also be confidential (client_secret_basic or
 // client_secret_post); the bridge keeps only a hash of its secret.
 import { expect, test } from 'vitest';
+import { consentPage } from '../src/oauth/consent-page.js';
 import {
   approveAuthorization,
   authorizeWith,
@@ -29,7 +30,10 @@ import {
 
 const CLIENT_NAME = 'Claude <Desktop> & "Co"';
 const ESCAPED_CLIENT_NAME = 'Claude &lt;Desktop&gt; &amp; &quot;Co&quot;';
-const RETURN_HOST = '127.0.0.1:7777';
+// The consent page shows the full origin the approval returns to, scheme included.
+const RETURN_ORIGIN = 'http://127.0.0.1:7777';
+// Only a client with a published identity has a 'Published by' row.
+const PUBLISHER_ROW = 'id="publisher"';
 // Served by the Hosting emulator from hosting/emulator-test/client.json, which a deploy never publishes (firebase.json's
 // hosting.ignore); prod would refuse it anyway: it is http, and the http allowance exists only under the Functions emulator.
 const IDENTITY_URL = emulatorFixture('client.json');
@@ -71,14 +75,15 @@ test('a self-registering client connects from the bridge URL alone and calls who
   const consent = await startAuthorization(clientId);
   expect(consent.page.status).toBe(200);
   expect(consent.page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
-  expect(consent.html).toContain(`<code id="host">${RETURN_HOST}</code>`);
+  expect(consent.html).toContain(`<code id="host">${RETURN_ORIGIN}</code>`);
   expect(consent.html).toContain(ESCAPED_CLIENT_NAME);
   expect(consent.html).not.toContain(CLIENT_NAME);
+  expect(consent.html).not.toContain(PUBLISHER_ROW);
 
   // The owner signs in with Google and approves the request that page showed: back to the client
   // with a code and its state.
   const { code, redirect } = await approveAuthorization(consent, idToken);
-  expect(`${redirect.origin}${redirect.pathname}`).toBe(`http://${RETURN_HOST}/callback`);
+  expect(`${redirect.origin}${redirect.pathname}`).toBe(`${RETURN_ORIGIN}/callback`);
   expect(redirect.searchParams.get('state')).toBe(STATE);
   // The redirect names the issuer the metadata publishes (RFC 9207).
   expect(redirect.searchParams.get('iss')).toBe(PUBLIC_BASE_URL.href);
@@ -98,10 +103,11 @@ test('a client with a published identity connects without registering itself @TS
   // When the client starts sign-in with its identity URL as its client id (no /register call).
   const consent = await startAuthorization(IDENTITY_URL);
 
-  // Then the consent page shows the name and return host from the published identity.
+  // Then the consent page shows the name and return origin from the published identity, and the host that publishes it.
   expect(consent.page.status).toBe(200);
   expect(consent.html).toContain(IDENTITY_NAME);
-  expect(consent.html).toContain(`<code id="host">${RETURN_HOST}</code>`);
+  expect(consent.html).toContain(`<code id="host">${RETURN_ORIGIN}</code>`);
+  expect(consent.html).toContain(`<code ${PUBLISHER_ROW}>${new URL(IDENTITY_URL).host}</code>`);
 
   // And nothing is stored for the client before the owner approves it.
   expect(await clientRecord(IDENTITY_URL)).toBeUndefined();
@@ -147,3 +153,24 @@ test.each(CONFIDENTIAL_EXCHANGES)(
     expect(JSON.stringify(record)).not.toContain(clientSecret);
   },
 );
+
+test("the consent page shows a custom-scheme return address with its scheme, and a published identity's host @TS002 @edgePath", () => {
+  // Given a published identity at https://claude.ai that returns to the claudeai:// scheme (URL.origin is 'null' there).
+  const html = consentPage({
+    pending: 'pending',
+    clientName: 'Claude',
+    redirectUri: 'claudeai://claude.ai/api/mcp/auth_callback',
+    macApp: false,
+    identityUrl: 'https://claude.ai/oauth/mcp-client-metadata',
+  });
+
+  // Then the page shows the scheme and host it returns to, and the host that publishes the identity.
+  expect(html).toContain('<code id="host">claudeai://claude.ai</code>');
+  expect(html).toContain(`<code ${PUBLISHER_ROW}>claude.ai</code>`);
+
+  // When the return address is a private-use scheme with no host.
+  const hostless = consentPage({ pending: 'pending', clientName: 'App', redirectUri: 'com.example.app:/oauth/callback', macApp: false });
+
+  // Then the page shows the scheme and path it returns to.
+  expect(hostless).toContain('<code id="host">com.example.app:/oauth/callback</code>');
+});

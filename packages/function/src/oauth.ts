@@ -2,9 +2,9 @@
 // @modelcontextprotocol/server-legacy/auth (v2 has no authorization-server helpers).
 // Codes and tokens are HS256 JWTs signed with OAUTH_SIGNING_KEY (Secret Manager). Clients (DCR
 // registrations and CIMD published identities) are kept by oauth/clients.ts.
-// Any Firebase user who signs in gets a code. The lock is the Auth project: client sign-up is disabled,
-// so the only user is the owner, created in the console. Refresh re-checks that the user still exists
-// and isn't disabled, so deleting or disabling the user cuts every client off within one access-token TTL.
+// The owner is pinned (OWNER_UID): only that user's Google sign-in gets a code, and a refresh or access token for any
+// other UID is refused. Refresh re-checks that the owner still exists and isn't disabled, so deleting or disabling the
+// account cuts every client off within one access-token TTL.
 // Revoking a connected app (F004) bumps its record's tokenVersion: every code, access and refresh token carries the
 // version it was issued under, and each use reads the record, so a revoked app is cut off at once. Only a fresh
 // consent-page sign-in, whose code carries the current version, brings it back.
@@ -22,23 +22,26 @@ import {
   type AuthorizationParams,
   type OAuthServerProvider,
 } from '@modelcontextprotocol/server-legacy/auth';
-import { FirebaseAuthError, getAuth } from 'firebase-admin/auth';
+import { FirebaseAuthError, getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { FieldValue, GrpcStatus, type DocumentReference, type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import type { App } from 'firebase-admin/app';
-import { clientRef, clientsCollection, expiresAt, FirestoreClientsStore, macAppPointerRef } from './oauth/clients.js';
+import { clientRef, clientsCollection, expiresAt, FirestoreClientsStore, isCimdClientId, macAppPointerRef } from './oauth/clients.js';
 import { CONSENT_PAGE_HEADERS, consentPage } from './oauth/consent-page.js';
 
 export type OAuthConfig = {
   baseUrl: URL;
   signingKey: string;
   accessTokenTtlSeconds: number;
+  /** The one Firebase UID that may sign in and hold tokens. */
+  ownerUid: string;
 };
 
 type TokenType = 'req' | 'code' | 'at' | 'rt';
-// `ver`: the client record's tokenVersion a code, access or refresh token was issued under; one from before F004 has none.
-type Claims = JWTPayload & { typ: TokenType; cid: string; ver?: number };
+type Claims = JWTPayload & { typ: TokenType; cid: string };
 type PendingRequest = Claims & { ru: string; cc: string; st?: string; res: string };
-type CodeClaims = PendingRequest & { sub: string; jti: string; exp: number };
+// `ver`: the client record's tokenVersion a code, access or refresh token was issued under (verify() requires it).
+type CodeClaims = PendingRequest & { sub: string; jti: string; exp: number; ver: number };
+type TokenClaims = Claims & { sub: string; aud: string; exp: number; ver: number };
 
 const CODE_TTL_SECONDS = 5 * 60;
 const PENDING_TTL_SECONDS = 10 * 60;
@@ -48,10 +51,13 @@ export const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
 // (scripts/deploy-policies.mjs) that also deletes unused self-registrations (oauth/clients.ts).
 const MARKER_GRACE_SECONDS = 60;
 const ALG = 'HS256';
-// The version of a record that has no tokenVersion (never revoked), and of a token issued before versioning.
+// The version of a record that has no tokenVersion (never revoked).
 const FIRST_TOKEN_VERSION = 1;
 const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 const NOT_MAC_APP_DESCRIPTION = 'This app is not your Mac app. Sign in again from the Mac app.';
+const NOT_OWNER_DESCRIPTION = "This token is not for the bridge's owner.";
+// The only sign-in that approves a client: the owner's Google account (never the Mac app's custom-token session).
+const OWNER_SIGN_IN_PROVIDER = 'google.com';
 
 /** The tokenVersion a client's record is at: a token issued under any other is refused. */
 export function tokenVersionOf(record: DocumentSnapshot): number {
@@ -88,7 +94,9 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       PENDING_TTL_SECONDS,
     );
     console.log(`oauth authorize: client=${client.client_id} name=${client.client_name ?? '-'} redirect=${params.redirectUri}`);
-    res.status(200).set(CONSENT_PAGE_HEADERS).type('html').send(consentPage({ pending, clientName: client.client_name, redirectUri: params.redirectUri, macApp: this.isBaseUrl(resource) }));
+    const identityUrl = isCimdClientId(client.client_id, this.config.baseUrl) ? client.client_id : undefined;
+    const page = consentPage({ pending, clientName: client.client_name, redirectUri: params.redirectUri, macApp: this.isBaseUrl(resource), identityUrl });
+    res.status(200).set(CONSENT_PAGE_HEADERS).type('html').send(page);
   }
 
   /** POST /authorize-complete {pending, idToken}: issues the code. Returns where the page should go next. */
@@ -106,14 +114,20 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       res.status(400).json({ error: 'invalid_request', error_description: 'Sign-in request expired. Start again from the app.' });
       return;
     }
-    let uid: string;
+    let decoded: DecodedIdToken;
     try {
       // checkRevoked also rejects disabled users and tokens issued before a revocation.
-      ({ uid } = await getAuth(this.app).verifyIdToken(body.idToken, true));
+      decoded = await getAuth(this.app).verifyIdToken(body.idToken, true);
     } catch (error) {
       // A disabled account gets its own error so the consent page can say so; any other rejection is invalid_token.
       const disabled = error instanceof FirebaseAuthError && error.code === 'auth/user-disabled';
       res.status(401).json({ error: disabled ? 'account_disabled' : 'invalid_token' });
+      return;
+    }
+    const { uid } = decoded;
+    if (decoded.firebase.sign_in_provider !== OWNER_SIGN_IN_PROVIDER || uid !== this.config.ownerUid) {
+      console.warn(`oauth sign-in refused: not the owner's Google sign-in (client=${pending.cid})`);
+      res.status(403).json({ error: 'not_owner' });
       return;
     }
     const { typ: _typ, iat: _iat, exp: _exp, iss: _iss, jti: _jti, ...request } = pending;
@@ -143,7 +157,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     // A client past expireAt that TTL hasn't deleted yet still works.
     // A code issued before a revoke is refused; a missing record (a first CIMD sign-in) is at the first version.
     // A base-URL code makes its client the Mac app, and the previous Mac app no longer one (A4).
-    const version = versionOf(code);
+    const version = code.ver;
     const macApp = this.isBaseUrl(code.res);
     try {
       await this.db.runTransaction(async (transaction) => {
@@ -168,7 +182,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
   }
 
   async exchangeRefreshToken(client: OAuthClientInformationFull, refreshToken: string, _scopes?: string[], resource?: URL): Promise<OAuthTokens> {
-    let claims: Claims & { sub: string; aud: string };
+    let claims: TokenClaims;
     try {
       claims = await this.verify(refreshToken, 'rt');
     } catch {
@@ -183,11 +197,11 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     if (resource !== undefined && this.checkResource(resource.href) !== claims.aud) throw new InvalidGrantError('resource does not match');
     await this.recordLastUse(client.client_id);
     console.log(`oauth token issued (refresh): client=${client.client_id}`);
-    return this.issueTokens(claims.sub, client.client_id, claims.aud, versionOf(claims));
+    return this.issueTokens(claims.sub, client.client_id, claims.aud, claims.ver);
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
-    let claims: Claims & { sub: string; aud: string; exp: number };
+    let claims: TokenClaims;
     try {
       claims = await this.verify(token, 'at');
     } catch (error) {
@@ -197,15 +211,17 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     // One record read per call: a revoked app's unexpired token stops working at once, and so does a signed-out Mac app's.
     const refusal = await this.refusalOf(claims);
     if (refusal !== undefined) throw new OAuthError(OAuthErrorCode.InvalidToken, refusal);
-    return { token, clientId: claims.cid, scopes: [], expiresAt: claims.exp, resource: new URL(claims.aud), extra: { uid: claims.sub } };
+    // `ver` (the record's current version) lets /firebase-token bind its custom token to this record.
+    return { token, clientId: claims.cid, scopes: [], expiresAt: claims.exp, resource: new URL(claims.aud), extra: { uid: claims.sub, ver: claims.ver } };
   }
 
-  // Why a token with these claims is refused, from one read of its client's record: the record is gone or at another
-  // version than the token's, or the token is for the base URL and the client is not the Mac app. Undefined when it is
-  // accepted.
-  private async refusalOf(claims: Claims & { aud: string }): Promise<string | undefined> {
+  // Why a token with these claims is refused: it is for another user than the owner, or, from one read of its client's
+  // record, the record is gone or at another version than the token's, or the token is for the base URL and the client
+  // is not the Mac app. Undefined when it is accepted.
+  private async refusalOf(claims: TokenClaims): Promise<string | undefined> {
+    if (claims.sub !== this.config.ownerUid) return NOT_OWNER_DESCRIPTION;
     const record = await clientRef(this.db, claims.cid).get();
-    if (!record.exists || tokenVersionOf(record) !== versionOf(claims)) return SIGNED_OUT_DESCRIPTION;
+    if (!record.exists || tokenVersionOf(record) !== claims.ver) return SIGNED_OUT_DESCRIPTION;
     if (this.isBaseUrl(claims.aud) && record.get('macApp') !== true) return NOT_MAC_APP_DESCRIPTION;
     return undefined;
   }
@@ -293,6 +309,9 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       ...(typ === 'at' || typ === 'rt' ? { audience: this.audiences } : {}),
     });
     if (payload['typ'] !== typ) throw new Error(`expected ${typ} token`);
+    // Every code, access and refresh token carries its record's version; one without it predates F004 (or is forged)
+    // and is refused.
+    if (typ !== 'req' && typeof payload['ver'] !== 'number') throw new Error(`${typ} token has no version`);
     return payload as T;
   }
 }
@@ -300,10 +319,6 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
 // The gRPC or Node error code a failure carries, for the logs (never its message, which may quote data).
 function codeOf(error: unknown): unknown {
   return (error as { code?: unknown }).code;
-}
-
-function versionOf(claims: Claims): number {
-  return claims.ver ?? FIRST_TOKEN_VERSION;
 }
 
 function redirectWith(redirectUri: string, params: Record<string, string | undefined>): string {

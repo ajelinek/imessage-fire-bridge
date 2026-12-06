@@ -106,15 +106,16 @@ test('skills are served only to signed-in clients, and an unserved skill reveals
   await withClient('modern', async (client) => {
     // When a signed-in client gets or reads a skill URI the bridge does not serve.
     const skills = new SkillsClient(client);
+    // Each attempt gets its rejection handler as it is made, so none rejects unhandled while an earlier one is awaited.
     const attempts = [
       skills.get('skill://not-served/SKILL.md'),
       client.readResource({ uri: 'skill://not-served/SKILL.md' }),
       client.readResource({ uri: `skill://${ACTION_ITEMS}/../../package.json` }),
-    ];
+    ].map((attempt) => attempt.then(() => undefined, (reason: unknown) => reason));
 
     // Then each one is an error that names none of the served skills.
     for (const attempt of attempts) {
-      const error = await attempt.then(() => undefined, (reason: unknown) => reason);
+      const error = await attempt;
       expect(error).toBeInstanceOf(Error);
       for (const name of SKILL_NAMES.filter((skill) => skill !== ACTION_ITEMS)) expect(String(error)).not.toContain(name);
       expect(String(error)).not.toMatch(/"name"|dependencies/);

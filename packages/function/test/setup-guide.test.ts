@@ -40,11 +40,13 @@ test('the guide deploys with the one-command deploy and builds the Mac app for p
   expect(guide()).toContain('build:app --target prod');
 });
 
-test('the guide names the real signing secret, database id and connector path', () => {
+test('the guide names the real signing secret, database id, connector path and runtime service account', () => {
   const secret = read('packages/function/src/index.ts').match(/defineSecret\('(\w+)'\)/)?.[1];
   const mcpPath = read('packages/function/src/index.ts').match(/const mcpUrl = new URL\('(\/[\w-]+)', baseUrl\)/)?.[1];
+  const account = read('packages/function/src/index.ts').match(/serviceAccount: '([\w-]+)@'/)?.[1];
   const database = (JSON.parse(read('firebase.json')) as { firestore: { database: string }[] }).firestore[0]?.database;
-  expect([secret, mcpPath, database]).not.toContain(undefined);
+  expect([secret, mcpPath, account, database]).not.toContain(undefined);
+  expect(guide()).toContain(`${account}@<your-project-id>.iam.gserviceaccount.com`);
   expect(guide()).toContain(`firebase functions:secrets:set ${secret}`);
   expect(guide()).toContain(`firebase firestore:databases:create ${database} `);
   expect(guide()).toContain(`https://<your-project-id>.web.app${mcpPath}`);
