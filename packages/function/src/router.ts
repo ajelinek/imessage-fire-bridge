@@ -52,6 +52,7 @@ import {
   MAX_PARTICIPANTS,
   MAX_SEND_TEXT_LENGTH,
   MAX_TEXT_LENGTH,
+  REACTION_TYPES,
   type ConnectedApp,
   type OutboxStatus,
 } from './api-contract.js';
@@ -183,7 +184,7 @@ const reaction = z
   .object({
     messageGuid: documentId,
     from: handle,
-    type: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji']),
+    type: z.enum(REACTION_TYPES),
     emoji: utf16Max(MAX_EMOJI_LENGTH)
       .refine((emoji) => emoji.length > 0)
       .optional(),

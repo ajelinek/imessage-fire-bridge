@@ -100,6 +100,11 @@ export const MAX_SEND_TEXT_LENGTH = MAX_TEXT_LENGTH;
  * unconfirmed: it may have been sent but no sent row confirms it (check Messages), so it is never sent again.
  */
 export type OutboxStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait' | 'sent' | 'delivered' | 'failed' | 'unconfirmed' | 'cancelled';
+/** The statuses of a request still open: the Mac may yet send it. */
+export const OPEN_STATUSES = ['scheduled', 'queued', 'claimed', 'sending', 'retry_wait'] as const satisfies readonly OutboxStatus[];
+export type OpenStatus = (typeof OPEN_STATUSES)[number];
+/** A tapback's types, in chat.db's associated_message_type order (2000 love … 2006 emoji). */
+export const REACTION_TYPES = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'] as const;
 /**
  * How long a claimed or sending request is the Mac app's before it may be recovered (F015), in seconds from its claimedAt
  * or sendingAt, when system/settings sets none: past the Mac app's 60 s wait for a sent row, and some clock skew.

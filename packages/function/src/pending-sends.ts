@@ -12,7 +12,7 @@
 // bridge). Only the client that created a request, or the Mac app (the owner's), may edit or cancel it: any other is
 // refused as other_app before its status is looked at, and the list shows it may not. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
-import { normalizeRecipient, textHash, type OutboxStatus, type Recipient } from './api-contract.js';
+import { normalizeRecipient, OPEN_STATUSES, textHash, type OpenStatus, type OutboxStatus, type Recipient } from './api-contract.js';
 import { requestingApps, type RequestingApp } from './connected-apps.js';
 import { db } from './firebase.js';
 import { isoOf } from './message-reads.js';
@@ -35,8 +35,6 @@ import {
 import type { Context, EditSendInput, ListPendingInput } from './router.js';
 import { ownerSettingsOf } from './settings.js';
 
-/** The statuses of a request still open: the Mac may yet send it. */
-type PendingStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait';
 /**
  * One open request, as the list (and an edit) answers it: its recipient as stored, its text, status, the app that created
  * it (as the send history names it), times (ISO, null until reached), its last failure's reason, how many attempts it
@@ -46,7 +44,7 @@ type PendingSend = {
   requestId: string;
   to: string;
   text: string;
-  status: PendingStatus;
+  status: OpenStatus;
   requestedBy: RequestingApp;
   createdAt: string | null;
   updatedAt: string | null;
@@ -73,7 +71,6 @@ export type CancelAnswer = { changed: true; requestId: string; status: 'cancelle
 type Action = 'edit' | 'cancel';
 type ClosedStatus = Exclude<OutboxStatus, 'scheduled' | 'queued'>;
 
-const OPEN_STATUSES: readonly PendingStatus[] = ['scheduled', 'queued', 'claimed', 'sending', 'retry_wait'];
 const EDITABLE: ReadonlySet<unknown> = new Set(['scheduled', 'queued']);
 const CANCELLABLE: ReadonlySet<unknown> = new Set(['scheduled', 'queued', 'retry_wait']);
 // Why a request in this status can no longer be edited (or, but for retry_wait, cancelled).
@@ -225,7 +222,7 @@ async function pendingSendsOf(page: DocumentSnapshot[], requester: Requester): P
 }
 
 function pendingSendOf(stored: DocumentSnapshot, requestedBy: RequestingApp, changeable: boolean): PendingSend {
-  const status = stored.get('status') as PendingStatus;
+  const status = stored.get('status') as OpenStatus;
   const time = (field: string) => isoOf(stored.get(field) as Timestamp | null | undefined);
   return {
     requestId: stored.id,

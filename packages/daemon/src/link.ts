@@ -22,6 +22,7 @@ import {
   API_VERSION,
   INCOMPATIBLE_API_VERSION_ERROR,
   INCOMPATIBLE_API_VERSION_STATUS,
+  OPEN_STATUSES,
 } from '../../function/src/api-contract.js';
 import { BRIDGE_DATABASE_ID, WEB_CONFIG } from '../../function/src/web-config.js';
 import type { BridgeTarget } from './bridge.js';
@@ -79,9 +80,6 @@ export class BridgeRefusalError extends Error {
 export function isRefusal(error: unknown): error is BridgeRefusalError | ApiVersionMismatchError {
   return error instanceof BridgeRefusalError || error instanceof ApiVersionMismatchError;
 }
-
-// Items the Mac may still have to act on (D03 outbox statuses).
-const OPEN_STATUSES = ['scheduled', 'queued', 'retry_wait', 'claimed', 'sending'];
 
 /**
  * Opens the link; resolves once the outbox listener has delivered its first snapshot. Rejects with an

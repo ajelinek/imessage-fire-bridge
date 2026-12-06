@@ -18,6 +18,7 @@ import {
   MAX_NAME_LENGTH,
   MAX_PARTICIPANTS,
   MAX_TEXT_LENGTH,
+  REACTION_TYPES,
   textWithCaptions,
 } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedAttachment, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
@@ -75,11 +76,10 @@ const SERVICES: ReadonlySet<string> = new Set<SyncedMessage['service']>(['iMessa
 const NO_CAPTIONS: ReadonlyMap<string, string> = new Map();
 // The object-replacement character Messages puts in a message's text where an attachment goes.
 const ATTACHMENT_PLACEHOLDER = '\uFFFC';
-// The tapback kinds the cloud copy stores, in Messages' order: associated_message_type 2000 (love) to 2006 (emoji);
-// taking one back is its type plus REMOVED_TAPBACK (3000 to 3006).
+// Messages numbers tapbacks in REACTION_TYPES's order: associated_message_type 2000 (love) to 2006 (emoji); taking one
+// back is its type plus REMOVED_TAPBACK (3000 to 3006).
 const FIRST_TAPBACK = 2000;
 const REMOVED_TAPBACK = 1000;
-const TAPBACK_TYPES: readonly SyncedReaction['type'][] = ['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji'];
 // What a tapback puts before its message's Messages ID: a part of it ("p:<n>/"; the message is stored as a whole) or
 // "bp:".
 const TARGET_PREFIX = /^(?:p:\d+\/|bp:)/;
@@ -125,7 +125,7 @@ export function isTapback({ associatedMessageType }: ChatDbRow): boolean {
 // A tapback row's kind, with removed when it takes a tapback of that kind back; undefined for any other row.
 function tapbackKind(associatedMessageType: number): Pick<SyncedReaction, 'type' | 'removed'> | undefined {
   const removed = associatedMessageType >= FIRST_TAPBACK + REMOVED_TAPBACK;
-  const type = TAPBACK_TYPES[associatedMessageType - FIRST_TAPBACK - (removed ? REMOVED_TAPBACK : 0)];
+  const type = REACTION_TYPES[associatedMessageType - FIRST_TAPBACK - (removed ? REMOVED_TAPBACK : 0)];
   if (type === undefined) return undefined;
   return removed ? { type, removed: true } : { type };
 }
