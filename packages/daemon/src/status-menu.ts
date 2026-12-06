@@ -1,6 +1,6 @@
 // The Linked menu's status section (F023), after "Pause All Sends": a separator, the disabled line saying when sync last
-// confirmed a pass ("Last synced 3:42 PM", with the day when not today and the year when not this year, as the Connected
-// Apps section writes its dates; "Not synced yet" before the first), the disabled counts line ("0 pending · 0
+// confirmed a pass ("Last synced 3:42 PM", with the day when not today and the year when not this year; "Not synced yet"
+// before the first), the disabled counts line ("0 pending · 0
 // scheduled"), then one line per active attention source in order: (F024) a permission lost, which opens the popover on
 // the Permissions panel, sync failing (disabled), and a failed send not yet seen, which opens the popover on the History
 // panel. Also each active source's tooltip phrase. Pure, so each state is

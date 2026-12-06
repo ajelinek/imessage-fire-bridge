@@ -2,7 +2,7 @@
 // (window.Popover.addPanel) and uses only its own section and its own preload API (window.popover.sendHistory), whose one
 // intent is refresh (Try Again). Read-only: it shows each snapshot main sends, the bridge's most recent sends newest
 // first, one row per send: recipient, text, a status chip (a shape and a word, never colour alone), when it was created
-// (or, scheduled, when it goes) and "by" the app that requested it, the name the Connected apps menu shows; a failed,
+// (or, scheduled, when it goes) and "by" the app that requested it, the name the Connected Apps panel shows; a failed,
 // unconfirmed (it may have been sent) or retrying send adds its reason line and a scan cue. Details discloses the
 // send's trace in place: its times, the app (with its full id, as the menu names it), who asked ("you", or a trusted
 // person's text) and each attempt (number, time,
@@ -182,7 +182,7 @@
     return askedBy?.kind === 'trusted_message' ? `${askedBy.fullName}’s text` : undefined;
   }
 
-  /** The app as the Connected apps menu names it: its name (or Unknown), Revoked, and its full id to select and compare. */
+  /** The app as the Connected Apps panel names it: its name (or Unknown), Revoked, and its full id to select and compare. */
   function appFact({ id, name, revoked }) {
     const value = el('dd', undefined, revoked ? `${name ?? 'Unknown'} · Revoked` : (name ?? 'Unknown'));
     value.append(el('span', 'sh-id', id));
