@@ -5,7 +5,8 @@
 // through a setting on the app's data folder). Also every document the bridge's database holds, in every collection,
 // read as an administrator (TS009), and a stand-in for the Captioning window (its view and IPC as main.ts gives the
 // window's controller them, TS002, TS007), and the recorded linked app with the owner's custom command saved in it
-// (withCaptioning). No fixture runs the real claude or codex.
+// (withCaptioning), with the placeholder, caption and timeout the caption scenarios share. No fixture runs the real
+// claude or codex.
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -18,6 +19,13 @@ import type { MessageSyncPaths } from '../src/sync.js';
 import { CAPTIONING_ITEM, chooseFromMenu } from './menu-support.js';
 import { withRecordedLinkedApp, type RecordedLinkedApp } from './sync-call-record.js';
 import type { FixtureAttachment } from './sync-support.js';
+
+/** Messages' placeholder for an attachment in a message's text (U+FFFC). */
+export const PLACEHOLDER = '\uFFFC';
+/** The caption the fixture captioners print, unless a scenario gives its own. */
+export const CAPTION = 'A red bicycle leaning on a brick wall.';
+/** The timeout of a captioning scenario on the linked app. */
+export const TEST_TIMEOUT_MS = 60_000;
 
 /**
  * How a fixture captioner run behaves: the caption it prints (none unless given), its exit code (0 unless given), how

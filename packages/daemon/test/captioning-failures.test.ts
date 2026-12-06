@@ -7,16 +7,25 @@
 // captioning-support's photos and fixture captioners); the cloud copy is read as an administrator.
 import { dirname } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { chooseCaptioning, customCommand, fixtureCaptioner, photoAttachment, processGone, withCaptioning, type CaptionerBehavior, type FixtureCaptioner } from './captioning-support.js';
+import {
+  CAPTION,
+  chooseCaptioning,
+  customCommand,
+  fixtureCaptioner,
+  photoAttachment,
+  PLACEHOLDER,
+  processGone,
+  TEST_TIMEOUT_MS,
+  withCaptioning,
+  type CaptionerBehavior,
+  type FixtureCaptioner,
+} from './captioning-support.js';
 import { chooseRebuildInAlert } from './history-support.js';
 import { cloudCopy, storedMatching, SYNC_BUDGET_MS, syncedWithinBudget, waitForUpToDate, type WrittenMessage } from './support.js';
 import { withRecordedLinkedApp } from './sync-call-record.js';
 
-const PLACEHOLDER = '￼';
-const CAPTION = 'A red bicycle leaning on a brick wall.';
 // The caption wait, shortened from production's 2 minutes for the timeout row.
 const SHORT_WAIT_MS = 1_500;
-const TEST_TIMEOUT_MS = 60_000;
 // The app's log line for a failed caption: only the row, the failure's kind and exit code, and the duration.
 const FAILED_LINE = /^attachment caption failed for row (\d+): (.+) after \d+ ms$/;
 // A load or reload of the fixture's few rows is done well within this long.

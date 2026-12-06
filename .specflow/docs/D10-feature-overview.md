@@ -71,7 +71,7 @@ The owner sees which apps have connected and can revoke any one of them.
 
 ---
 
-## 🔵 C002 — Message Mirror
+## 🟢 C002 — Message Mirror
 
 _Keeps a faithful, current copy of the owner's Messages history in their own Firebase, so agents can use it while the Mac sleeps._
 
@@ -117,7 +117,7 @@ The owner loads full history on first run and can wipe and reload the cloud copy
 
 ---
 
-### 🔵 F008 — Attachment Captioning
+### 🟢 F008 — Attachment Captioning
 
 Optionally, the Mac describes attachments in text so agents can find them, without uploading any file.
 

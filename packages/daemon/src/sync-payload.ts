@@ -5,7 +5,9 @@
 // is cut, a chat keeps its first participants, each counted for the log; F007: a message whose own Messages ID or chat
 // GUID it would refuse is left out; F008: an attachment whose Messages attachment ID it would refuse, and those past its
 // per-message limit, are left out, a longer name cut and a longer MIME type sent as null). A message's text stays its
-// body; its attachments carry the captions the Mac made for them (sync.ts), and never a file's path. Nothing here logs.
+// body; its attachments carry the captions the Mac made for them (sync.ts), and never a file's path; its isOtp is
+// judged over the text the bridge stores, the body with those captions (api-contract.ts's textWithCaptions). Nothing
+// here logs.
 import {
   cutToLength,
   isDocumentId,
@@ -16,6 +18,7 @@ import {
   MAX_NAME_LENGTH,
   MAX_PARTICIPANTS,
   MAX_TEXT_LENGTH,
+  textWithCaptions,
 } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedAttachment, SyncedChat, SyncedMessage, SyncedReaction, SyncedUpdate } from '../../function/src/router.js';
 import { decodeAttributedBody } from './attributed-body.js';
@@ -171,15 +174,17 @@ export function syncedUpdate(row: SentRow): SyncedUpdate {
 
 // The one place a stored message's state is derived from its row (F006): an unsent message has text null, isOtp false
 // and retractedAt its unsend time, and no editedAt (the unsend's edit time is not an edit, so an editedAt stored for an
-// earlier edit stays); any other has its text, isOtp and edit time when edited, and no retractedAt; either has its
-// delivered and read times when the row has them (so no stored time is ever cleared; an insert stores the missing ones
-// as null).
+// earlier edit stays); any other has its text, isOtp (judged over that text with its attachments' captions, F008; an
+// update's row carries none, so the bridge keeps a captioned message's flag) and edit time when edited, and no
+// retractedAt; either has its delivered and read times when the row has them (so no stored time is ever cleared; an
+// insert stores the missing ones as null).
 function messageState(row: SentRow, senderHandle: string | null): StoredState {
   const { deliveredAt, readAt } = row;
   const receipts = { ...(deliveredAt === null ? {} : { deliveredAt }), ...(readAt === null ? {} : { readAt }) };
   if (row.unsentAt !== null) return { text: null, isOtp: false, retractedAt: row.unsentAt, ...receipts };
   const text = row.storedText;
-  const state = { text, isOtp: isOneTimeCode({ senderHandle, text }), ...receipts };
+  const withCaptions = textWithCaptions(text, syncedAttachments(row));
+  const state = { text, isOtp: isOneTimeCode({ senderHandle, text: withCaptions }), ...receipts };
   return row.editedAt === null ? state : { ...state, editedAt: row.editedAt };
 }
 
@@ -227,8 +232,13 @@ function syncedMessage(row: SentRow, nameFor: NameFor): SyncedMessage {
     deliveredAt: row.deliveredAt,
     readAt: row.readAt,
     error: row.error,
-    ...(row.attachments.length > 0 ? { attachments: row.attachments.map((attachment) => syncedAttachment(attachment, row.captions)) } : {}),
+    ...(row.attachments.length > 0 ? { attachments: syncedAttachments(row) } : {}),
   };
+}
+
+// This row's attachments as the bridge stores them, with their captions (F008).
+function syncedAttachments(row: SentRow): SyncedAttachment[] {
+  return row.attachments.map((attachment) => syncedAttachment(attachment, row.captions));
 }
 
 // An attachment as the bridge stores it (F008): its ID, its name cut to the bridge's limit, its MIME type (null when

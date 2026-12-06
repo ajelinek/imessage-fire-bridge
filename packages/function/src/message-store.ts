@@ -167,11 +167,12 @@ function applyUpdate(
   changes: Map<string, Fields>,
 ): 'updated' | 'dropped' | undefined {
   if (creating !== undefined) {
-    Object.assign(creating, updateFields(pushed, creating.attachments));
+    Object.assign(creating, updateFields(pushed, creating));
     return undefined;
   }
   if (stored === undefined || !stored.exists) return 'dropped';
-  return changeFields(changes, stored.id, changedFields(updateFields(pushed, stored.get('attachments')), stored.data() ?? {})) ? 'updated' : undefined;
+  const current = stored.data() ?? {};
+  return changeFields(changes, stored.id, changedFields(updateFields(pushed, current), current)) ? 'updated' : undefined;
 }
 
 // Each message's reactions with the call's reactions on it folded in: into its create when the call stores it (none
@@ -237,11 +238,14 @@ function changedFields(fields: Fields, current: Fields): Fields {
   return Object.fromEntries(Object.entries(fields).filter(([field, value]) => !sameValue(value, current[field])));
 }
 
-// The fields an update sets (only those it carries), as the messages document stores them: an edit's text (not an
-// unsend's null) with the captions of the message's attachments (F008).
-function updateFields({ text, isOtp, editedAt, retractedAt, deliveredAt, readAt }: SyncedUpdate, attachments: unknown): Fields {
-  const stored = text === undefined || retractedAt !== undefined ? text : textWithCaptions(text, captionsOf(attachments));
-  const fields = { text: stored, isOtp, editedAt: timestamp(editedAt), retractedAt: timestamp(retractedAt), deliveredAt: timestamp(deliveredAt), readAt: timestamp(readAt) };
+// The fields an update sets on its message as it stands (only those it carries), as the messages document stores them:
+// an edit's text (not an unsend's null) with the captions of the message's attachments (F008), and for a captioned
+// message flagged isOtp, isOtp kept true (the Mac judges an edit over its body alone; false positives are accepted).
+function updateFields({ text, isOtp, editedAt, retractedAt, deliveredAt, readAt }: SyncedUpdate, current: Fields): Fields {
+  const captions = retractedAt === undefined ? captionsOf(current['attachments']) : [];
+  const flagged = (captions.length > 0 && current['isOtp'] === true) || isOtp;
+  const stored = text === undefined ? text : textWithCaptions(text, captions);
+  const fields = { text: stored, isOtp: flagged, editedAt: timestamp(editedAt), retractedAt: timestamp(retractedAt), deliveredAt: timestamp(deliveredAt), readAt: timestamp(readAt) };
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 

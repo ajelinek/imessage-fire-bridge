@@ -4,13 +4,13 @@
 // choice to it once its page is ready, and its Save is checked in main (the sender and every field) before the choice
 // is saved at once to captioning.json in the app's data folder (mode 0600), which a restart reads; closing it leaves the
 // app syncing. An unusable custom command, or a choice the data folder cannot take, is refused with an error and
-// saves nothing (TS007). The Mac is a fixture
-// (sync-call-record's recorded setup); the cloud copy is read as an administrator.
+// saves nothing (TS007). The Mac is a fixture (sync-call-record's recorded setup); the cloud copy is read as an
+// administrator.
 import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { CAPTIONING_FILE, CaptioningSetting, MAX_CUSTOM_COMMAND_LENGTH, type CaptioningChoice } from '../src/captioning-setting.js';
 import { CAPTIONING_CHANNELS } from '../src/captioning-window.js';
 import { captioningWindowStandIn } from './captioning-support.js';
@@ -20,6 +20,11 @@ import { stopAndStart, withRecordedLinkedApp } from './sync-call-record.js';
 // The snapshot of the choice with nothing saved: Off, and no custom command.
 const NOTHING_SAVED = { captioner: 'off', customCommand: '' };
 const SAVED = { saved: true, message: 'Saved' };
+// The window's status lines for a save that is refused (TS007): a command it cannot use, an unknown captioner, and a
+// save main does not take (from another sender, or not written).
+const NO_COMMAND = 'Enter a command for Custom.';
+const NO_CAPTIONER = 'Choose a captioner.';
+const NOT_SAVED = 'Couldn’t save. Close this window and try again.';
 // The empty Mac's history load is done well within this long of linking.
 const UP_TO_DATE_WAIT_MS = 30_000;
 // The window's preload, which names the IPC channels itself (a sandboxed preload can require no module of the app's).
@@ -94,90 +99,91 @@ test.each([
     }),
 );
 
-// TS007: the controller on a setting in a temp data folder, with Claude saved.
-let userDataDir = '';
-beforeEach(async () => {
-  userDataDir = await mkdtemp(join(tmpdir(), 'daemon-captioning-'));
-});
-afterEach(() => rm(userDataDir, { recursive: true, force: true }));
+// TS007: the controller on a setting in a temp data folder of its own per test.
+describe('the Captioning window on a setting in a temp data folder', () => {
+  let userDataDir = '';
+  beforeEach(async () => {
+    userDataDir = await mkdtemp(join(tmpdir(), 'daemon-captioning-'));
+  });
+  afterEach(() => rm(userDataDir, { recursive: true, force: true }));
 
-test.each([
-  { command: 'empty', customCommand: '' },
-  { command: 'only whitespace', customCommand: ' \t\n ' },
-  { command: `over ${MAX_CUSTOM_COMMAND_LENGTH} characters`, customCommand: 'x'.repeat(MAX_CUSTOM_COMMAND_LENGTH + 1) },
-  { command: 'holding a NUL character', customCommand: 'caption\u0000 {file}' },
-])('a custom command that is $command is refused with an error, and Save changes nothing @F008-TS007 @errorPath', async ({ customCommand }) => {
-  // Given the owner saved Claude, and the Captioning window is open.
-  const setting = new CaptioningSetting({ userDataDir });
-  expect(setting.choose({ captioner: 'claude' })).toEqual({ saved: true });
-  const file = join(userDataDir, CAPTIONING_FILE);
-  const before = readFileSync(file, 'utf8');
-  const stand = captioningWindowStandIn(() => setting);
-  stand.controller.open();
-  stand.windows[0]?.ready();
+  test.each([
+    { command: 'empty', customCommand: '', message: NO_COMMAND },
+    { command: 'only whitespace', customCommand: ' \t\n ', message: NO_COMMAND },
+    { command: `over ${MAX_CUSTOM_COMMAND_LENGTH} characters`, customCommand: 'x'.repeat(MAX_CUSTOM_COMMAND_LENGTH + 1), message: 'The command is too long: at most 4,000 characters.' },
+    { command: 'holding a NUL character', customCommand: 'caption\u0000 {file}', message: 'The command can’t contain a null character.' },
+  ])('a custom command that is $command is refused with an error, and Save changes nothing @F008-TS007 @errorPath', async ({ customCommand, message }) => {
+    // Given the owner saved Claude, and the Captioning window is open.
+    const setting = new CaptioningSetting({ userDataDir });
+    expect(setting.choose({ captioner: 'claude' })).toEqual({ saved: true });
+    const file = join(userDataDir, CAPTIONING_FILE);
+    const before = readFileSync(file, 'utf8');
+    const stand = captioningWindowStandIn(() => setting);
+    stand.controller.open();
+    stand.windows[0]?.ready();
 
-  // When the owner chooses Custom with the command and Save.
-  const answer = await stand.save({ captioner: 'custom', customCommand });
+    // When the owner chooses Custom with the command and Save.
+    const answer = await stand.save({ captioner: 'custom', customCommand });
 
-  // Then the window's status shows an error, not "Saved".
-  expect(answer).toMatchObject({ saved: false, message: expect.not.stringMatching(/^Saved$/) });
-  expect((answer as { message: string }).message.length).toBeGreaterThan(0);
-  // And the file and the choice are unchanged.
-  expect(readFileSync(file, 'utf8')).toBe(before);
-  expect(setting.choice).toEqual({ captioner: 'claude' });
-  expect(new CaptioningSetting({ userDataDir }).choice).toEqual({ captioner: 'claude' });
-});
-
-test.each([
-  { input: 'from a sender other than the window', choice: { captioner: 'custom', customCommand: 'echo {file}' }, sender: {} },
-  { input: 'with a captioner the app does not know', choice: { captioner: 'shell', customCommand: 'echo {file}' } },
-  { input: 'that is not an object', choice: 'custom' },
-  { input: 'with a command that is not a string', choice: { captioner: 'custom', customCommand: ['echo', '{file}'] } },
-] as { input: string; choice: unknown; sender?: object }[])('a save $input is refused in main, and Save changes nothing @F008-TS007 @errorPath', async ({ choice, sender }) => {
-  // Given nothing is saved, and the Captioning window is open.
-  const setting = new CaptioningSetting({ userDataDir });
-  const stand = captioningWindowStandIn(() => setting);
-  stand.controller.open();
-
-  // When the save arrives.
-  const answer = await stand.save(choice, sender);
-
-  // Then it is refused, and nothing is saved.
-  expect(answer).toMatchObject({ saved: false });
-  expect(setting.choice).toEqual({ captioner: 'off' });
-  expect(new CaptioningSetting({ userDataDir }).choice).toEqual({ captioner: 'off' });
-});
-
-test('a choice that cannot be written is refused with an error, and the saved choice stays @F008-TS007 @errorPath', async () => {
-  // Given the owner saved Claude, the Captioning window is open, and the app's data folder can no longer be written.
-  const setting = new CaptioningSetting({ userDataDir });
-  expect(setting.choose({ captioner: 'claude' })).toEqual({ saved: true });
-  const stand = captioningWindowStandIn(() => setting);
-  stand.controller.open();
-  stand.windows[0]?.ready();
-  chmodSync(userDataDir, 0o500);
-  try {
-    // When the owner chooses Codex and Save.
-    const answer = await stand.save({ captioner: 'codex' });
-
-    // Then the window's status shows an error, not "Saved", and the choice is still Claude.
-    expect(answer).toMatchObject({ saved: false, message: expect.not.stringMatching(/^Saved$/) });
+    // Then the window's status shows the error for that command.
+    expect(answer).toEqual({ saved: false, message });
+    // And the file and the choice are unchanged.
+    expect(readFileSync(file, 'utf8')).toBe(before);
     expect(setting.choice).toEqual({ captioner: 'claude' });
-  } finally {
-    chmodSync(userDataDir, 0o700);
-  }
-  // And the file still holds Claude.
-  expect(new CaptioningSetting({ userDataDir }).choice).toEqual({ captioner: 'claude' });
-});
+    expect(new CaptioningSetting({ userDataDir }).choice).toEqual({ captioner: 'claude' });
+  });
 
-test('a missing, unreadable or invalid captioning file reads as Off @F008-TS007 @edgePath', () => {
-  // Given captioning.json holds no valid choice (none, then not JSON, then a custom choice with no command).
-  const read = (contents: string | undefined): CaptioningChoice => {
-    if (contents !== undefined) writeFileSync(join(userDataDir, CAPTIONING_FILE), contents);
-    return new CaptioningSetting({ userDataDir }).choice;
-  };
-  // Then each reads as Off.
-  expect([read(undefined), read('{not json'), read(JSON.stringify({ captioner: 'custom' }))]).toEqual([{ captioner: 'off' }, { captioner: 'off' }, { captioner: 'off' }]);
+  test.each([
+    { input: 'from a sender other than the window', choice: { captioner: 'custom', customCommand: 'echo {file}' }, sender: {}, message: NOT_SAVED },
+    { input: 'with a captioner the app does not know', choice: { captioner: 'shell', customCommand: 'echo {file}' }, message: NO_CAPTIONER },
+    { input: 'that is not an object', choice: 'custom', message: NO_CAPTIONER },
+    { input: 'with a command that is not a string', choice: { captioner: 'custom', customCommand: ['echo', '{file}'] }, message: NO_COMMAND },
+  ] as { input: string; choice: unknown; sender?: object; message: string }[])('a save $input is refused in main, and Save changes nothing @F008-TS007 @errorPath', async ({ choice, sender, message }) => {
+    // Given nothing is saved, and the Captioning window is open.
+    const setting = new CaptioningSetting({ userDataDir });
+    const stand = captioningWindowStandIn(() => setting);
+    stand.controller.open();
+
+    // When the save arrives.
+    const answer = await stand.save(choice, sender);
+
+    // Then it is refused with its status line, and nothing is saved.
+    expect(answer).toEqual({ saved: false, message });
+    expect(setting.choice).toEqual({ captioner: 'off' });
+    expect(new CaptioningSetting({ userDataDir }).choice).toEqual({ captioner: 'off' });
+  });
+
+  test('a choice that cannot be written is refused with an error, and the saved choice stays @F008-TS007 @errorPath', async () => {
+    // Given the owner saved Claude, the Captioning window is open, and the app's data folder can no longer be written.
+    const setting = new CaptioningSetting({ userDataDir });
+    expect(setting.choose({ captioner: 'claude' })).toEqual({ saved: true });
+    const stand = captioningWindowStandIn(() => setting);
+    stand.controller.open();
+    stand.windows[0]?.ready();
+    chmodSync(userDataDir, 0o500);
+    try {
+      // When the owner chooses Codex and Save.
+      const answer = await stand.save({ captioner: 'codex' });
+
+      // Then the window's status shows an error, not "Saved", and the choice is still Claude.
+      expect(answer).toEqual({ saved: false, message: NOT_SAVED });
+      expect(setting.choice).toEqual({ captioner: 'claude' });
+    } finally {
+      chmodSync(userDataDir, 0o700);
+    }
+    // And the file still holds Claude.
+    expect(new CaptioningSetting({ userDataDir }).choice).toEqual({ captioner: 'claude' });
+  });
+
+  test('a missing, unreadable or invalid captioning file reads as Off @F008-TS007 @edgePath', () => {
+    // Given captioning.json holds no valid choice (none, then not JSON, then a custom choice with no command).
+    const read = (contents: string | undefined): CaptioningChoice => {
+      if (contents !== undefined) writeFileSync(join(userDataDir, CAPTIONING_FILE), contents);
+      return new CaptioningSetting({ userDataDir }).choice;
+    };
+    // Then each reads as Off.
+    expect([read(undefined), read('{not json'), read(JSON.stringify({ captioner: 'custom' }))]).toEqual([{ captioner: 'off' }, { captioner: 'off' }, { captioner: 'off' }]);
+  });
 });
 
 test('the preload sends on the channels main handles @F008-TS002 @edgePath', () => {
