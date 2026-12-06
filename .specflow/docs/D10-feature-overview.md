@@ -14,7 +14,7 @@ This overview covers the full v1 product: everything needed to go from an empty 
 - **Done foundation (spikes, not features)**:
   - 🟢 **F000 — Firebase tech spike**: proved real-time delivery of send requests under owner-only read access, full-text search over the cloud copy, and the Messages-history and sending assumptions on a real Mac.
   - 🟢 **F001 — MCP OAuth spike**: proved the owner-locked OAuth facade, Claude.ai and daemon sign-in, refresh from the Keychain, and the access-token-to-listener exchange in production.
-  - Spike code is reusable evidence. The features below build the real function, the real MCP server and the real menu-bar app. Spike checks still open in D02, D04 and D05 are part of the acceptance of the feature that relies on them (F002, F003, F010, F014).
+  - The spike code was absorbed into the real packages and then removed (it is in git history). The features below build the real function, the real MCP server and the real menu-bar app. Spike checks still open in D02, D04 and D05 are part of the acceptance of the feature that relies on them (F002, F003, F010, F014).
 - **Retired IDs**: F020 (one-time codes) was folded into F005, F009, F010 and F011 so no message is ever stored unflagged; the ID is not reused.
 - **Deferred from v1**: a "changed since last check" feed. Thread reads already show current edits, unsends and reactions.
 - **Product-wide constraints**:

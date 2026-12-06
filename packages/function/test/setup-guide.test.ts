@@ -5,11 +5,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { REPO_ROOT } from '../scripts/package.mjs';
-import { PROJECT_ID, WEB_CONFIG } from '../src/web-config.js';
 
 const DOCS = ['README.md', 'docs/SETUP.md'];
 // pnpm's own commands, which the docs run directly and which are not package scripts.
 const PNPM_COMMANDS = new Set(['install', 'exec', 'dlx']);
+// The upstream project's host and auth domain, which the code once pinned and no doc may carry.
+const UPSTREAM_VALUES = ['imessage-fire-bridge.web.app', 'imessage-fire-bridge.firebaseapp.com'];
 
 const read = (path: string): string => readFileSync(join(REPO_ROOT, path), 'utf8');
 const guide = (): string => read('docs/SETUP.md');
@@ -56,7 +57,12 @@ test('the guide\'s setup check walks through the Permissions check and keeps a p
   expect(check).not.toContain('F024');
 });
 
-test.each(DOCS)('%s uses placeholders, never the upstream project host, API key or app id', (doc) => {
+test.each(DOCS)('%s uses placeholders, never the upstream project host or auth domain', (doc) => {
   const text = read(doc);
-  for (const upstream of [`${PROJECT_ID}.web.app`, WEB_CONFIG.authDomain, WEB_CONFIG.apiKey, WEB_CONFIG.appId]) expect(text).not.toContain(upstream);
+  for (const upstream of UPSTREAM_VALUES) expect(text).not.toContain(upstream);
+});
+
+test('the guide has the owner choose their project with the Firebase CLI, editing no source', () => {
+  expect(guide()).toContain('firebase use --add <your-project-id>');
+  expect(guide()).not.toMatch(/web-config\.ts|PROJECT_ID|WEB_CONFIG/);
 });

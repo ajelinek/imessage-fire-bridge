@@ -1,10 +1,9 @@
 // F008 fixtures for attachment captioning: an attachment file on the fixture Mac (a photo, its attachment row's fields,
 // FixtureAttachment), fixture captioner scripts (sh, written by the test into a temp folder) that print a caption,
 // record each run's argv and environment to files beside them, sleep, exit non-zero, print nothing or start a child
-// that outlives them, and the owner's captioning choice saved through the app's own setting (or, before a launch,
-// through a setting on the app's data folder). Also every document the bridge's database holds, in every collection,
-// read as an administrator (TS009), and a stand-in for the Captioning window (its view and IPC as main.ts gives the
-// window's controller them, TS002, TS007), and the recorded linked app with the owner's custom command saved in it
+// that outlives them, and the owner's captioning choice saved through the app's own setting. Also every document the
+// bridge's database holds, in every collection, read as an administrator (TS009), and a stand-in for the Captioning
+// window (its view and IPC as main.ts gives the window's controller them, TS002, TS007), and the recorded linked app with the owner's custom command saved in it
 // (withCaptioning), with the placeholder, caption and timeout the caption scenarios share. No fixture runs the real
 // claude or codex.
 import { randomUUID } from 'node:crypto';
@@ -13,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { expect, vi } from 'vitest';
 import { collectionDocuments, collectionIds, type FirestoreDocument } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
-import { CaptioningSetting, type CaptioningChoice } from '../src/captioning-setting.js';
+import type { CaptioningChoice, CaptioningSetting } from '../src/captioning-setting.js';
 import { CAPTIONING_CHANNELS, CaptioningWindow, type CaptioningSnapshot, type CaptioningWindowView } from '../src/captioning-window.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import { CAPTIONING_ITEM, chooseFromMenu } from './menu-support.js';
@@ -113,11 +112,6 @@ export function chooseCaptioning(app: BridgeApp, choice: CaptioningChoice): void
   const setting = app.captioning;
   if (setting === undefined) throw new Error('the app has no captioning setting');
   expect(setting.choose(choice)).toEqual({ saved: true });
-}
-
-/** The owner chose this captioning before the app starts: saved in the app's data folder, which it reads at launch. */
-export function chooseCaptioningBeforeLaunch(userDataDir: string, choice: CaptioningChoice): void {
-  expect(new CaptioningSetting({ userDataDir }).choose(choice)).toEqual({ saved: true });
 }
 
 /** The Captioning window's controller for this setting (the app's, when given an app), on window and IPC stand-ins. */

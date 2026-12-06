@@ -56,7 +56,7 @@ export const pipelineEngine: SearchEngine = {
 
 /**
  * The production message search: the messages matching the query, newest first, then each filter in its own where
- * stage after the search (the spike never confirmed in-search filter placement in production), then newest first
+ * stage after the search (the F000 spike never confirmed in-search filter placement in production), then newest first
  * again (so the order never depends on where stages keeping the search's sort), then the cap.
  */
 export function messagesPipeline(input: MessageQuery): Pipeline {

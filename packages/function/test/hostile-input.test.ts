@@ -2,7 +2,8 @@
 // and no client record is stored, end to end through the Hosting emulator. The private and link-local
 // hosts are refused before any connection (unit-tested in cimd-fetch.test.ts, with the fetch timeout);
 // the other rows are served by the Hosting emulator from hosting/emulator-test/ (firebase.json redirects
-// redirected-client.json). Prod also publishes those files but refuses them: they are http.
+// redirected-client.json). A deploy never publishes those files (firebase.json's hosting.ignore), and prod would refuse
+// them anyway: they are http.
 // Self-registrations are capped while unused: the cap test owns that state, so it first deletes every
 // pending registration other tests left, and finally deletes the ones it made, so no other test hits the cap.
 // Input the bridge cannot even parse (a client id that is not a URL, Basic credentials that are not valid

@@ -6,14 +6,15 @@
 // request until it is saved or the request leaves the list, whatever closes the sheet; a live update never re-renders or
 // closes an open dialog, and disables its action, with a notice, once its request can no longer be changed. Refusals show
 // inside the open dialog, which stays open; a change done is announced on the shell's status line. Main checks every
-// intent; untrusted text (recipients, messages, refusals) is only ever set with textContent. The list's frame, states,
-// rows and status chips, the sheet, the alert, a field, the dialog lines and notice are the shell's shared parts
-// (Popover.ui, popover.css's panel- rules). F019: while every send is paused, a read-only notice between the heading and
+// intent; untrusted text (recipients, messages, app names, refusals) is only ever set with textContent. Each row names
+// the app that requested it as the Send History panel does (Popover.ui's appLabel, its full id in the title). The
+// list's frame, states, rows and status chips, the sheet, the alert, a field, the dialog lines and notice are the
+// shell's shared parts (Popover.ui, popover.css's panel- rules). F019: while every send is paused, a read-only notice between the heading and
 // the list says so (a note, not a control), updated in place.
 (() => {
   const api = window.popover.pendingSends;
   const {
-    el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView, returnFocus: focusBack,
+    el, button, recipientLabel, recipientLine, appLabel, textLine, formatTime, OPEN_STATUSES, chip, listView, returnFocus: focusBack,
     field, showBlocked, alert, sheet,
   } = Popover.ui;
   const CONFIRM_PREVIEW = 80;
@@ -90,7 +91,9 @@
   function row(panel, send) {
     const item = el('li', 'panel-row');
     const meta = el('p', 'panel-muted panel-meta');
-    meta.append(chip(OPEN_STATUSES[send.status] ?? OPEN_STATUSES.sending), ` · ${whenLine(send)} · by ${send.createdBy}`);
+    const app = el('span', undefined, appLabel(send.requestedBy));
+    app.title = send.requestedBy.id;
+    meta.append(chip(OPEN_STATUSES[send.status] ?? OPEN_STATUSES.sending), ` · ${whenLine(send)} · by `, app);
     if (send.status === 'scheduled' && send.timezone) meta.title = send.timezone;
     const details = el('div', 'panel-details');
     details.append(recipientLine(send.to), textLine(send.text), meta);

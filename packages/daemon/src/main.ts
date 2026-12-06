@@ -1,21 +1,20 @@
-// Electron composition root (adapted from the spike echo app's main process): a menu-bar Tray whose menu follows the
-// core's status, its cloud-copy view (outside Linked only an unfinished rebuild) and, while linked, its connected-apps
-// view and the rebuild schedule chosen. F008 adds the app's one window, the Captioning window (captioning-window.ts
-// holds its controller): small, not resizable, centered and brought to the front, its page (renderer/captioning.html)
-// in a sandbox with context isolation and no Node, given only its preload's two functions, kept from navigating or
-// opening other windows; closing it never quits the app or stops sync. F017 adds the tray popover (popover-window.ts
-// holds its controller, each panel its own module): a frameless panel under the tray icon, hidden when it loses focus or
-// its page asks (Escape), shown again by the Linked menu's "Open Bridge Panel…". Both windows share one hardening: a
-// sandboxed page with context isolation and no Node, given only its preload's functions, kept from navigating or opening
-// other windows. A later panel adds one entry to the popover's panels below. F021 adds the Send History panel. F025 adds
-// the Settings panel and keep-awake (keep-awake.ts), which holds Electron's powerSaveBlocker while the owner's setting is
-// on and sends are pending. F019: the Linked menu's "Pause All Sends" sets the core's send pause, and the menu follows
-// every change of it. F023: the menu also follows every change of the status (status-view.ts: outbox, pause, sync health,
-// failed sends), its sections built by menu.ts's menuSectionsFor; the popover gains the Status panel, and opens on the
-// panel the menu names. F024: the core checks what macOS allows it (Accessibility through systemPreferences, never
-// prompting; the packaged app's build id, to tell a rebuild), and the popover gains the Permissions panel, which opens
-// System Settings' panes through shell.openExternal. The Dock icon is hidden by LSUIElement, set when
-// scripts/build-app.mjs packages the app.
+// Electron composition root: a menu-bar Tray whose menu follows the core's status, its cloud-copy view (outside Linked
+// only an unfinished rebuild) and, while linked, its connected-apps view and the rebuild schedule chosen. F008 adds the
+// app's one window, the Captioning window (captioning-window.ts holds its controller): small, not resizable, centered
+// and brought to the front, its page (renderer/captioning.html) in a sandbox with context isolation and no Node, given
+// only its preload's two functions, kept from navigating or opening other windows; closing it never quits the app or
+// stops sync. F017 adds the tray popover (popover-window.ts holds its controller, each panel its own module): a
+// frameless panel under the tray icon, hidden when it loses focus or its page asks (Escape), shown again by the Linked
+// menu's "Open Bridge Panel…". Both windows share one hardening: a sandboxed page with context isolation and no Node,
+// given only its preload's functions, kept from navigating or opening other windows. A later panel adds one entry to
+// the popover's panels below. F021 adds the Send History panel. F025 adds the Settings panel and keep-awake
+// (keep-awake.ts), which holds Electron's powerSaveBlocker while the owner's setting is on and sends are pending. F019:
+// the Linked menu's "Pause All Sends" sets the core's send pause, and the menu follows every change of it. F023: the
+// menu also follows every change of the status (status-view.ts: outbox, pause, sync health, failed sends), its sections
+// built by menu.ts's menuSectionsFor; the popover gains the Status panel, and opens on the panel the menu names. F024:
+// the core checks what macOS allows it (Accessibility through systemPreferences, never prompting; the packaged app's
+// build id, to tell a rebuild), and the popover gains the Permissions panel, which opens System Settings' panes through
+// shell.openExternal. The Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

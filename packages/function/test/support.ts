@@ -2,7 +2,7 @@
 // the Hosting emulator, owner sign-in on the Auth emulator, and the Mac app's /firebase-token exchange and Firebase
 // session. Re-exports the Firebase accounts and sessions (emulator-accounts.ts), the Firestore records
 // (firestore-records.ts) and the re-signed tokens (token-copies.ts), so tests import them all from here.
-// Trimmed from spike/src/scripts/lib.ts (emulator paths only).
+// Trimmed from the F001 spike's lib.ts (emulator paths only).
 // The Google popup is replaced by posting an emulator Firebase ID token to /authorize-complete.
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';

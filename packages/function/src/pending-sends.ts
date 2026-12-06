@@ -7,9 +7,12 @@
 // or cancel settle in the order they commit: a claim never takes a cancelled request, and once claimed a request's edit
 // or cancel is refused. Any other change is refused, never thrown: the answer names the request's status, a reason code
 // and a fixed message (composed here only) that quotes nothing of the request or the input. F025: an edit's new
-// recipient is read in the owner's default phone region, as a create's is. Nothing here logs.
+// recipient is read in the owner's default phone region, as a create's is. Each request names the app that created it as
+// the send history does (connected-apps.ts's requestingApps, one read per answer: the raw client_id never leaves the
+// bridge). Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { normalizeRecipient, textHash, type OutboxStatus, type Recipient } from './api-contract.js';
+import { requestingApps, type RequestingApp } from './connected-apps.js';
 import { db } from './firebase.js';
 import { isoOf } from './message-reads.js';
 import { settingsDocument } from './message-store.js';
@@ -32,18 +35,18 @@ import type { EditSendInput, ListPendingInput } from './router.js';
 import { ownerSettingsOf } from './settings.js';
 
 /** The statuses of a request still open: the Mac may yet send it. */
-export type PendingStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait';
+type PendingStatus = 'scheduled' | 'queued' | 'claimed' | 'sending' | 'retry_wait';
 /**
- * One open request, as the list (and an edit) answers it: its recipient as stored, its text, status, creator, times (ISO,
- * null until reached), its last failure's reason, how many attempts it had (a count only), its schedule (all null to
- * send now), and whether it may be edited or cancelled now.
+ * One open request, as the list (and an edit) answers it: its recipient as stored, its text, status, the app that created
+ * it (as the send history names it), times (ISO, null until reached), its last failure's reason, how many attempts it
+ * had (a count only), its schedule (all null to send now), and whether it may be edited or cancelled now.
  */
-export type PendingSend = {
+type PendingSend = {
   requestId: string;
   to: string;
   text: string;
   status: PendingStatus;
-  createdBy: string;
+  requestedBy: RequestingApp;
   createdAt: string | null;
   updatedAt: string | null;
   nextAttemptAt: string | null;
@@ -55,7 +58,7 @@ export type PendingSend = {
 /** A page of the open requests, oldest due first, and whether more are open. */
 export type PendingSends = { sends: PendingSend[]; hasMore: boolean };
 /** Why an edit or cancel was refused: the request's status does not allow it, or (an edit's) new recipient cannot be sent to. */
-export type RefusalReason = 'already_sending' | 'waiting_to_retry' | 'already_sent' | 'already_failed' | 'already_cancelled' | RecipientFailure;
+type RefusalReason = 'already_sending' | 'waiting_to_retry' | 'already_sent' | 'already_failed' | 'already_cancelled' | RecipientFailure;
 /** A refused edit or cancel: nothing changed. */
 export type Refusal = { changed: false; requestId: string; status: OutboxStatus; reason: RefusalReason; message: string };
 export type EditAnswer = { changed: true; send: PendingSend } | Refusal;
@@ -103,9 +106,9 @@ const EDITED = 'edited';
 /** The open requests, oldest due first (by sendAt, nextAttemptAt or else createdAt; ties by createdAt, then requestId). */
 export async function listPendingSends({ limit }: ListPendingInput): Promise<PendingSends> {
   const open = await db.collection('outbox').where('status', 'in', OPEN_STATUSES).get();
-  const sends = open.docs.map((stored) => ({ send: pendingSendOf(stored), due: [dueAtMs(stored), timeMs(stored, 'createdAt')] }));
-  sends.sort((a, b) => (a.due[0] ?? 0) - (b.due[0] ?? 0) || (a.due[1] ?? 0) - (b.due[1] ?? 0) || a.send.requestId.localeCompare(b.send.requestId));
-  return { sends: sends.slice(0, limit).map(({ send }) => send), hasMore: sends.length > limit };
+  const due = open.docs.map((stored) => ({ stored, at: [dueAtMs(stored), timeMs(stored, 'createdAt')] }));
+  due.sort((a, b) => (a.at[0] ?? 0) - (b.at[0] ?? 0) || (a.at[1] ?? 0) - (b.at[1] ?? 0) || a.stored.id.localeCompare(b.stored.id));
+  return { sends: await pendingSendsOf(due.slice(0, limit).map(({ stored }) => stored)), hasMore: due.length > limit };
 }
 
 /**
@@ -131,7 +134,8 @@ export async function editSend(input: EditSendInput, editedBy: string): Promise<
     return EDITED;
   });
   if (settled !== EDITED) return settled;
-  return { changed: true, send: pendingSendOf(await ref.get()) };
+  const [send] = await pendingSendsOf([await ref.get()]);
+  return { changed: true, send: send as PendingSend };
 }
 
 /**
@@ -190,8 +194,14 @@ function refusal(action: Action, stored: DocumentSnapshot, reason: RefusalReason
   return { changed: false, requestId: stored.id, status: stored.get('status') as OutboxStatus, reason, message: MESSAGES[action][reason] ?? NOT_CHANGED };
 }
 
-// An open request as the list answers it.
-function pendingSendOf(stored: DocumentSnapshot): PendingSend {
+// The open requests as the list answers them, their creators' apps read in one call.
+async function pendingSendsOf(page: DocumentSnapshot[]): Promise<PendingSend[]> {
+  const creatorOf = (stored: DocumentSnapshot) => stored.get('createdBy') as string;
+  const apps = await requestingApps(db, page.map(creatorOf));
+  return page.map((stored) => pendingSendOf(stored, apps.get(creatorOf(stored)) as RequestingApp));
+}
+
+function pendingSendOf(stored: DocumentSnapshot, requestedBy: RequestingApp): PendingSend {
   const status = stored.get('status') as PendingStatus;
   const time = (field: string) => isoOf(stored.get(field) as Timestamp | null | undefined);
   return {
@@ -199,7 +209,7 @@ function pendingSendOf(stored: DocumentSnapshot): PendingSend {
     to: stored.get('to') as string,
     text: stored.get('text') as string,
     status,
-    createdBy: stored.get('createdBy') as string,
+    requestedBy,
     createdAt: time('createdAt'),
     updatedAt: time('updatedAt'),
     nextAttemptAt: time('nextAttemptAt'),

@@ -231,7 +231,7 @@ export class Sender {
   }
 
   private async send(chatDb: ChatDb, requestId: string, signal: AbortSignal): Promise<void> {
-    const { logger, call } = this.options;
+    const { call } = this.options;
     const claimed = await call((options) => claimSend(options, requestId, signal));
     if (!claimed.claimed) {
       this.declined(requestId, claimed.paused === true);

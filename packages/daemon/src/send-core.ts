@@ -53,8 +53,8 @@ export const CONFIRM_GRACE_MS = 60_000;
 export const CONFIRM_POLL_MS = 2_000;
 // A sent row's date may trail the send's start by this much (chat.db's own clock rounding).
 const SENT_SKEW_MS = 2_000;
-// The spike's AppleScript forms (spike/src/scripts/mac/send-check.ts): item 1 of argv is the text, item 2 the target. A
-// participant send goes through the account of its service (a constant here, never input).
+// The AppleScript forms (proved by the F000 spike): item 1 of argv is the text, item 2 the target. A participant
+// send goes through the account of its service (a constant here, never input).
 const CHAT_SCRIPT = `on run argv
   tell application "Messages" to send (item 1 of argv) to chat id (item 2 of argv)
 end run`;
@@ -65,7 +65,7 @@ const participantScript = (service: SendService) => `on run argv
   end tell
 end run`;
 const PARTICIPANT_SCRIPTS: Record<SendService, string> = { iMessage: participantScript('iMessage'), SMS: participantScript('SMS') };
-// The spike's press-return form (F014): item 1 of argv is how long to wait, in seconds, for the conversation open showed.
+// The press-return form (F014): item 1 of argv is how long to wait, in seconds, for the conversation open showed.
 const PRESS_RETURN_SCRIPT = `on run argv
   delay (item 1 of argv as number)
   tell application "Messages" to activate

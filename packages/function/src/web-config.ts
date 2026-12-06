@@ -1,13 +1,14 @@
-// Public Firebase config (the web config and the bridge's database id), shared by the function (its /authorize
-// page and Firestore handle), the Mac app and the emulator tests. A dependency-free leaf module: the daemon
-// compiles it into its own build, so it must import nothing.
-export const PROJECT_ID = 'imessage-fire-bridge';
+// Public Firebase config (the web config and the bridge's database id), shared by the function, the Mac app and the
+// emulator tests. A dependency-free leaf module: the daemon compiles it into its own build, so it must import nothing.
+// PROJECT_ID and WEB_CONFIG are the emulator suite's demo project, the values the Hosting emulator serves for it at
+// /__/firebase/init.json, and the one place the demo id lives in code. An owner's real values are never edited in:
+// the /authorize page reads its web config from the Hosting site's /__/firebase/init.json, and the production Mac app
+// build (packages/daemon/scripts/build-app.mjs) fetches the deployed site's and writes them into its copy of this module.
+export const PROJECT_ID = 'demo-imessage-fire-bridge';
 export const WEB_CONFIG = {
-  apiKey: 'AIzaSyDZ-Ocf3k-m3e309I8lYb1AOz6w1PV2IpQ',
-  authDomain: 'imessage-fire-bridge.firebaseapp.com',
+  apiKey: 'fake-api-key',
+  authDomain: `${PROJECT_ID}.firebaseapp.com`,
   projectId: PROJECT_ID,
-  appId: '1:558887806601:web:2f49b1b432ea89495bc858',
-  messagingSenderId: '558887806601',
 };
 // The database id must match firestore[0].database in firebase.json, which is the source the deploy reads.
 export const BRIDGE_DATABASE_ID = 'bridge';

@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
 import { localOfInstant } from '../../function/src/local-time.js';
 import type { PendingSends } from '../../function/src/pending-sends.js';
-import { deleteClientRecord, outboxDocuments, requestTrpc, writeFirestoreDocument } from '../../function/test/support.js';
+import { clientRecordId, deleteClientRecord, outboxDocuments, requestTrpc, writeFirestoreDocument } from '../../function/test/support.js';
 import { PENDING_SENDS_CHANNELS, pendingSendsPanel, type PendingSendsSnapshot } from '../src/pending-sends-panel.js';
 import { latestSnapshot as latestOn, openedPopover, popoverStandIn, type PopoverStandIn } from './popover-support.js';
 import { osascriptCalls, queueSend, sendArgs, sendStatus, statusReaches, STATUS_WAIT_MS, withSendingApp } from './send-support.js';
@@ -27,7 +27,7 @@ const SNAPSHOT_WAIT_MS = 10_000;
 const SIGN_OUT_WAIT_MS = 3 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
 
 test('the owner opens the popover from the Linked menu and sees the bridge\'s pending sends, kept current @TS010 @happyPath', { timeout: 60_000 }, () =>
-  withSendingApp(async ({ launched: { app }, token }) => {
+  withSendingApp(async ({ launched: { app }, keychain, token }) => {
     // Given two sends scheduled an hour and two hours ahead.
     await queueSend(token, JANE, { sendAt: localOfInstant(Date.now() + HOUR_MS, UTC), timezone: UTC });
     await queueSend(token, JANE, { sendAt: localOfInstant(Date.now() + 2 * HOUR_MS, UTC), timezone: UTC });
@@ -45,6 +45,10 @@ test('the owner opens the popover from the Linked menu and sees the bridge\'s pe
     const third = await queueSend(token, JANE, { sendAt: localOfInstant(Date.now() + 3 * HOUR_MS, UTC), timezone: UTC });
     const listed = await snapshotIsBridgeList(stand, token, 3);
     expect(listed.sends.at(-1)).toMatchObject({ requestId: third.requestId, text: third.text, status: 'scheduled', canEdit: true, canCancel: true });
+    // And each names the app that requested it (here the Mac app) by its Connected apps id, never its raw client_id.
+    const clientId = await registeredClientId(keychain);
+    expect(listed.sends.at(-1)?.requestedBy).toMatchObject({ id: clientRecordId(clientId), revoked: false });
+    expect(JSON.stringify(listed)).not.toContain(clientId);
   }),
 );
 

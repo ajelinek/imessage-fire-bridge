@@ -1,9 +1,9 @@
-// The live, read-only link (adapted from the spike's oauth-daemon, listen.ts and echo-app listen()): trade the
-// bridge access token at /firebase-token for a custom token carrying the owner claim, sign in to Firebase with
-// it, keep the open outbox items in memory as they change, and report each change in order. Outbox `to` and
-// `text` are never logged. callBridge is also the app's bridge-call seam (GET with the apiVersion query, POST with
-// a JSON body); its refusals are ApiVersionMismatchError and BridgeRefusalError, which isRefusal recognizes. trpc.ts
-// makes the app's /trpc calls through the same BridgeCallOptions.fetch and reuses bridgeRefusal.
+// The live, read-only link: trade the bridge access token at /firebase-token for a custom token carrying the owner
+// claim, sign in to Firebase with it, keep the open outbox items in memory as they change, and report each change in
+// order. Outbox `to` and `text` are never logged. callBridge is also the app's bridge-call seam (GET with the
+// apiVersion query, POST with a JSON body); its refusals are ApiVersionMismatchError and BridgeRefusalError, which
+// isRefusal recognizes. trpc.ts makes the app's /trpc calls through the same BridgeCallOptions.fetch and reuses
+// bridgeRefusal.
 import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
