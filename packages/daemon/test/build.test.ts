@@ -1,6 +1,6 @@
 // F003 TSM005: the app's build command, run for real for the emulator build into a temp output directory. A
 // recording launchctl stands in for /bin/launchctl and a temp directory for ~/Library/LaunchAgents, so the
-// test never installs a LaunchAgent or touches launchd.
+// test never installs a LaunchAgent or touches launchd. F024 TS007: each build stamps a fresh build id into the app.
 import { execFile } from 'node:child_process';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test } from 'vitest';
 import { buildApp } from '../scripts/build-app.mjs';
-import { bridgeTarget, parseBridgeConfig } from '../src/bridge.js';
+import { bridgeTarget, parseBridgeConfig, parseBuildId } from '../src/bridge.js';
 
 const run = promisify(execFile);
 const CODESIGN = '/usr/bin/codesign';
@@ -54,6 +54,7 @@ test(
       expect(launchctl.calls).toEqual([['bootstrap', `gui/${uid}`, built.plistPath]]);
 
       // When the owner runs the app's build command again.
+      const buildId = await builtId(built);
       launchctl.calls.length = 0;
       const rebuilt = await buildApp({ target: 'emulator', ...dirs, launchctl: launchctl.run });
 
@@ -62,6 +63,10 @@ test(
         ['bootout', `gui/${uid}/${rebuilt.label}`],
         ['bootstrap', `gui/${uid}`, rebuilt.plistPath],
       ]);
+      // And (F024 TS007) each build holds a build id, read back through the app's own read path, and the two differ.
+      const buildIds = [buildId, await builtId(rebuilt)];
+      expect(buildIds.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
+      expect(buildIds[0]).not.toBe(buildIds[1]);
     } finally {
       await Promise.all(Object.values(dirs).map((dir) => rm(dir, { recursive: true, force: true })));
     }
@@ -73,6 +78,11 @@ test(
 function recordingLaunchctl(): { run: (args: string[]) => Promise<void>; calls: string[][] } {
   const calls: string[][] = [];
   return { run: async (args) => void calls.push(args), calls };
+}
+
+/** The build id a built app holds (F024), as the packaged app reads it. */
+async function builtId({ buildInfoPath }: { buildInfoPath: string }): Promise<string | undefined> {
+  return parseBuildId(await readFile(buildInfoPath, 'utf8'));
 }
 
 async function plistJson(path: string): Promise<Record<string, unknown>> {

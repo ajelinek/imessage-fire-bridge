@@ -252,7 +252,7 @@ launchctl kickstart -k gui/$(id -u)/dev.imessage-fire-bridge.mac
 ```
 
 An ad hoc signed rebuild may get a new signature, so macOS may ask again or you may need to grant the permissions
-again after a rebuild.
+again after a rebuild. The Permissions check in step 14 tells you which ones.
 
 ## 12. Start at login
 
@@ -278,7 +278,17 @@ shows its progress.
 
 ## 14. Check your setup
 
-<!-- F024 Permissions Check and F027 Health Check menu items go here -->
+Check the permissions from step 11. Choose **Open Bridge Panel…** from the bridge's menu and pick the **Permissions**
+tab. It lists **Full Disk Access**, **Automation for Messages** and **Accessibility**, each **Allowed** or **Not
+allowed**. A permission that isn't allowed says why the app needs it and has an **Open System Settings** button that
+opens its pane. Allow the app there, then choose **Check Again**. Automation shows **Not checked yet** until Messages
+is open; open Messages, choose **Check Again**, and allow the app if macOS asks.
+
+After a rebuild, the tab says the app was rebuilt and which permissions to allow again. If macOS takes away a
+permission while the app runs, the menu-bar icon shows its attention badge and the menu says **A permission was
+lost**.
+
+<!-- F027 Health Check menu item goes here -->
 
 The menu shows **Linked**. After step 16, ask your AI client to send you a test text.
 

@@ -5,6 +5,7 @@ import type { KeychainOptions } from './keychain.js';
 import type { Logger } from './logger.js';
 import type { ConfirmAlert } from './menu.js';
 import type { OwnerTimezoneOptions } from './owner-timezone.js';
+import type { PermissionCheckOptions } from './permissions.js';
 import type { SendOptions } from './sender.js';
 import type { MessageSyncPaths } from './sync.js';
 
@@ -61,6 +62,14 @@ export type AppOptions = {
    * {}; tests pass a stand-in zone and a short check, or omit it so the app makes no such call.
    */
   ownerTimezone?: OwnerTimezoneOptions;
+  /**
+   * How the app checks what macOS allows it (F024, permissions.ts): the Accessibility probe (production passes
+   * systemPreferences.isTrustedAccessibilityClient(false)), the osascript runner of the Automation probe (the real one
+   * when omitted), the Full Disk Access probe (chat.db in messageSync's messagesDir when omitted), the poll, the build id
+   * and the data folder for permissions.json (messageSync's when omitted). The check is inert when omitted: every
+   * permission unknown, none lost, no poll. Tests pass stand-ins for macOS and a short poll.
+   */
+  permissions?: PermissionCheckOptions;
 };
 /** An open send request's fields as the bridge stores them (D03 outbox); `to` and `text` must never be logged. */
 export type SendRequestFields = Readonly<Record<string, unknown>>;
