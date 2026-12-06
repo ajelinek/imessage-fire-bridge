@@ -22,11 +22,6 @@ export type AppOptions = {
   /** How long after a restart or a refresh that could not reach the bridge the app tries again; tests shorten it. */
   retryDelayMs?: number;
   /**
-   * The least time between the starts of a connected-apps fetch and one a bridge-session refresh or a menu open
-   * would start; tests shorten it.
-   */
-  connectedAppsGapMs?: number;
-  /**
    * The fetch for every call to the bridge's public address (not Firebase's traffic); the global fetch when omitted.
    */
   fetch?: FetchLike;

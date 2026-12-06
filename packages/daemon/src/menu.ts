@@ -1,8 +1,8 @@
 // The menu-bar menu for each status ("Status Line", F003 overview Key Constraints): a disabled status line, a
 // disabled detail line, the state's action item if it has one, then a separator and Quit. While linked, the
-// cloud-copy section (F007, cloud-copy-menu.ts) and then the Connected Apps section (F004 overview "Menu structure")
-// sit before that separator; outside Linked, an unfinished rebuild's line does (F007 TS014). Also the confirmation
-// alerts a revoke and (F007) a rebuild show, and (F008) the intent that opens the Captioning window. F017: the Linked
+// cloud-copy section (F007, cloud-copy-menu.ts) sits before that separator; outside Linked, an unfinished rebuild's
+// line does (F007 TS014). Also the confirmation alert (F007) a rebuild shows, and (F008) the intent that opens the
+// Captioning window. F017: the Linked
 // menu's "Open Bridge Panel…", right after the detail line, opens the tray popover. F019: right after it, the Linked
 // menu's "Pause All Sends" checkbox, checked while every send is paused, asks for the opposite state (not known counts
 // as not paused). F023: right after it, the Linked menu's status section (status-menu.ts), given the status; the
@@ -14,7 +14,6 @@ import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus, BridgeApp } from './app.js';
 import { cloudCopyItems, unlinkedCloudCopyItems, type CloudCopySection } from './cloud-copy-menu.js';
-import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
 import { HEALTH_CHECK_PANEL_ID } from './health-check-panel.js';
 import type { RebuildSchedule } from './rebuild-schedule.js';
 import { attentionPhrases, statusItems, type StatusSection } from './status-menu.js';
@@ -32,7 +31,6 @@ export type MenuIntents = {
   signIn(): void;
   reopenSignIn(): void;
   unlockKeychain(): void;
-  revoke(app: ConnectedApp): void;
   rebuild(): void;
   setRebuildSchedule(schedule: RebuildSchedule): void;
   openCaptioning(): void;
@@ -41,32 +39,19 @@ export type MenuIntents = {
   setSendsPaused(paused: boolean): void;
 };
 /**
- * What the Linked menu's Connected Apps section is built from: the core's view (no section when undefined), the ids of
- * the apps being revoked, the time now, and the locale and time zone its dates are written in (the system's when
- * omitted; tests pin them).
- */
-export type ConnectedAppsSection = {
-  view: ConnectedAppsView | undefined;
-  revoking?: ReadonlySet<string>;
-  nowMs: number;
-  locale?: string;
-  timeZone?: string;
-};
-/**
  * A confirmation alert, as Electron's dialog.showMessageBox takes it (a warning for a rebuild, F007); it answers with the
  * index of the button chosen.
  */
 export type ConfirmAlert = { type: 'none' | 'warning'; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number };
 /**
- * What the menu's sections are built from beyond the status: the Connected Apps section (F004), the cloud copy's view and
- * schedule (F007), (F019) whether every send is paused (not known when undefined), and (F023) the status section; each
- * one absent shows none.
+ * What the menu's sections are built from beyond the status: the cloud copy's view and schedule (F007), (F019) whether
+ * every send is paused (not known when undefined), and (F023) the status section; each one absent shows none.
  */
-export type MenuSections = { connectedApps?: ConnectedAppsSection; cloudCopy?: CloudCopySection; sendsPaused?: boolean; status?: StatusSection | undefined };
+export type MenuSections = { cloudCopy?: CloudCopySection; sendsPaused?: boolean; status?: StatusSection | undefined };
 /** The time now and the locale and time zone the menu's dates are written in (the system's when omitted; tests pin them). */
-export type MenuClock = Pick<ConnectedAppsSection, 'nowMs' | 'locale' | 'timeZone'>;
+export type MenuClock = { nowMs: number; locale?: string; timeZone?: string };
 /** The core the menu's sections are built from (main.ts's BridgeApp). */
-export type MenuCore = Pick<BridgeApp, 'connectedApps' | 'revoking' | 'cloudCopy' | 'rebuildSchedule'> & StatusCore;
+export type MenuCore = Pick<BridgeApp, 'cloudCopy' | 'rebuildSchedule'> & StatusCore;
 type MenuDates = { date(epochMs: number): string; time(epochMs: number): string };
 
 /**
@@ -80,7 +65,7 @@ export const MENU_ICON_FILES: Readonly<Record<MenuIcon, string>> = {
 };
 
 type FixedCopyState = Exclude<AppStatus['state'], 'linked' | 'apiMismatch'>;
-type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'revoke' | 'rebuild' | 'setRebuildSchedule' | 'openCaptioning' | 'openPopover' | 'setSendsPaused'>;
+type ActionIntent = Exclude<keyof MenuIntents, 'quit' | 'rebuild' | 'setRebuildSchedule' | 'openCaptioning' | 'openPopover' | 'setSendsPaused'>;
 /** A state's menu copy and icon; a state without an action offers only Quit. */
 type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action?: { label: string; intent: ActionIntent } };
 
@@ -94,14 +79,6 @@ const PAUSE_LABEL = 'Pause All Sends';
 // The Linked tooltip's parts for a recommended rebuild (F007) and (F023) a pause.
 const REBUILD_NOTE = 'rebuild recommended';
 const PAUSED_NOTE = 'sending paused';
-// The Connected Apps section's copy (F004 overview "New strings").
-const SECTION_LABEL = 'Connected Apps';
-const VIEW_LINES = { loading: 'Loading…', empty: 'No connected apps', failed: 'Couldn’t load connected apps', refreshFailed: 'Couldn’t refresh connected apps' };
-const UNNAMED_APP = 'Unnamed app';
-// A longer display name keeps its first MAX_NAME_LENGTH - 1 characters and an ellipsis.
-const MAX_NAME_LENGTH = 40;
-const HOUR_MS = 60 * 60 * 1_000;
-const DAY_MS = 24 * HOUR_MS;
 // The fixed copy for each state other than Linked, whose detail names the host, and an API mismatch, whose lines
 // name the side to update and both API versions (F003 overview's menu copy table): Signed out and Signing in show
 // the outline icon, and every Needs-attention state the attention icon.
@@ -135,10 +112,6 @@ const FIXED_COPY_MENUS: Readonly<Record<FixedCopyState, MenuCopy>> = {
     action: { label: 'Unlock Keychain…', intent: 'unlockKeychain' },
   },
 };
-// The revoke alert's buttons: Revoke is the default (Return), Cancel the cancel button (Escape).
-const REVOKE_BUTTONS = ['Revoke', 'Cancel'];
-// The failed-revoke alert's only button, both its default (Return) and its cancel button (Escape).
-const OK_BUTTONS = ['OK'];
 // The rebuild alert's buttons (F007): Cancel is both its default (Return) and its cancel button (Escape); only Rebuild,
 // the button at REBUILD_CHOSEN, starts a rebuild.
 const REBUILD_BUTTONS = ['Cancel', 'Rebuild'];
@@ -157,7 +130,7 @@ const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
  * detail line).
  */
 export function menuFor(status: AppStatus, intents: MenuIntents, sections: MenuSections = {}): MenuView {
-  const { connectedApps, cloudCopy, sendsPaused } = sections;
+  const { cloudCopy, sendsPaused } = sections;
   const { statusLine, detailLine, icon, actions } = describe(status, intents);
   const linked = status.state === 'linked';
   const notes = linked ? linkedNotes(sections) : { parts: [], attention: false };
@@ -173,7 +146,6 @@ export function menuFor(status: AppStatus, intents: MenuIntents, sections: MenuS
             pauseItem(sendsPaused === true, intents),
             ...statusItems(sections.status, intents),
             ...cloudCopyItems(cloudCopy, intents),
-            ...sectionItems(connectedApps, intents),
           ]
         : [healthCheckItem(intents), ...unlinkedCloudCopyItems(cloudCopy)]),
       { type: 'separator' },
@@ -197,30 +169,14 @@ function linkedNotes({ cloudCopy, sendsPaused, status }: MenuSections): { parts:
 }
 
 /**
- * The menu's sections from the core, as main.ts builds them for each menu (and the tests read): the Connected Apps
- * section with its dates read against `nowMs` in this locale and time zone (the system's when omitted), the cloud copy
- * with its schedule, whether every send is paused, and (F023) the status section while linked, its date read the same way.
+ * The menu's sections from the core, as main.ts builds them for each menu (and the tests read): the cloud copy with its
+ * schedule, whether every send is paused, and (F023) the status section while linked, its date read against `nowMs` in
+ * this locale and time zone (the system's when omitted).
  */
 export function menuSectionsFor(core: MenuCore, clock: MenuClock): MenuSections {
-  const connectedApps = { view: core.connectedApps, revoking: core.revoking, ...clock };
   const cloudCopy = core.cloudCopy && { ...core.cloudCopy, schedule: core.rebuildSchedule?.choice };
   const view = statusView(core);
-  return { connectedApps, cloudCopy, sendsPaused: core.sendPause.paused, status: view && { ...view, ...clock } };
-}
-
-/** The alert that confirms revoking this app (F004 overview "Revoke alert"); Revoke is its default button. */
-export function revokeAlert(app: ConnectedApp): ConfirmAlert {
-  const name = displayName(app.name);
-  const { message, detail } = app.isThisCaller
-    ? {
-        message: 'Revoke this Mac?',
-        detail: 'This Mac signs out of the bridge right away and stops receiving send requests. To link it again, choose Sign In… from this menu.',
-      }
-    : {
-        message: `Revoke “${name}”?`,
-        detail: `${name} is signed out of the bridge right away, and nothing it holds works anymore. To use it again, reconnect it from the app and sign in again.`,
-      };
-  return { type: 'none', message, detail, buttons: REVOKE_BUTTONS, defaultId: 0, cancelId: 1 };
+  return { cloudCopy, sendsPaused: core.sendPause.paused, status: view && { ...view, ...clock } };
 }
 
 /** The alert that confirms rebuilding the cloud copy (F007 overview "Rebuild alert"); Cancel is its default button. */
@@ -234,21 +190,6 @@ export function rebuildAlert(): ConfirmAlert {
     defaultId: 0,
     cancelId: 0,
   };
-}
-
-/**
- * The alert after this app's revoke failed (F004 overview "After a revoke"): it says the app is still connected (this
- * Mac: still linked) and why, offline or the bridge didn't answer; OK is its only button.
- */
-export function revokeFailedAlert(app: ConnectedApp, offline: boolean): ConfirmAlert {
-  const name = displayName(app.name);
-  const { message, stillThere } = app.isThisCaller
-    ? { message: 'Couldn’t revoke this Mac', stillThere: 'this Mac is still linked' }
-    : { message: `Couldn’t revoke “${name}”`, stillThere: `${name} is still connected` };
-  const detail = offline
-    ? `This Mac is offline, so ${stillThere}. Try again when the network is back.`
-    : `The bridge didn’t answer, so ${stillThere}. Try again in a moment.`;
-  return { type: 'none', message, detail, buttons: OK_BUTTONS, defaultId: 0, cancelId: 0 };
 }
 
 function describe(
@@ -290,80 +231,13 @@ function pauseItem(paused: boolean, intents: MenuIntents): MenuItemConstructorOp
   return { label: PAUSE_LABEL, type: 'checkbox', checked: paused, click: () => intents.setSendsPaused(!paused) };
 }
 
-/** The Connected Apps section: a separator, the disabled label, then the app rows or the view's line. */
-function sectionItems(section: ConnectedAppsSection | undefined, intents: MenuIntents): MenuItemConstructorOptions[] {
-  if (section?.view === undefined) return [];
-  return [{ type: 'separator' }, disabledLine(SECTION_LABEL), ...viewItems(section.view, section, intents)];
-}
-
-function viewItems(view: ConnectedAppsView, section: ConnectedAppsSection, intents: MenuIntents): MenuItemConstructorOptions[] {
-  if (view.kind !== 'loaded') return [disabledLine(VIEW_LINES[view.kind])];
-  const rows = view.apps.length === 0 ? [disabledLine(VIEW_LINES.empty)] : appRows(view.apps, section, intents);
-  return view.refreshFailed ? [...rows, disabledLine(VIEW_LINES.refreshFailed)] : rows;
-}
-
 function disabledLine(label: string): MenuItemConstructorOptions {
   return { label, enabled: false };
 }
 
 /**
- * Other apps by last use (newest first; ties by name A–Z, then newest connection), this Mac last. Each row opens a
- * submenu: its disabled connected date, a separator and "Revoke…"; a row being revoked reads "revoking…", disabled,
- * with no submenu.
- */
-function appRows(apps: ConnectedApp[], section: ConnectedAppsSection, intents: MenuIntents): MenuItemConstructorOptions[] {
-  const dates = menuDates(section);
-  const named = apps.map((app) => ({ app, name: displayName(app.name) }));
-  const others = named.filter(({ app }) => !app.isThisCaller).sort((a, b) => b.app.lastUsedAt - a.app.lastUsedAt || a.name.localeCompare(b.name) || b.app.connectedAt - a.app.connectedAt);
-  const thisMac = named.filter(({ app }) => app.isThisCaller);
-  const tags = duplicateTags(named, dates);
-  return [...others, ...thisMac].map(({ app, name }): MenuItemConstructorOptions => {
-    const label = `${name}${tags.get(app) ?? ''}`;
-    if (section.revoking?.has(app.id)) return disabledLine(`${label} — revoking…`);
-    return {
-      label: `${label} — ${app.isThisCaller ? 'this Mac' : lastUsedText(section.nowMs - app.lastUsedAt)}`,
-      submenu: [disabledLine(`Connected ${dates.date(app.connectedAt)}`), { type: 'separator' }, { label: 'Revoke…', click: () => intents.revoke(app) }],
-    };
-  });
-}
-
-/** The name as rows and alerts show it: no control characters, at most MAX_NAME_LENGTH characters, never empty. */
-function displayName(name: string | null): string {
-  const characters = [...(name ?? '').replace(/\p{Cc}/gu, '').trim()];
-  if (characters.length === 0) return UNNAMED_APP;
-  return characters.length > MAX_NAME_LENGTH ? `${characters.slice(0, MAX_NAME_LENGTH - 1).join('')}…` : characters.join('');
-}
-
-/**
- * Rows sharing a display name tell apart by their connected date: every one but this Mac's adds " (connected <date>)",
- * or " (connected <date>, <time>)" when another tagged row of the name was connected the same day.
- */
-function duplicateTags(named: { app: ConnectedApp; name: string }[], dates: MenuDates): Map<ConnectedApp, string> {
-  const tags = new Map<ConnectedApp, string>();
-  for (const { name } of named) {
-    const group = named.filter((row) => row.name === name);
-    const tagged = group.length > 1 ? group.filter(({ app }) => !app.isThisCaller).map(({ app }) => app) : [];
-    for (const app of tagged) {
-      const day = dates.date(app.connectedAt);
-      const sameDay = tagged.some((other) => other !== app && dates.date(other.connectedAt) === day);
-      tags.set(app, ` (connected ${sameDay ? `${day}, ${dates.time(app.connectedAt)}` : day})`);
-    }
-  }
-  return tags;
-}
-
-/** How long ago the app was last used, rounded down (F004 overview "Row text"); a time ahead counts as the last hour. */
-function lastUsedText(elapsedMs: number): string {
-  if (elapsedMs < HOUR_MS) return 'used in the last hour';
-  if (elapsedMs < 2 * HOUR_MS) return 'used 1 hour ago';
-  if (elapsedMs < DAY_MS) return `used ${Math.floor(elapsedMs / HOUR_MS)} hours ago`;
-  if (elapsedMs < 2 * DAY_MS) return 'used yesterday';
-  return `used ${Math.floor(elapsedMs / DAY_MS)} days ago`;
-}
-
-/**
  * Short month and day (with the year when it isn't this year), and the short time, in the clock's locale and time zone;
- * shared by the Connected Apps section and (F023) the status section.
+ * used by (F023) the status section.
  */
 export function menuDates({ nowMs, locale, timeZone }: MenuClock): MenuDates {
   const format = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { timeZone, ...options });

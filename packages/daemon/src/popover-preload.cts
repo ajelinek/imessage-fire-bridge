@@ -16,6 +16,7 @@ const { contextBridge, ipcRenderer } = electron;
 type PanelChannels = { snapshot: string; intents: Readonly<Record<string, string>> };
 
 const PANELS: Readonly<Record<string, PanelChannels>> = {
+  connectedApps: { snapshot: 'connected-apps:snapshot', intents: { revoke: 'connected-apps:revoke', refresh: 'connected-apps:refresh' } },
   healthCheck: { snapshot: 'health-check:snapshot', intents: { run: 'health-check:run' } },
   pendingSends: { snapshot: 'pending-sends:snapshot', intents: { edit: 'pending-sends:edit', cancel: 'pending-sends:cancel', refresh: 'pending-sends:refresh' } },
   permissions: { snapshot: 'permissions:snapshot', intents: { check: 'permissions:check', openSettings: 'permissions:open-settings' } },

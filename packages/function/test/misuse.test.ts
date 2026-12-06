@@ -163,7 +163,7 @@ test('a sign-in code issued before the owner revoked Claude Code is refused at t
   // And the app is linked as the owner, and its list names Claude Code.
   const app = await connectWith(idToken, PUBLIC_BASE_URL);
   expect(await listedAppIds(app)).toContain(claudeCodeId);
-  // And the owner has then revoked Claude Code, as the menu does.
+  // And the owner has then revoked Claude Code, as the Connected Apps panel does.
   await revokeListedApp(app, claudeCodeId);
 
   // When Claude Code exchanges that sign-in code, with its PKCE verifier, for tokens.

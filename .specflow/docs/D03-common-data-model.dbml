@@ -293,7 +293,7 @@ Table oauthClients {
   expireAt timestamp [note: 'DCR only, until the first sign-in clears it. Firestore TTL deletes a registration that never signs in. Absent = finished a sign-in']
   lastSeenAt timestamp [note: 'The most recent consent-page sign-in (code exchange). Written for CIMD clients since F002 and for every client from F004. Shown as the connected date']
   lastUsedAt timestamp [note: 'Updated at each sign-in and refresh (about hourly in production), to show which apps are active. Older records fall back to lastSeenAt, then createdAt']
-  revokedAt timestamp [note: 'Set when the owner revokes the app from the Mac app\'s menu; cleared by the next consent-page sign-in. While set, the app is hidden from the connected-apps list']
+  revokedAt timestamp [note: 'Set when the owner revokes the app from the Mac app\'s Connected Apps panel (apps.revoke); cleared by the next consent-page sign-in. While set, the app is hidden from the connected-apps list']
   macApp bool [note: 'F009 (closes A4): true on the one record the owner last approved for the base-URL audience. Base-URL access tokens and refreshes of any other record are refused. Set and cleared only in the code-exchange transaction, through oauthMeta/macApp']
 
   Note: '''

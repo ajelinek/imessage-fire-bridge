@@ -11,13 +11,18 @@ import { expect, onTestFinished, vi } from 'vitest';
 import {
   approvalRedirect,
   authorizeWith,
+  callTool,
   deleteOutboxDocument,
+  EMULATOR_OWNER_UID,
   emulatorFixture,
   exchangeForTokens,
+  expectInvalidToken,
+  jwtPayload,
   ownerIdToken,
   pendingRequest,
+  postMcp,
   PUBLIC_BASE_URL,
-  writeClientRecord,
+  refreshTokens,
   writeFirestoreDocument,
 } from '../../function/test/support.js';
 import { BridgeApp, type AppOptions } from '../src/app.js';
@@ -31,11 +36,11 @@ import { chooseFromMenu, menuShown } from './menu-support.js';
 import { runsFoundIn, SENTINEL_RUN } from './sentinels.js';
 
 export * from './menu-support.js';
-export * from './revoke-support.js';
 export * from './contacts-fixture.js';
 export * from './sync-support.js';
 export * from './keychain-support.js';
 export * from './bridge-stand-in.js';
+export { timestamp } from '../../function/test/support.js';
 
 /** The launched app's core and everything it did that the test inspects. */
 export type LaunchedApp = {
@@ -52,8 +57,7 @@ export type LaunchedApp = {
   exits: number[];
 };
 /**
- * What a test may set for the launch: the sign-in flow timeout, the outage retry delay and the connected-apps list's
- * least gap between fetches, shortened, the bridge's fetch, the check for whether the Mac has a network, the app's API
+ * What a test may set for the launch: the sign-in flow timeout and the outage retry delay, shortened, the bridge's fetch, the check for whether the Mac has a network, the app's API
  * version, the confirmation alert (an alertStandIn's; when omitted, any alert fails the step that shows it), the
  * runner the app's `security` calls go through (recorded either way; the real one when omitted), the fixture Mac
  * the app syncs messages from (sync-support's withMacFixture; no sync when omitted), and (F012) how it sends: without
@@ -61,7 +65,7 @@ export type LaunchedApp = {
  * permissions check's stand-in probes (permissions.test.ts); with none, the check is inert.
  */
 type LaunchOptions = Partial<
-  Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync' | 'send' | 'permissions'>
+  Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync' | 'send' | 'permissions'>
 > & {
   run?: RunProcess;
 };
@@ -80,8 +84,6 @@ export type AlertStandIn = {
 };
 /** A send request the test put in the bridge's outbox: its id (the requestId) and the recipient and text it carries. */
 export type TestSendRequest = { id: string; to: string; text: string };
-/** When an app connected and was last used, as epoch milliseconds. */
-export type Times = { connectedAt: number; lastUsedAt: number };
 /** An outbox change the app delivered, stamped with when it arrived. */
 export type SeenChange = OutboxChange & { at: number };
 
@@ -89,16 +91,10 @@ export type SeenChange = OutboxChange & { at: number };
 const REALTIME_BUDGET_MS = 2_000;
 /** Served by the Hosting emulator from hosting/emulator-test/claude-client.json, with the client name "Claude" (F004 specs). */
 export const CLAUDE_ID = emulatorFixture('claude-client.json');
-/** The first fetch of the connected-apps list lands within this long of the link opening. */
-export const LIST_WAIT_MS = 5_000;
-/** After the bridge answers a revoke, the menu drops the row, the list is fetched again and the bridge logs the revoke within this long. */
-export const AFTER_REVOKE_WAIT_MS = 2_000;
-/** Time units, as epoch-millisecond arithmetic: see Times and setTimes. */
+/** Time units, as epoch-millisecond arithmetic. */
 export const MINUTE_MS = 60 * 1_000;
 export const HOUR_MS = 60 * MINUTE_MS;
 export const DAY_MS = 24 * HOUR_MS;
-/** The least gap between the starts of two list fetches (connectedAppsGapMs): under the emulator's 2.5 s refresh period, so each bridge-session refresh refetches the list. */
-export const SHORT_FETCH_GAP_MS = 1_000;
 // firebase-tools writes everything the emulators log, the function's console lines included, to firebase-debug.log in
 // the directory `firebase emulators:exec` runs in (the repo root, where `pnpm test` runs it), and deletes it once the
 // run succeeds.
@@ -116,15 +112,8 @@ export const UNFINISHED_SIGN_IN_TIMEOUT_MS = 3_000;
 export const OUTAGE_RETRY_MS = 500;
 /** One emulator access-token lifetime and the refresh after it: how long a menu line may take to change by default. */
 export const REFRESH_WAIT_MS = 2 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
-/** The name the app registers with the bridge, which its consent page and its row in the Connected Apps list show. */
+/** The name the app registers with the bridge, which its consent page and its row in the Connected Apps panel show. */
 export const APP_NAME = 'iMessage Fire Bridge for Mac';
-/** This Mac's row in the Connected Apps section (F004 specs). */
-export const THIS_MAC_ROW = `${APP_NAME} — this Mac`;
-
-/** The bridge's connected-apps list path (GET; the revoke is POSTed under it). */
-export const CONNECTED_APPS_PATH = '/connected-apps';
-/** The bridge's revoke path (POST). */
-export const REVOKE_PATH = `${CONNECTED_APPS_PATH}/revoke`;
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).
 const CREDENTIAL_CHANGE_SETTLE_MS = 500;
 
@@ -347,18 +336,20 @@ export function waitForMenuLines(app: BridgeApp, lines: string[], timeoutMs = RE
   return vi.waitFor(() => expect(menuShown(app).lines.slice(0, lines.length)).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }
 
-/** Writes when this app connected and was last used to its bridge record, as an administrator; a registration also gets its creation time. */
-export function setTimes(clientId: string, { connectedAt, lastUsedAt }: Times, { registeredAt }: { registeredAt?: number } = {}): Promise<void> {
-  return writeClientRecord(clientId, {
-    lastSeenAt: timestamp(connectedAt),
-    lastUsedAt: timestamp(lastUsedAt),
-    ...(registeredAt === undefined ? {} : { createdAt: timestamp(registeredAt) }),
-  });
+/**
+ * The app's next tool call confirms the caller is the owner, made with fresh tokens (the ones from its sign-in may be past
+ * the emulator's access-token lifetime): refreshes with this refresh token and returns the new pair.
+ */
+export async function expectStillWorks(clientId: string, refreshToken: string): Promise<TokenPair> {
+  const tokens = await refreshTokens(clientId, refreshToken);
+  expect(await callTool(tokens.access_token, 'whoami')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
+  return tokens;
 }
 
-/** A Firestore REST timestamp value for this time. */
-export function timestamp(epochMs: number): { timestampValue: string } {
-  return { timestampValue: new Date(epochMs).toISOString() };
+/** The app's next tool call, made with this access token (still unexpired), is told to sign in. */
+export async function expectRefusedWhileUnexpired(accessToken: string): Promise<void> {
+  expectInvalidToken(await postMcp(`Bearer ${accessToken}`));
+  expect(Number(jwtPayload(accessToken)['exp']) * 1_000).toBeGreaterThan(Date.now());
 }
 
 /** How much the bridge has logged so far: where bridgeLogSince starts reading. */

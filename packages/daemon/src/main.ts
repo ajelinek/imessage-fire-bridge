@@ -1,5 +1,5 @@
 // Electron composition root: a menu-bar Tray whose menu follows the core's status, its cloud-copy view (outside Linked
-// only an unfinished rebuild) and, while linked, its connected-apps view and the rebuild schedule chosen. F008 adds the
+// only an unfinished rebuild) and, while linked, the rebuild schedule chosen. F008 adds the
 // app's one window, the Captioning window (captioning-window.ts holds its controller): small, not resizable, centered
 // and brought to the front, its page (renderer/captioning.html) in a sandbox with context isolation and no Node, given
 // only its preload's two functions, kept from navigating or opening other windows; closing it never quits the app or
@@ -40,6 +40,7 @@ import {
 import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, BUILD_INFO_FILE, bridgeTarget, parseBridgeConfig, parseBuildId, type BridgeTarget } from './bridge.js';
 import { CaptioningWindow, type CaptioningWindowView } from './captioning-window.js';
+import { connectedAppsPanel } from './connected-apps-panel.js';
 import { KeepAwake } from './keep-awake.js';
 import { healthCheckPanel } from './health-check-panel.js';
 import { HealthCheck } from './health-check.js';
@@ -81,6 +82,7 @@ async function start(): Promise<void> {
       pendingSendsPanel(core),
       sendHistoryPanel(core),
       trustedPeoplePanel(core),
+      connectedAppsPanel(core),
       settingsPanel(core, keepAwake),
       statusPanel(core),
       permissionsPanel(core.permissions, (url) => shell.openExternal(url)),
@@ -92,7 +94,6 @@ async function start(): Promise<void> {
     signIn: () => void core.signIn().catch(logFailure('sign in')),
     reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
     unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
-    revoke: (connected) => void core.revoke(connected).catch(logFailure('revoking a connected app')),
     rebuild: () => void core.rebuild().catch(logFailure('rebuilding the cloud copy')),
     // F007: saved at once, with no alert, and the menu shows the new choice.
     setRebuildSchedule: (schedule) => {
@@ -111,7 +112,6 @@ async function start(): Promise<void> {
   const show = () => showMenu(core, intents);
   // F023: the status, the pause (F019) and every other part of the menu-bar status.
   onStatusViewChange(core, show);
-  core.onConnectedApps(show);
   core.onCloudCopy(show);
   await core.start().catch(logFailure('start'));
 }
@@ -159,18 +159,14 @@ function packagedBuildId(): string | undefined {
 }
 
 // The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails. The
-// menu is rebuilt on every status, cloud-copy or connected-apps change, its dates in the system's locale and time zone,
-// and each time it opens asks the core to refetch the connected apps (which the core skips within a minute of the last
-// fetch).
+// menu is rebuilt on every status or cloud-copy change, its dates in the system's locale and time zone.
 function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
   const view = menuFor(core.status, intents, menuSectionsFor(core, { nowMs: Date.now() }));
   const image = iconImage(view.icon);
   if (tray) tray.setImage(image);
   else tray = new Tray(image);
-  const menu = Menu.buildFromTemplate(view.items);
-  menu.on('menu-will-show', () => core.refreshConnectedApps());
-  tray.setContextMenu(menu);
+  tray.setContextMenu(Menu.buildFromTemplate(view.items));
   tray.setToolTip(view.tooltip);
 }
 

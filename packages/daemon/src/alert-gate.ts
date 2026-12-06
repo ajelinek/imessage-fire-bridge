@@ -1,6 +1,5 @@
-// One confirmation alert at a time (F004, shared with F007's rebuild alert), lifted out of connected-apps-section.ts so
-// the revoke alerts and the rebuild alert share it: a click that would show an alert while another is open is ignored,
-// and an alert that must be shown (a failed revoke's) waits until the open one has closed.
+// One confirmation alert at a time (F007's rebuild alert): a click that would show an alert while another is open is
+// ignored.
 import type { AppOptions } from './app-options.js';
 import type { ConfirmAlert } from './menu.js';
 
@@ -16,12 +15,6 @@ export class AlertGate {
    */
   async show(alert: ConfirmAlert): Promise<number | undefined> {
     return this.openAlert === undefined ? this.showOpen(alert) : undefined;
-  }
-
-  /** Shows this alert once no other alert is open, and resolves with the index of the button chosen. */
-  async showWhenClosed(alert: ConfirmAlert): Promise<number> {
-    while (this.openAlert !== undefined) await this.openAlert.catch(() => undefined);
-    return this.showOpen(alert);
   }
 
   private async showOpen(alert: ConfirmAlert): Promise<number> {

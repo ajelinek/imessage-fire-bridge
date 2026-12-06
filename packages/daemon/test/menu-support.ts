@@ -27,7 +27,6 @@ export const NO_INTENTS: MenuIntents = {
   signIn: () => {},
   reopenSignIn: () => {},
   unlockKeychain: () => {},
-  revoke: () => {},
   rebuild: () => {},
   setRebuildSchedule: () => {},
   openCaptioning: () => {},
@@ -105,9 +104,6 @@ export const RESUMES_WHEN_LINKED = 'Rebuild unfinished: resumes when linked';
 export const RESUMING = 'Rebuild unfinished: resuming…';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
-/** The Connected Apps rows of Claude and Claude Code when each was last used within the hour (F004 specs). */
-export const CLAUDE_ROW = 'Claude — used in the last hour';
-export const CLAUDE_CODE_ROW = 'Claude Code — used in the last hour';
 /** The detail line of the Signed out menu after the bridge ends the app's sign-in. */
 export const BRIDGE_ENDED_DETAIL = 'The bridge ended this sign-in.';
 /** The menu's dates and times are formatted for en-US in UTC (F004 specs). */
@@ -172,7 +168,6 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
     signIn: () => actions.push(app.signIn()),
     reopenSignIn: () => actions.push(app.reopenSignIn()),
     unlockKeychain: () => actions.push(app.unlockKeychain()),
-    revoke: (connected) => actions.push(app.revoke(connected)),
     rebuild: () => actions.push(app.rebuild()),
     setRebuildSchedule: (schedule) => app.rebuildSchedule?.choose(schedule),
     openCaptioning: () => window?.open(),
@@ -182,18 +177,6 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
   const item = enabledItem(items, label);
   clickMenuItem(submenuItem === undefined ? item : enabledItem(Array.isArray(item.submenu) ? item.submenu : [], submenuItem));
   await Promise.all(actions);
-}
-
-/** The Connected Apps section's rows the menu shows: between its header and the next separator. */
-export function appRowsShown(app: BridgeApp): MenuLine[] {
-  const lines = menuLinesShown(app);
-  const rows = lines.slice(lines.findIndex(({ line }) => line === 'Connected Apps') + 1);
-  return rows.slice(0, rows.findIndex(({ line }) => line === '(separator)'));
-}
-
-/** An app row's submenu: "Connected <date>" (short month and day, with the year when it isn't this year), a separator, "Revoke…". */
-export function appSubmenu(connectedAt: number, now: number): MenuLine[] {
-  return [{ line: `Connected ${shortDate(connectedAt, now)}`, canBeChosen: false }, { line: '(separator)' }, { line: 'Revoke…', canBeChosen: true }];
 }
 
 /** A menu date: short month and day, with the year when it isn't `now`'s year, in the menu's pinned locale and time zone. */
@@ -206,11 +189,6 @@ export function shortDate(epochMs: number, now: number): string {
 /** A menu time (F023): the short time, in the menu's pinned locale and time zone. */
 export function shortTime(epochMs: number): string {
   return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, timeStyle: 'short' }).format(epochMs);
-}
-
-/** Resolves once the Connected Apps section's rows read `rows`, in order, failing after `timeoutMs`. */
-export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number): Promise<void> {
-  return vi.waitFor(() => expect(appRowsShown(app).map(({ line }) => line)).toEqual(rows), { timeout: timeoutMs, interval: 50 });
 }
 
 /** The Linked menu's "Pause All Sends" line (F019), with whether it is checked (selected); undefined when it shows none. */
@@ -234,15 +212,15 @@ export function statusSectionShown(app: BridgeApp): MenuLine[] {
  * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", "Open Bridge Panel…" (F017), "Run
  * Health Check…" (F027), "Pause All Sends" (F019), a separator, the status section with nothing pending or scheduled
  * and no attention line (F023; its last-synced line by pattern), a separator, the cloud-copy section while the cloud
- * copy is up to date (F007), a separator, "Connected Apps", these section rows, a separator and "Quit iMessage Fire
- * Bridge", each with whether it can be chosen; fails after `timeoutMs`.
+ * copy is up to date (F007), a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails
+ * after `timeoutMs`.
  */
-export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
+export function waitForLinkedMenu(app: BridgeApp, timeoutMs: number): Promise<void> {
   const separator = ['(separator)', undefined];
   const cloudCopy = UP_TO_DATE_LINES.map(({ line, canBeChosen }) => [line, canBeChosen]);
   const status = [[expect.stringMatching(LAST_SYNCED_LINE), false], [NOTHING_PENDING, false]];
-  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], [POPOVER_ITEM, true], [HEALTH_CHECK_ITEM, true], [PAUSE_ITEM, true], separator, ...status, separator, ...cloudCopy, separator, ['Connected Apps', false]];
-  const lines = [...header, ...sectionRows, separator, ['Quit iMessage Fire Bridge', true]];
+  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], [POPOVER_ITEM, true], [HEALTH_CHECK_ITEM, true], [PAUSE_ITEM, true], separator, ...status, separator, ...cloudCopy];
+  const lines = [...header, separator, ['Quit iMessage Fire Bridge', true]];
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }
 

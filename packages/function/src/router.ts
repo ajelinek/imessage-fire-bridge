@@ -52,8 +52,12 @@ import {
   MAX_PARTICIPANTS,
   MAX_SEND_TEXT_LENGTH,
   MAX_TEXT_LENGTH,
+  type ConnectedApp,
   type OutboxStatus,
 } from './api-contract.js';
+import { connectedApps, revokeConnectedApp } from './connected-apps.js';
+import { db } from './firebase.js';
+import { clientRef, isClientRecordId } from './oauth/clients.js';
 import { CURSOR_PATTERN, listChats, messagesSince, readThread } from './message-reads.js';
 import { searchChats, searchMessages } from './message-search.js';
 import { storeMessages, wipeCloudCopy, type Stored } from './message-store.js';
@@ -101,6 +105,10 @@ export type UpdateTrustedPersonInput = z.infer<typeof updateTrustedPersonInput>;
 export type PushMessagesResult = Stored;
 /** What sync.wipe answers: the documents this call deleted, and whether the cloud copy is empty now. */
 export type WipeResult = { deleted: number; done: boolean };
+/** What apps.list answers: the owner's connected apps, the caller marked. */
+export type ConnectedAppsResult = { apps: ConnectedApp[] };
+/** What apps.revoke answers: the revoked app's record id, and whether it was the caller's own. */
+export type RevokedApp = { revoked: string; isThisCaller: boolean };
 
 // A string within a limit in UTF-16 code units (String.length), as api-contract.ts and the app measure it: zod's max
 // counts code points, which lets a string of astral characters through at up to twice the limit.
@@ -331,6 +339,8 @@ const hasContact = ({ phone, email }: { phone?: string; email?: string }) => pho
 const trustedPersonId = z.object({ id: z.uuid() });
 const trustedPersonInput = trustedPersonFields.refine(hasContact);
 const updateTrustedPersonInput = trustedPersonFields.extend(trustedPersonId.shape).refine(hasContact);
+// A connected app, by its record id (the 64-hex SHA-256 of its client_id).
+const connectedAppId = z.object({ id: z.string().refine(isClientRecordId) });
 // A refused add or update, by its error code.
 const TRUSTED_REFUSALS: Record<TrustedPersonRefusal, TRPCError['code']> = { invalid_phone: 'BAD_REQUEST', duplicate: 'CONFLICT', full: 'PRECONDITION_FAILED' };
 
@@ -456,6 +466,16 @@ export const appRouter = t.router({
       const removed = (await removeTrustedPerson(input.id)) ?? notFound();
       logTrusted('removed', input.id, ctx);
       return removed;
+    }),
+  }),
+  // The owner's connected apps, for the Mac app's Connected Apps panel only (connected-apps.ts). A revoke signs the app
+  // out everywhere at once; an unknown id is NOT_FOUND. Its log names the revoked client and record, never a name.
+  apps: t.router({
+    list: macAppProcedure.query(async ({ ctx }): Promise<ConnectedAppsResult> => ({ apps: await connectedApps(db, ctx.clientId) })),
+    revoke: macAppProcedure.input(connectedAppId).mutation(async ({ input, ctx }): Promise<RevokedApp> => {
+      const revoked = (await revokeConnectedApp(db, input.id)) ?? notFound();
+      console.log(`connected app revoked: client=${revoked.clientId ?? '-'} record=${input.id} by=${ctx.clientId}`);
+      return { revoked: input.id, isThisCaller: clientRef(db, ctx.clientId).id === input.id };
     }),
   }),
 });

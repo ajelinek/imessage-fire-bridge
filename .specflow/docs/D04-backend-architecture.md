@@ -14,7 +14,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
 
 ### Entry and routing (`index.ts`)
 
-- **Responsibility**: Builds the Express app. Mounts the auth router, the authorization server metadata, `/authorize-complete` and the MCP endpoint. Logs one line per request. `/firebase-token` is added by F003, `/connected-apps` and `/connected-apps/revoke` by F004, and tRPC by F005/F012.
+- **Responsibility**: Builds the Express app. Mounts the auth router, the authorization server metadata, `/authorize-complete` and the MCP endpoint. Logs one line per request. `/firebase-token` is added by F003, and tRPC by F005/F012 (F004's connected-apps REST pair is now the `apps` procedures).
 - **Boundary**: Holds no business logic. It wires owners together and resolves config (`PUBLIC_URL`, `ACCESS_TOKEN_TTL_SECONDS`, the `OAUTH_SIGNING_KEY` secret).
 
 ### OAuth facade (`oauth.ts`)
@@ -48,8 +48,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
   | `/authorize-complete` | Firebase ID token in the body | `oauth.ts` |
   | `/mcp` (POST only; GET and DELETE return 405) | bearer access token, `/mcp` audience (enforced from F004) | `mcp.ts` |
   | `/firebase-token` (POST), F003 | bearer access token, base-URL audience | `index.ts` |
-  | `/connected-apps` (GET) and `/connected-apps/revoke` (POST), F004 | bearer access token, base-URL audience; the Mac app's menu only. Folded into tRPC later (F012 or a cleanup), not when the router arrives in F005 | `index.ts` |
-  | `/trpc/*`, F005/F012 | bearer access token, base-URL audience, Mac app only (F009) | `router.ts` |
+  | `/trpc/*`, F005/F012 | bearer access token, base-URL audience, Mac app only (F009). F004's connected apps are `apps.list` (query) and `apps.revoke` (mutation, `{ id }`), Mac-app-only procedures for its Connected Apps panel; a revoke answers whether it revoked the caller, and an unknown id is `NOT_FOUND` | `router.ts` |
 
 - **Hosting rewrites**: List `/.well-known/**` explicitly before `**`, because Hosting's `**` glob doesn't match dot-directories (F001). Static files in the Hosting public dir win over rewrites. Only the emulator tests' CIMD documents live there (`hosting/emulator-test/`, with the `redirected-client.json` redirect): `hosting.ignore` keeps them out of every deploy, which leaves no static files (the CLI releases an empty file set), while the Hosting emulator, which ignores `ignore`, still serves them (`test/deploy.test.ts`). The spike's CIMD document is gone.
 - **MCP protocol**: The endpoint runs on SDK v2 (`@modelcontextprotocol/server` 2.4.0), stateless. It answers the 2026-07-28 `server/discover` and the 2025-11-25 `initialize` on the first request, with no failed round trip (F002 emulator tests). Claude.ai first sends `server/discover` with `MCP-Protocol-Version: 2026-07-28`. The spike's SDK 1.32.2 rejected that with a 400, and Claude fell back to `2025-11-25`. **Proven** (F001).
@@ -62,7 +61,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
   - Bearer failures return 401 with `WWW-Authenticate` naming the resource metadata URL, which is how MCP clients find the auth server.
   - tRPC returns `UNAUTHORIZED` when there is no valid token.
   - A tool failure is a tool error result, never a transport error.
-- **Versioning**: Checked on `/firebase-token` from F003, and on the two connected-apps calls from F004, through a reusable helper that tRPC middleware adopts later (F005/F012). The daemon sends `apiVersion`, and the function rejects an incompatible daemon with an "update the app or redeploy" error.
+- **Versioning**: Checked on `/firebase-token` from F003, and on every `/trpc` call (F005/F012), through one reusable helper. The daemon sends `apiVersion`, and the function rejects an incompatible daemon with an "update the app or redeploy" error.
 
 ## 3. Data Access & Rule Enforcement
 
@@ -114,7 +113,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
     | Refresh token | 30 days, rotated on every refresh |
 
   - Old refresh tokens aren't stored, so one stays valid until it expires, unless its client is revoked (F004: revoking bumps `tokenVersion`, which every token carries).
-  - Audience is enforced on both resource bearers: `/mcp` requires `/mcp`, and `/firebase-token` and the connected-apps calls require the base URL (F004). Any owner-approved client may still ask for the base-URL audience (see Open Questions).
+  - Audience is enforced on both resource bearers: `/mcp` requires `/mcp`, and `/firebase-token` and `/trpc` require the base URL (F004). Any owner-approved client may still ask for the base-URL audience (see Open Questions).
 - **Client registration**:
   - **CIMD**: this is what Claude.ai uses (client ID `https://claude.ai/oauth/mcp-oauth-client-metadata`). The function fetches the document over HTTPS only, refuses redirects, caps it at 16 KiB, times out after 5 s, and requires the document's `client_id` to equal the URL. A CIMD client is recorded in `oauthClients` only after the owner approves it, at its first code exchange, because `/authorize` is unauthenticated and strangers must not be able to grow the collection.
   - **DCR**: used by the daemon and other clients. Clients can be public (`none`) or confidential. Secrets never expire; the SDK default is 30 days. A secret is stored only as a SHA-256 hash; the client sees it once, in the registration reply, and the token endpoint hashes the secret it presents.
@@ -169,7 +168,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
   - These lines are how a client's registration path and protocol version are identified. Cloud Logging query: `gcloud logging read 'resource.labels.service_name="api" AND textPayload:("oauth" OR "http ")' --project <project> --limit 50 --format='value(timestamp,textPayload)'`
 - **Recovery**:
   - Lost access: re-add the owner user in the console (sign-up stays off), run `pnpm run deploy` again to pin the new UID, then sign in with Google.
-  - Revoking one client: choose Revoke on it in the Mac app's menu (F004). That increments its `tokenVersion` and sets `revokedAt`. Only a fresh consent-page sign-in brings it back. The F001 spike's `revoked` flag is retired.
+  - Revoking one client: choose Revoke… on it in the Mac app's Connected Apps panel (F004, `apps.revoke`). That increments its `tokenVersion` and sets `revokedAt`. Only a fresh consent-page sign-in brings it back. The F001 spike's `revoked` flag is retired.
   - Revoking everything: disable the user, or rotate the signing key.
   - Old `oauthCodes` markers and unused self-registrations expire under the Firestore TTL policies the deploy sets.
 - **Testing**:

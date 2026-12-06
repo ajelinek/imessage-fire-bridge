@@ -30,7 +30,6 @@ import {
   HEALTH_CHECK_ITEM,
   LINKED_HOST,
   linkOwner,
-  LIST_WAIT_MS,
   menuIconShown,
   menuLinesShown,
   menuShown,
@@ -42,7 +41,6 @@ import {
   statusSectionShown,
   SYNC_ERROR_LINE,
   syncedWithinBudget,
-  THIS_MAC_ROW,
   UP_TO_DATE_LINES,
   waitForMenuLines,
   withLaunchedApp,
@@ -76,13 +74,12 @@ test('the Linked menu shows when sync last confirmed and nothing pending, after 
 
     // Then the Linked menu reads "Linked", "Bridge: <host>", "Open Bridge Panel…", "Run Health Check…" (F027), "Pause
     // All Sends", a separator, the last-synced line (the time of the last confirmed pass) and the counts line, neither of
-    // which can be chosen, then the cloud-copy section and Connected Apps as before (its rows include earlier tests'
-    // Macs), and Quit last.
+    // which can be chosen, then the cloud-copy section as before, and Quit last.
     const separator = { line: '(separator)' };
     await vi.waitFor(
       () => {
         const lines = menuLinesShown(app);
-        expect(lines.slice(0, lines.findIndex(({ line }) => line === 'Connected Apps') + 1)).toEqual([
+        expect(lines.slice(0, -2)).toEqual([
           { line: 'Linked', canBeChosen: false },
           { line: `Bridge: ${LINKED_HOST}`, canBeChosen: false },
           { line: POPOVER_ITEM, canBeChosen: true },
@@ -93,12 +90,10 @@ test('the Linked menu shows when sync last confirmed and nothing pending, after 
           { line: NOTHING_PENDING, canBeChosen: false },
           separator,
           ...UP_TO_DATE_LINES,
-          separator,
-          { line: 'Connected Apps', canBeChosen: false },
         ]);
-        expect(lines.slice(-3).map(({ line }) => line)).toEqual([THIS_MAC_ROW, '(separator)', 'Quit iMessage Fire Bridge']);
+        expect(lines.slice(-2).map(({ line }) => line)).toEqual(['(separator)', 'Quit iMessage Fire Bridge']);
       },
-      { timeout: LIST_WAIT_MS },
+      { timeout: FOLLOW_MS },
     );
     // And the icon is solid, and the tooltip as before.
     expect([menuIconShown(app), menuShown(app).tooltip]).toEqual(['solid', LINKED_TOOLTIP]);

@@ -1,5 +1,5 @@
-// The owner's connected apps (F004), as the Mac app's menu lists them: every `oauthClients` record of a finished,
-// unrevoked sign-in used within the refresh-token lifetime. Only the ConnectedApp fields leave the bridge, never a
+// The owner's connected apps (F004), as the Mac app's Connected Apps panel lists them (apps.list): every
+// `oauthClients` record of a finished, unrevoked sign-in used within the refresh-token lifetime. Only the ConnectedApp fields leave the bridge, never a
 // client's registration, secret hash, redirect URIs or identity URL. The collection is single-owner and small, so
 // it is read whole and filtered here, with no index. Revoking one signs it out of the bridge everywhere at once. F021:
 // the send history (and the pending-sends list) names the app that requested each send (requestingApps) by the same

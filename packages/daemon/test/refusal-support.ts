@@ -4,7 +4,7 @@
 // sync-call-record.ts, which is near its size limit.
 import { expect } from 'vitest';
 import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS } from '../../function/src/api-contract.js';
-import { clientRecordId, connectWith, expectNotSignedIn, expectSignedOutBearer, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestRevoke } from '../../function/test/support.js';
+import { clientRecordId, connectWith, expectNotSignedIn, expectSignedOutBearer, longLivedCopy, ownerIdToken, PUBLIC_BASE_URL, requestTrpc } from '../../function/test/support.js';
 import { TEST_TOKEN_LIFETIME_S, type SyncCredential } from './sync-call-record.js';
 
 /** Another app signed in for the bridge's public address: its client id, and its access token re-signed to outlast the scenario. */
@@ -70,8 +70,8 @@ export async function otherAppBeforeLink(): Promise<OtherApp> {
   return { clientId: other.clientId, accessToken: await longLivedCopy(other.tokens.access_token, TEST_TOKEN_LIFETIME_S) };
 }
 
-/** The access token of an app the owner revoked: the other app's, once the owner revoked it as the Mac app's menu does (with the app's test token). */
+/** The access token of an app the owner revoked: the other app's, once the owner revoked it as the Connected Apps panel does (with the app's test token). */
 async function revokedAppToken(appToken: string, other: OtherApp): Promise<string> {
-  expect((await requestRevoke(appToken, clientRecordId(other.clientId))).status).toBe(200);
+  expect((await requestTrpc(appToken, 'apps.revoke', { id: clientRecordId(other.clientId) })).status).toBe(200);
   return other.accessToken;
 }

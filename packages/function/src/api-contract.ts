@@ -29,7 +29,7 @@
 export const API_VERSION = 18;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
-// How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API
+// How the bridge refuses an app call (/firebase-token, /trpc) whose API
 // version is not the bridge's, and the app recognizes it.
 export const INCOMPATIBLE_API_VERSION_STATUS = 409;
 export const INCOMPATIBLE_API_VERSION_ERROR = 'incompatible_api_version';
@@ -229,7 +229,7 @@ export function compareApiVersions(appVersion: number, bridgeVersion: number): A
   return appVersion < bridgeVersion ? 'update-app' : 'redeploy-bridge';
 }
 
-/** One app the owner has connected, as GET /connected-apps lists it (F004): times are epoch milliseconds. */
+/** One app the owner has connected, as apps.list lists it: times are epoch milliseconds. */
 export type ConnectedApp = {
   /** The app's opaque record id: the 64-hex SHA-256 of its client_id. */
   id: string;

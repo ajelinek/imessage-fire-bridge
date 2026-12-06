@@ -22,7 +22,6 @@ import {
   PUBLIC_BASE_URL,
   refresh,
   registerClient,
-  requestConnectedApps,
   requestFirebaseToken,
   requestTrpc,
   restoreEmulatorOwner,
@@ -41,7 +40,6 @@ type BaseUrlCall = { call: string; send: (accessToken: string) => Promise<Respon
 const BASE_URL_CALLS: BaseUrlCall[] = [
   { call: 'a tRPC read (/trpc)', send: trpcListChats },
   { call: 'the Firebase sign-in exchange (/firebase-token)', send: requestFirebaseToken },
-  { call: 'the connected-apps list (/connected-apps)', send: (accessToken) => requestConnectedApps(accessToken) },
 ];
 
 test("the consent page for a base-URL sign-in warns that the app will act as the owner's Mac app; a connector's does not @TS007 @happyPath", async () => {
