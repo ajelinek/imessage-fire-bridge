@@ -3,10 +3,10 @@
 // pinned to the workspace's resolved versions), plus a pnpm-workspace.yaml carrying the workspace's
 // ignored builds so Cloud Build's pnpm installs the same tree. Run after `pnpm build` (root `pnpm run package`).
 // The directory is gitignored and rebuilt every run; its .env*/.secret* files (emulator-env.mjs and the
-// deploy write them) are carried over so params and the emulator signing key survive a rebuild.
+// deploy write them, through updateKeys) are carried over so params and the emulator signing key survive a rebuild.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isCliEntry } from './cli-entry.mjs';
 
@@ -27,6 +27,29 @@ function packageFunction() {
 }
 
 if (isCliEntry(import.meta.url)) packageFunction();
+
+/**
+ * Updates one KEY=value config file in the generated source (name: e.g. `.env.local`): `defaults` fill only missing keys,
+ * `forced` always win. Writes (mode 600) and logs the changed keys under `label` only when something changed; never
+ * logs values.
+ */
+export function updateKeys(name, { defaults = {}, forced = {}, label }) {
+  const path = join(DEPLOY_DIR, name);
+  const current = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  const lines = current.split('\n').filter((line) => line !== '');
+  const kept = lines.filter((line) => !Object.hasOwn(forced, keyOf(line)));
+  const present = new Set(kept.map(keyOf));
+  const added = { ...Object.fromEntries(Object.entries(defaults).filter(([key]) => !present.has(key))), ...forced };
+  const changed = Object.keys(added).filter((key) => !lines.includes(`${key}=${added[key]}`));
+  if (changed.length === 0) return;
+  const next = [...kept, ...Object.entries(added).map(([key, value]) => `${key}=${value}`)];
+  writeFileSync(path, `${next.join('\n')}\n`, { mode: 0o600 });
+  console.log(`${label}: set ${changed.join(', ')} in ${relative(REPO_ROOT, path)}`);
+}
+
+function keyOf(line) {
+  return line.split('=', 1)[0];
+}
 
 function readConfigFiles() {
   if (!existsSync(DEPLOY_DIR)) return [];

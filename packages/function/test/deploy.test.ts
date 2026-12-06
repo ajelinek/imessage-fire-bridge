@@ -2,8 +2,9 @@
 // publishes (firebase.json), the deploy declares the expiry, cleanup, sign-up and artifact policies that
 // keep cost bounded, and a sign-in on the emulator leaves only records those expiry policies cover.
 // F003 TSM005: the same configuration serves the Mac app's /firebase-token and its outbox read, and the deploy
-// grants the runtime service account the Token Creator role it signs those sign-ins with.
-// The deploy itself, real TTL deletion, the real Auth setting and the real grant are manual prod checks (docs/SETUP.md step 9).
+// runs the function as a dedicated service account with only the roles it needs (Token Creator signs those sign-ins).
+// The deploy also turns sign-up off before publishing and pins the owner's UID it looks up.
+// The deploy itself, real TTL deletion, the real Auth setting and the real grants are manual prod checks (docs/SETUP.md step 9).
 // Hardening (D02 section 5): a deploy publishes none of the emulator suite's Hosting fixtures (firebase.json's
 // hosting.ignore, which only the deploy applies), while the Hosting emulator still serves them.
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,7 @@ import { join, matchesGlob, relative } from 'node:path';
 import { doc, getDoc } from 'firebase/firestore';
 import { assert, expect, onTestFinished, test } from 'vitest';
 import { DEPLOY_POLICIES } from '../scripts/deploy-policies.mjs';
-import { authConfigRequest, deployCommands, resolveProjectId } from '../scripts/deploy.mjs';
+import { authConfigRequest, deployCommands, ownerLookupRequest, ownerUidOf, resolveProjectId } from '../scripts/deploy.mjs';
 import { DEPLOY_DIR, REPO_ROOT } from '../scripts/package.mjs';
 import { PROJECT_ID } from '../src/web-config.js';
 import {
@@ -38,8 +39,6 @@ const REGISTRATION_TTL_MS = 24 * 60 * 60 * 1000;
 const CLOCK_TOLERANCE_MS = 60_000;
 // The marker outlives its code by this much (src/oauth.ts), so a replay is still caught until the code expires.
 const MARKER_GRACE_MS = 60_000;
-// Any project number: the plan only names the runtime service account it derives from it.
-const PROJECT_NUMBER = '123456789012';
 
 type FirebaseConfig = {
   functions: { source: string }[];
@@ -53,7 +52,7 @@ test(
   async () => {
     // Given the shared workspace is built; when the emulator suite is started from the deploy configuration.
     expectEmulatorsRunDeployConfiguration();
-    const commands = deployCommands(PROJECT_ID, PROJECT_NUMBER);
+    const commands = deployCommands(PROJECT_ID);
 
     // Then the deploy configuration applies an expiry policy to single-use sign-in code markers.
     // And applies a cleanup policy to unused self-registrations.
@@ -70,6 +69,15 @@ test(
     const signUp = authConfigRequest(PROJECT_ID);
     expect(signUp.url.searchParams.get('updateMask')).toBe('client.permissions.disabledUserSignup');
     expect(signUp.body).toEqual({ client: { permissions: { disabledUserSignup: true } } });
+
+    // And pins the owner: it lists the project's Auth users (at most two) and takes the only one's UID.
+    const lookup = ownerLookupRequest(PROJECT_ID);
+    expect(lookup.method).toBe('GET');
+    expect(lookup.url.href).toBe(`https://identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}/accounts:batchGet?maxResults=2`);
+    expect(ownerUidOf([{ localId: 'owner-uid' }])).toBe('owner-uid');
+    // And stops when there is no user or more than one (the Identity Toolkit leaves `users` out when there are none).
+    expect(() => ownerUidOf(undefined)).toThrow('no users');
+    expect(() => ownerUidOf([{ localId: 'owner-uid' }, { localId: 'other-uid' }])).toThrow('more than one user');
 
     // When a client registers itself.
     const registeredAt = Date.now();
@@ -99,7 +107,7 @@ test(
 );
 
 test(
-  "the deploy configuration serves the Mac app's link, and the deploy grants the Token Creator role it needs @TS010 @happyPath",
+  "the deploy configuration serves the Mac app's link, and the deploy runs it as a dedicated account with only the roles it needs @TS010 @happyPath",
   async () => {
     // Given the shared workspace is built, and the owner's account exists and is enabled.
     const idToken = await ownerIdToken();
@@ -125,24 +133,33 @@ test(
     }
 
     // When the deploy command plan is inspected.
-    const commands = deployCommands(PROJECT_ID, PROJECT_NUMBER);
+    const commands = deployCommands(PROJECT_ID);
 
-    // Then it grants the function's runtime service account (2nd gen runs as the default compute account) the
-    // Token Creator role on itself, once, alongside the F002 publish and policy steps.
-    const runtimeAccount = `${PROJECT_NUMBER}-compute@developer.gserviceaccount.com`;
+    // Then it grants the service account the function runs as (src/index.ts) exactly four roles: Firestore, reading
+    // users, the signing secret, and Token Creator on itself, each once, alongside the F002 publish and policy steps.
+    const { accountId, secret } = functionRuntimeSettings();
+    const runtimeAccount = `${accountId}@${PROJECT_ID}.iam.gserviceaccount.com`;
+    const member = `--member=serviceAccount:${runtimeAccount}`;
     const grants = commands.filter((command) => command.includes('add-iam-policy-binding'));
     expect(grants).toEqual([
+      ['gcloud', 'projects', 'add-iam-policy-binding', PROJECT_ID, member, '--role=roles/datastore.user', '--condition=None'],
+      ['gcloud', 'projects', 'add-iam-policy-binding', PROJECT_ID, member, '--role=roles/firebaseauth.viewer', '--condition=None'],
+      ['gcloud', 'secrets', 'add-iam-policy-binding', secret, member, '--role=roles/secretmanager.secretAccessor', `--project=${PROJECT_ID}`],
       [
-        ...['gcloud', 'iam', 'service-accounts', 'add-iam-policy-binding', runtimeAccount],
-        ...[`--member=serviceAccount:${runtimeAccount}`, '--role=roles/iam.serviceAccountTokenCreator', `--project=${PROJECT_ID}`],
+        ...['gcloud', 'iam', 'service-accounts', 'add-iam-policy-binding', runtimeAccount, member],
+        ...['--role=roles/iam.serviceAccountTokenCreator', `--project=${PROJECT_ID}`],
       ],
     ]);
+    // And the grants come before the publish, so the function has its account and roles when it first serves.
+    const publish = commands.findIndex((command) => command[0] === 'firebase' && command[1] === 'deploy');
+    expect(Math.max(...grants.map((grant) => commands.indexOf(grant)))).toBeLessThan(publish);
+    expect(commands.flat().join(' ')).not.toContain('compute@developer.gserviceaccount.com');
     expect(commands).toContainEqual(expect.arrayContaining(['gcloud', 'firestore', 'ttls', 'update', '--enable-ttl']));
     expect(commands).toContainEqual(expect.arrayContaining(['firebase', 'functions:artifacts:setpolicy']));
 
-    // And the grant is an add-binding (no set-policy, no condition), so a second run plans and leaves the same binding.
+    // And the grants are add-bindings (no set-policy, no condition), so a second run plans and leaves the same bindings.
     expect(commands.flat()).not.toContain('set-iam-policy');
-    expect(deployCommands(PROJECT_ID, PROJECT_NUMBER)).toEqual(commands);
+    expect(deployCommands(PROJECT_ID)).toEqual(commands);
   },
 );
 
@@ -184,7 +201,16 @@ function expectEmulatorsRunDeployConfiguration(): void {
     ['/.well-known/**', 'api'],
     ['**', 'api'],
   ]);
-  expect(deployCommands(PROJECT_ID, PROJECT_NUMBER)).toContainEqual(['firebase', 'deploy', '--only', 'functions,firestore:rules,hosting', '--project', PROJECT_ID]);
+  expect(deployCommands(PROJECT_ID)).toContainEqual(['firebase', 'deploy', '--only', 'functions,firestore:rules,hosting', '--project', PROJECT_ID]);
+}
+
+// The runtime service account id (before its trailing '@') and the signing secret, as src/index.ts declares them.
+function functionRuntimeSettings(): { accountId: string; secret: string } {
+  const source = readFileSync(join(REPO_ROOT, 'packages/function/src/index.ts'), 'utf8');
+  const accountId = source.match(/serviceAccount: '([\w-]+)@'/)?.[1];
+  const secret = source.match(/defineSecret\('(\w+)'\)/)?.[1];
+  assert(accountId && secret, 'src/index.ts names a runtime service account and the signing secret');
+  return { accountId, secret };
 }
 
 function firebaseConfig(): FirebaseConfig {

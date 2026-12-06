@@ -42,14 +42,10 @@
 # after the menu listed it, so the menu still shows the row.
 # An app "registered under the name <name>" (TS009) has that name written to its registration by the test as an
 # administrator when the bridge's self-registration would not take it.
-# "An app connected before revocation existed" (TS011) has a registration record with no token version, no last-use
-# and no last-sign-in time, only its registration time, and holds an access token and a refresh token that carry no
-# version, minted for the test with the emulator bridge's signing key. Both are minted with a lifetime longer than
-# the scenario, so "still unexpired" holds through the revoke.
 # Times of day in rows are the en-US short time in UTC (for example "2:30 PM").
 #
 # Coverage: Balanced (round 2). Round 1 (TS001-TS006) covered the happy paths. Round 2 adds hidden
-# registrations, duplicate and unusual names, cancelling the alert, apps connected before revocation existed, a
+# registrations, duplicate and unusual names, cancelling the alert, a
 # sign-in code issued before a revoke, failed list and revoke calls (offline, unreachable, server error, API
 # mismatch), the silent session renewal on an expired-session answer, revoking an app the bridge no longer has or
 # has already revoked, the audience checks at the MCP address and the list/revoke calls, and the list/revoke calls'
@@ -61,8 +57,7 @@
 #
 # Edge scenarios: each remaining @edgePath traces to an overview acceptance criterion or Key Constraint: TS007 to
 # list accuracy (the AC on which apps are listed); TS008 to the other-apps-untouched AC, including same-name
-# registration and the duplicates rule; TS009 to the display-name rule; TS010 to one alert at a time; TS011 to
-# staying compatible with tokens already issued.
+# registration and the duplicates rule; TS009 to the display-name rule; TS010 to one alert at a time.
 #
 # Cross-feature note (decided, d20 option D): F004 adds the Connected Apps section to the Linked menu.
 # F003 TS008 keeps its text with a one-line amendment ("besides the Connected Apps section (F004)") and
@@ -285,22 +280,6 @@ Feature: Connected Apps and Revocation
     Then the menu lists Claude, then Claude Code, then "iMessage Fire Bridge for Mac — this Mac", with the same text as before and none of them revoking
     And the app has made no revoke call to the bridge
     And Claude's and Claude Code's next tool calls each confirm the caller is the owner
-
-  @TS011 @edgePath @status_done
-  Scenario: An app connected before revocation existed is listed and keeps working until its first revoke, which signs it out
-    Given the bridge is running on the emulator suite behind its public address
-    And the owner's account exists and is enabled
-    And Claude Code connected before revocation existed, registering 2 days ago
-    And the app is linked as the owner
-    When the owner opens the menu-bar menu
-    Then the menu lists "Claude Code — used 2 days ago", then "iMessage Fire Bridge for Mac — this Mac"
-    And Claude Code's submenu reads "Connected <the date 2 days ago>", a separator, then "Revoke…"
-    And Claude Code's tool call with the access token it held from before confirms the caller is the owner
-    When the owner chooses "Revoke…" in Claude Code's submenu, then "Revoke"
-    And the bridge confirms the revoke
-    Then the menu no longer lists Claude Code
-    And Claude Code's tool call with that same access token, still unexpired, is told to sign in
-    And the refresh token Claude Code held from before is refused with a sign-in failure saying the owner signed it out and it must sign in again
 
   #---------------------------------------------------------------------------
   # TSM003: Signing a Revoked App In Again

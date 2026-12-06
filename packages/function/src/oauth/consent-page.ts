@@ -1,5 +1,6 @@
-// The /authorize consent page: shows the requesting app's self-chosen name and the host it returns to
-// before the owner signs in with Google (D04 section 4, D05). Client name and host are rendered
+// The /authorize consent page: shows the requesting app's self-chosen name, the origin (scheme and host) it returns to
+// and, for a published identity (CIMD), the host that publishes it, before the owner signs in with Google (D04 section 4,
+// D05). Client name, origin and host are rendered
 // HTML-escaped; the script's data is JSON with '<' escaped, so neither can inject markup. F009: a sign-in for the
 // bridge's base URL makes the app the owner's Mac app, so its page warns what that allows and that it signs any other
 // Mac app out. The page takes its web config from its Hosting site's /__/firebase/init.json (a reserved URL Hosting
@@ -7,8 +8,11 @@
 import { FIREBASE_CDN_VERSION } from '../web-config.js';
 import { isFunctionsEmulator } from './clients.js';
 
-/** `macApp`: the sign-in is for the bridge's base URL, so the app becomes the owner's Mac app. */
-export type ConsentPageInput = { pending: string; clientName: string | undefined; redirectUri: string; macApp: boolean };
+/**
+ * `macApp`: the sign-in is for the bridge's base URL, so the app becomes the owner's Mac app. `identityUrl`: a CIMD
+ * client's published identity URL (its client_id), absent for a self-registered client.
+ */
+export type ConsentPageInput = { pending: string; clientName: string | undefined; redirectUri: string; macApp: boolean; identityUrl?: string };
 
 /** Sent with the page: the consent page must never be framed (clickjacking). */
 export const CONSENT_PAGE_HEADERS = { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' } as const;
@@ -17,6 +21,7 @@ const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const HOST_NOTE = 'Your approval is sent only to this address.';
 const LOOPBACK_HOST_NOTE = 'An app running on this computer.';
+const PUBLISHER_NOTE = "The app's identity is published on this site.";
 const MAC_APP_WARNING =
   '<p class="check mac-app" id="mac-app"><b>This app will act as your Mac app.</b> It can write, change and delete the copy of your messages the bridge keeps, and it receives the texts you send from other apps. Any other Mac app will be signed out.</p>';
 // What the page shows when the bridge refuses the sign-in (these statuses) or Google sign-in refuses a
@@ -45,6 +50,10 @@ export function consentPage(input: ConsentPageInput): string {
     ? `<span class="client" id="client">${escapeHtml(clientName)}</span>`
     : '<span class="client missing" id="client">(no name given)</span>';
   const hostNote = LOOPBACK_HOSTNAMES.has(returnUrl.hostname) ? LOOPBACK_HOST_NOTE : HOST_NOTE;
+  // By hand: URL.origin is 'null' for custom schemes such as claudeai://. A hostless private-use URI
+  // (com.example.app:/cb) shows its scheme and path instead.
+  const returnOrigin = returnUrl.host ? `${returnUrl.protocol}//${returnUrl.host}` : `${returnUrl.protocol}${returnUrl.pathname}`;
+  const publisherRow = input.identityUrl === undefined ? '' : publisherMarkup(new URL(input.identityUrl).host);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Approve sign-in · iMessage Fire Bridge</title>
@@ -54,8 +63,8 @@ export function consentPage(input: ConsentPageInput): string {
 <h1>Connect an app to your messages?</h1>
 <p class="lede">An app wants to read, search, and send your iMessages and texts. Check the address below before you sign in.</p>
 <dl>
-<div class="row row-host"><dt>Returns to</dt><dd><code id="host">${escapeHtml(returnUrl.host)}</code><span class="note">${hostNote}</span></dd></div>
-<div class="row"><dt>Calls itself</dt><dd>“${clientMarkup}”<span class="note">The app chose this name. It isn't verified.</span></dd></div>
+<div class="row row-host"><dt>Returns to</dt><dd><code id="host">${escapeHtml(returnOrigin)}</code><span class="note">${hostNote}</span></dd></div>
+${publisherRow}<div class="row"><dt>Calls itself</dt><dd>“${clientMarkup}”<span class="note">The app chose this name. It isn't verified.</span></dd></div>
 <div class="row"><dt>Can</dt><dd>Read and search your message history, and send or schedule texts as you.</dd></div>
 <div class="row"><dt>Who can approve</dt><dd>Only the bridge owner's Google account.</dd></div>
 </dl>
@@ -66,6 +75,11 @@ ${input.macApp ? MAC_APP_WARNING : ''}
 </main>
 <script type="module">const data = ${pageData(input.pending)};${SCRIPT}</script>
 </body></html>`;
+}
+
+// The 'Published by' row for a client with a published identity: the host serving it, escaped.
+function publisherMarkup(host: string): string {
+  return `<div class="row"><dt>Published by</dt><dd><code id="publisher">${escapeHtml(host)}</code><span class="note">${PUBLISHER_NOTE}</span></dd></div>\n`;
 }
 
 function pageData(pending: string): string {

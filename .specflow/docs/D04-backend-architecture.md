@@ -90,12 +90,13 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
   - The discovery, registration, authorize and token endpoints are public, as OAuth requires.
   - Everything that touches data needs a bearer access token issued by this function.
   - Firestore is reachable by clients only through Security Rules (read-only, outbox only).
-- **Owner lock**: The lock is the Firebase Auth project itself, not a UID check (owner decision, 2026-11-29). It replaces D02's "accepts only the owner's Firebase UID".
-  - **How it works**: Client sign-up is disabled (`client.permissions.disabledUserSignup`). The owner's user is created by an admin with the owner's Google email. When the owner signs in with Google, Firebase attaches the Google identity to that same user and drops the throwaway password. **Proven** (F001).
-  - **What the function accepts**: any signed-in user, because no second user can exist.
+- **Owner lock**: The owner's UID is pinned, and the Firebase Auth project can hold no second user (owner decision, 2026-11-29; UID pin added 2026-12-06).
+  - **How it works**: The owner's user is created by an admin with the owner's Google email. When the owner signs in with Google, Firebase attaches the Google identity to that same user and drops the throwaway password. **Proven** (F001). After that first sign-in the owner disables the Email/Password provider. The deploy turns client sign-up off (`client.permissions.disabledUserSignup`) before it publishes, then looks up the project's only Auth user and writes its UID as the `OWNER_UID` param.
+  - **What the function accepts**: only `OWNER_UID`. At consent the ID token must also come from Google sign-in (`firebase.sign_in_provider` is `google.com`); anything else gets 403 `not_owner` and no code. Every refresh and every bearer call (`/mcp`, `/firebase-token`, connected apps, `/trpc`) refuses a token whose `sub` isn't `OWNER_UID`.
   - **Invariants this depends on**:
     - Never mint a custom token for any UID except the caller's, or it would create a second user. F000's `intruderToken` was removed for this reason.
-    - Never re-enable sign-up. That would open the bridge to any Google account.
+    - Never re-enable sign-up. A second account still couldn't sign in, but it would no longer stop at the Auth project.
+    - `OWNER_UID` must name the current owner. A re-created owner has a new UID, so the deploy has to run again (Recovery, section 5).
     - `verifyIdToken(…, checkRevoked: true)` at authorize time rejects disabled users.
     - Every refresh checks that the user still exists and isn't disabled.
   - **Cutting off access**: disabling or deleting the user stops every client within one access-token lifetime. Deleting the user also locks the owner out until a user is added again.
@@ -120,10 +121,12 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
   - **Self-registration cap**: at most 20 DCR registrations may wait unused for their first sign-in. Each carries an `expireAt` 24 h ahead, which Firestore TTL enforces, and the first code exchange clears it. A registration over the cap is refused. The count and the write are not one transaction, so concurrent registrations can overshoot slightly.
   - **Client authentication**: the SDK token handler only reads `client_secret_post`. `index.ts` maps `client_secret_basic` onto it.
   - **Redirect URIs**: must match exactly. A loopback address may use any port (RFC 8252).
-- **Consent page**: `/authorize` shows the requesting client's name and the host it will return to, so a phishing app registered through DCR is visible before the owner signs in. Dynamic values are embedded as JSON and set with `textContent`. The Google popup uses the default `authDomain` (`<project>.firebaseapp.com`). `<project>.web.app` is an authorized domain by default.
+- **Consent page**: `/authorize` shows the requesting client's name and the full origin it will return to (scheme and host, or scheme and path for a private-use URI with no host), so a phishing app registered through DCR is visible before the owner signs in. For a CIMD client it also shows a **Published by** row with the host serving its identity document. The client name, return origin and publisher host are rendered on the server through `escapeHtml`; only the pending request and the page settings ride in the JSON script data. The Google popup uses the default `authDomain` (`<project>.firebaseapp.com`). `<project>.web.app` is an authorized domain by default.
 - **Daemon credential**:
   - The daemon is an OAuth public client using PKCE and a loopback redirect. Its refresh token lives in the macOS Keychain.
-  - It trades an access token at `/firebase-token` for a custom token carrying `{ owner: true }`, minted for its own UID. That claim is what the Security Rules check. The endpoint is built in F003.
+  - It trades an access token at `/firebase-token` for a custom token minted for its own UID, carrying `{ owner: true, app, ver }`: `app` is its `oauthClients` record id and `ver` that record's token version. The endpoint is built in F003.
+  - The Security Rules let the session read the outbox only while `owner` is true and the record named by `app` is the Mac app (`macApp`) with a `tokenVersion` (default 1) equal to `ver`. Revoking the Mac app or signing in another app as the Mac app ends the old session.
+  - The rules run on each read. On the emulator, an open outbox listener isn't cut when the record changes: it gets permission-denied on the next outbox change, and every new read is denied at once. An idle listener keeps the snapshot it already had until the outbox changes (D02 open items).
   - Proven end to end, including a second start with no browser and a refresh (F001).
 - **Input protection**:
   - Inbound message content is untrusted (D02 safeguards).
@@ -131,22 +134,30 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
   - Rate limiting is off. The SDK's limiter is per-instance memory, which means nothing on a scale-to-zero function. The registration cap and TTL policies hold cost instead.
 - **Secrets and sensitive data**:
   - No service-account keys anywhere.
-  - Function secrets live in Secret Manager. The deploy grants the runtime service account access to `OAUTH_SIGNING_KEY`. `pnpm run deploy` also grants it the Token Creator role on itself, which lets it mint custom tokens for `/firebase-token`.
+  - Function secrets live in Secret Manager.
+  - The function runs as its own service account, `imessage-bridge@<project>.iam.gserviceaccount.com` (`serviceAccount: 'imessage-bridge@'` in `index.ts`), not the default compute account. `pnpm run deploy` creates it if missing and grants it only these roles, all with add-binding:
+    - `roles/datastore.user` on the project: Firestore.
+    - `roles/firebaseauth.viewer` on the project: Admin `getUser`, used by refresh and `verifyIdToken(checkRevoked)`.
+    - `roles/secretmanager.secretAccessor` on `OAUTH_SIGNING_KEY`.
+    - `roles/iam.serviceAccountTokenCreator` on itself: `createCustomToken` signs through `signBlob` for `/firebase-token`.
+  - It needs no logging role: Cloud Run collects stdout and stderr without one.
   - Logs carry paths, status, latency, user agent, client ID, JSON-RPC method and protocol version. They never carry message bodies, handles, tokens or secrets.
 
 ## 5. Operations
 
 - **Config**:
-  - Params live in `.env.<project>` inside the generated `dist/function`: `PUBLIC_URL` and `ACCESS_TOKEN_TTL_SECONDS` (default 3600). The deploy writes `PUBLIC_URL=https://<project>.web.app` once if the file is missing, and packaging keeps the file across rebuilds.
+  - Params live in `.env.<project>` inside the generated `dist/function`: `PUBLIC_URL`, `OWNER_UID` and `ACCESS_TOKEN_TTL_SECONDS` (default 3600). The deploy adds `PUBLIC_URL=https://<project>.web.app` if it is missing and writes `OWNER_UID` on every run. Packaging keeps the file across rebuilds.
   - The secret is `OAUTH_SIGNING_KEY`, set with `firebase functions:secrets:set … --data-file=-`.
-  - There is no owner param.
+  - The emulator's `OWNER_UID` is the test suite's fixed owner (`scripts/emulator-env.mjs`).
 - **Deploy**: `pnpm run deploy [--project <id>]` (the default project is `.firebaserc`'s). Needs the `firebase` and `gcloud` CLIs signed in to the project. Every step is idempotent, so it is safe to re-run.
   - **Package**: `firebase.json`'s predeploy runs `pnpm run package`, which builds the workspace and writes the function's production tree (build output, production `node_modules`, a lockfile pinned to the workspace's versions, and a `pnpm-workspace.yaml` with the ignored builds) into `dist/function`. That directory is gitignored and rebuilt every run.
-  - **Publish**: `firebase deploy --only functions,firestore:rules,hosting`.
-  - **Policies** (`packages/function/scripts/deploy-policies.mjs`), applied after the publish:
-    - Firestore TTL on `expireAt` for `oauthCodes` and `oauthClients`, set with `gcloud`.
-    - Auth sign-up disabled (`disabledUserSignup`), through the Identity Toolkit admin API.
-    - A 1-day container-image cleanup policy, to keep the container registry inside the $5 target.
+  - **Order**, so nothing goes live before its lock:
+    1. Auth sign-up disabled (`disabledUserSignup`, from `deploy-policies.mjs`), through the Identity Toolkit admin API.
+    2. Owner lookup: Identity Toolkit `accounts:batchGet` (at most two users). Exactly one user's UID becomes `OWNER_UID`; zero or more than one stops the deploy.
+    3. The runtime service account, created if missing, and its four role grants (section 4).
+    4. **Publish**: `firebase deploy --only functions,firestore:rules,hosting`.
+    5. Firestore TTL on `expireAt` for `oauthCodes` and `oauthClients`, set with `gcloud`.
+    6. A 1-day container-image cleanup policy, to keep the container registry inside the $5 target.
   - Firestore indexes are left out of the deploy. Text-search indexes are managed with `gcloud`, because the CLI returns a 409 trying to recreate the search index.
   - **Cloud Build needs**:
     - `packageManager: pnpm@10.x` pinned (the root `package.json` pins 10.33.0). The buildpack otherwise installs the newest pnpm (11.x), which rejects lockfile entries newer than its minimum release age and fails on unapproved build scripts.
@@ -155,7 +166,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
   - One `http …` log line per request, plus `oauth …` events: DCR, CIMD fetch, authorize, code issued, token issued (code or refresh), client-auth method, and client revoked (F004; it names the client ID, never a token).
   - These lines are how a client's registration path and protocol version are identified. Cloud Logging query: `gcloud logging read 'resource.labels.service_name="api" AND textPayload:("oauth" OR "http ")' --project <project> --limit 50 --format='value(timestamp,textPayload)'`
 - **Recovery**:
-  - Lost access: re-add the owner user in the console (sign-up stays off), then sign in with Google.
+  - Lost access: re-add the owner user in the console (sign-up stays off), run `pnpm run deploy` again to pin the new UID, then sign in with Google.
   - Revoking one client: choose Revoke on it in the Mac app's menu (F004). That increments its `tokenVersion` and sets `revokedAt`. Only a fresh consent-page sign-in brings it back. The F001 spike's `revoked` flag is retired.
   - Revoking everything: disable the user, or rotate the signing key.
   - Old `oauthCodes` markers and unused self-registrations expire under the Firestore TTL policies the deploy sets.

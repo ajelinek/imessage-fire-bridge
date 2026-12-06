@@ -1,13 +1,24 @@
 rules_version = '2';
 
-// Clients only ever read, and only the owner's live session reads anything: the outbox. Every write goes
-// through the Admin SDK in the function, which bypasses these rules. Owner identity is the developer claim
-// {owner: true}, which only /firebase-token sets when it mints the Mac app's custom token (F003). Google ID
-// tokens never carry it, so no UID is templated into the rules.
+// Clients only ever read, and only the Mac app's live session reads anything: the outbox. Every write goes
+// through the Admin SDK in the function, which bypasses these rules. Only /firebase-token mints that session
+// (F003): a custom token with the claims {owner: true, app: <its oauthClients record id>, ver: <the record's
+// tokenVersion>}. Reads stop once the record is revoked (tokenVersion moves) or another app becomes the Mac app
+// (macApp cleared). Google ID tokens never carry these claims, so no UID is templated into the rules.
 service cloud.firestore {
   match /databases/{database}/documents {
+    // The session's record is still the Mac app at the session's version (a record without tokenVersion is at 1).
+    function isLiveMacApp(token) {
+      let record = get(/databases/$(database)/documents/oauthClients/$(token.app)).data;
+      return record.get('macApp', false) == true && record.get('tokenVersion', 1) == token.ver;
+    }
+
     match /outbox/{id} {
-      allow read: if request.auth != null && request.auth.token.owner == true;
+      // The claim checks come first, so the record read happens only for a minted session.
+      allow read: if request.auth != null
+        && request.auth.token.owner == true
+        && request.auth.token.app is string
+        && isLiveMacApp(request.auth.token);
     }
 
     match /{document=**} {

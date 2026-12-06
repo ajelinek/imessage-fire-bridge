@@ -6,7 +6,6 @@ in angle brackets with your own value:
 
 - `<your-project-id>`: the Firebase project id you choose in step 1
 - `<billing-account-id>`: your Google Cloud billing account
-- `<project-number>`: your project's number (`gcloud projects describe <your-project-id> --format='value(projectNumber)'`)
 
 ## 0. Before you start
 
@@ -59,7 +58,7 @@ Linking a billing account puts the project on Blaze.
 ```sh
 gcloud services enable firestore.googleapis.com cloudfunctions.googleapis.com \
   cloudbuild.googleapis.com artifactregistry.googleapis.com run.googleapis.com \
-  eventarc.googleapis.com iamcredentials.googleapis.com identitytoolkit.googleapis.com \
+  eventarc.googleapis.com iam.googleapis.com iamcredentials.googleapis.com identitytoolkit.googleapis.com \
   secretmanager.googleapis.com firebasehosting.googleapis.com \
   billingbudgets.googleapis.com cloudbilling.googleapis.com --project <your-project-id>
 ```
@@ -68,8 +67,9 @@ What each group is for:
 
 - Firestore: the database.
 - Cloud Functions, Cloud Build, Artifact Registry, Cloud Run and Eventarc: building and running the bridge function.
+- IAM: lets the deploy create the function's own service account in step 9.
 - IAM Credentials: lets the function sign the Mac app's sign-in tokens without a key file.
-- Identity Toolkit: Firebase Authentication, and the deploy's sign-up lock.
+- Identity Toolkit: Firebase Authentication, the deploy's sign-up lock and its owner lookup.
 - Secret Manager: holds the signing secret from step 7.
 - Firebase Hosting: the bridge's public address, `https://<your-project-id>.web.app`.
 - Billing Budgets and Cloud Billing: the budget alert in step 8.
@@ -120,14 +120,16 @@ You don't edit any code or config files for your project.
 
 ## 6. Set up owner-only sign-in
 
-The bridge has one user: you. It treats any signed-in user as the owner, so the lock is that no one else can ever
-create an account. These steps are in the Firebase console, under your project:
+The bridge accepts exactly one account: yours. The deploy in step 9 pins it by its user id (UID), and the bridge
+refuses every other account. These steps are in the Firebase console, under your project:
 
 1. **Authentication > Get started.**
 2. **Sign-in method**: enable **Google** (the bridge's sign-in page signs in with Google only) and
    **Email/Password** (only so the console can add your user in the next step).
 3. **Users > Add user**: enter the email of your Google account and a long random password that nobody keeps.
    When you first sign in with Google, Firebase links Google to this user, because the email matches.
+4. **After your first Google sign-in** (step 13): go back to **Sign-in method** and disable **Email/Password**. Then
+   check that **Users** lists exactly one account, yours.
 
 Sign-up must be off, so no one else can create an account. The deploy in step 9 turns it off for you. The console
 setting is **Authentication > Settings > User actions > Enable create (sign-up)**; it should end up unchecked.
@@ -172,21 +174,27 @@ Or name the project explicitly: `pnpm run deploy --project <your-project-id>`.
 
 The deploy does these steps, in this order:
 
-1. Writes `PUBLIC_URL=https://<your-project-id>.web.app` into `dist/function/.env.<your-project-id>`, only if that
-   file doesn't exist yet. Access tokens last 3600 seconds by default; add `ACCESS_TOKEN_TTL_SECONDS=<seconds>` to that
+1. **Turns off sign-up** in Firebase Authentication through the Identity Toolkit API, before anything is published
+   (it reads your `gcloud` login for this).
+2. **Pins you as the owner.** It looks up the users in Authentication and writes your UID as `OWNER_UID` into
+   `dist/function/.env.<your-project-id>`, on every run. It also adds `PUBLIC_URL=https://<your-project-id>.web.app`
+   there if it's missing. Access tokens last 3600 seconds by default; add `ACCESS_TOKEN_TTL_SECONDS=<seconds>` to that
    file to change it.
-2. Runs `firebase deploy --only functions,firestore:rules,hosting`. Before publishing, Firebase runs
-   `pnpm run package`, which builds the workspace and writes the function's source into `dist/function`. Firebase also
-   gives the function access to `OAUTH_SIGNING_KEY`.
-3. **Lets the bridge sign in the Mac app.** It grants the function's runtime service account,
-   `<project-number>-compute@developer.gserviceaccount.com`, the `roles/iam.serviceAccountTokenCreator` role on
-   itself. The bridge needs this to mint the sign-in token the Mac app reads your send queue with.
-4. Turns on Firestore TTL on `expireAt` for `oauthCodes` and `oauthClients` in the `bridge` database, so used sign-in
+3. **Sets up the function's own service account**, `imessage-bridge@<your-project-id>.iam.gserviceaccount.com`,
+   if it doesn't exist yet, and grants it only what the bridge needs:
+   - `roles/datastore.user`: reads and writes Firestore.
+   - `roles/firebaseauth.viewer`: checks that your user still exists and isn't disabled.
+   - `roles/secretmanager.secretAccessor` on `OAUTH_SIGNING_KEY`: reads the signing secret.
+   - `roles/iam.serviceAccountTokenCreator` on itself: mints the sign-in token the Mac app reads your send queue with.
+4. Runs `firebase deploy --only functions,firestore:rules,hosting`. Before publishing, Firebase runs
+   `pnpm run package`, which builds the workspace and writes the function's source into `dist/function`.
+5. Turns on Firestore TTL on `expireAt` for `oauthCodes` and `oauthClients` in the `bridge` database, so used sign-in
    codes and abandoned client registrations delete themselves.
-5. Sets Artifact Registry to delete old function container images after 1 day
+6. Sets Artifact Registry to delete old function container images after 1 day
    (`firebase functions:artifacts:setpolicy --days 1 --force`).
-6. Turns off sign-up in Firebase Authentication through the Identity Toolkit API (it reads your `gcloud` login for
-   this).
+
+The deploy stops at step 2 if Authentication has no users (add yours as in step 6) or more than one (delete the
+extra accounts in **Authentication > Users**).
 
 When it finishes it prints `deploy: <your-project-id> is live at https://<your-project-id>.web.app`.
 
@@ -264,6 +272,7 @@ The LaunchAgent from step 10 starts the app every time you log in. It also resta
 2. Choose **Sign In…**. The bridge's sign-in page opens in your browser, and the menu shows **Signing in…**.
 3. Sign in with Google, using the account you added in step 6.
 4. The menu shows **Linked** and **Bridge: <your-project-id>.web.app**.
+5. Finish step 6: disable **Email/Password** and check that **Users** lists only you.
 
 Once linked, the app starts copying your Messages history into Firestore, unencrypted, in your own project. The menu
 shows its progress.
@@ -338,12 +347,16 @@ If the menu shows **Needs attention: update the app**, the bridge is newer than 
   has to sign in again.
 
 **Cut off one client.** In the Mac app's menu, under **Connected Apps**, open the client and choose **Revoke…**.
+Revoking the Mac app, or signing in another app as the Mac app, also ends the old Mac app's Firebase link: its next
+outbox read is refused.
 
 **Regain access if your user is deleted.** Sign-up stays off, so after a delete nobody can sign in. To get back in:
 
 1. Firebase console > Authentication > Users > Add user, with your Google email and a long random password nobody
-   keeps (as in step 6).
-2. Sign in with Google.
+   keeps (as in step 6). Enable **Email/Password** in **Sign-in method** first if you disabled it, and disable it
+   again after step 3.
+2. Run `pnpm run deploy`. The new user has a new UID, and the deploy pins it as the owner.
+3. Sign in with Google.
 
 The new user has a new id, so every client has to connect again: choose **Sign In…** in the Mac app, and reconnect
 each AI client. Your messages and settings stay in Firestore.

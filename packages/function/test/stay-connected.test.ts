@@ -1,8 +1,8 @@
 // F002 TSM002: a connected client stays connected across real access-token expiries by refreshing, and the
 // owner cuts every client off by disabling or deleting their account, end to end through the Hosting emulator.
 // The emulator issues short-lived access tokens (scripts/emulator-env.mjs) so expiry is real and observable
-// within a test.
-import { randomBytes } from 'node:crypto';
+// within a test. Only the pinned owner (OWNER_UID) signs in: another Google account is refused, and so is a token
+// re-signed for one.
 import { expect, test } from 'vitest';
 import {
   callTool,
@@ -15,11 +15,18 @@ import {
   EMULATOR_OWNER_UID,
   expectExpiredAfterLifetime,
   expectInvalidGrant,
-  type GoogleAccount,
+  expectInvalidToken,
+  expectNotSignedIn,
+  longLivedCopy,
+  otherAccountSession,
+  ownerIdToken,
+  postMcp,
+  PUBLIC_BASE_URL,
   refresh,
   refreshTokens,
   registerClient,
-  signInWithGoogle,
+  requestFirebaseToken,
+  restoreEmulatorOwner,
   startAuthorization,
   type Tokens,
 } from './support.js';
@@ -41,10 +48,12 @@ const ACCOUNT_DISABLED = {
   terminal: true,
 };
 
-type ConnectedClient = { uid: string; clientId: string; tokens: Tokens };
+// A re-signed token's lifetime, past the few steps that use it.
+const COPY_LIFETIME_S = 60;
 
-// On the emulator the lock is the Auth project, so each row's dedicated account stands for the owner's;
-// the shared fixed owner account stays untouched for every other test.
+type ConnectedClient = { clientId: string; tokens: Tokens };
+
+// Each row cuts off the fixed owner account and puts it back afterwards (test files run one at a time).
 const CUT_OFFS = [
   { action: 'disabling', cutOff: disableEmulatorUser },
   { action: 'deleting', cutOff: deleteEmulatorUser },
@@ -87,37 +96,42 @@ test.each(CUT_OFFS)(
   'the owner cuts off every connected client by $action their account @TS004 @happyPath',
   async ({ cutOff }) => {
     // Given two clients have connected and the owner has signed in on each.
-    const account = dedicatedOwnerAccount();
-    const first = await connectAndConfirm(account);
-    const second = await connectAndConfirm(account);
-    expect(second.uid).toBe(first.uid);
+    await restoreEmulatorOwner();
+    const idToken = await ownerIdToken();
+    const first = await connectAndConfirm(idToken);
+    const second = await connectAndConfirm(idToken);
     expect(second.clientId).not.toBe(first.clientId);
 
-    // When the owner's account is disabled or deleted.
-    await cutOff(first.uid);
+    try {
+      // When the owner's account is disabled or deleted.
+      await cutOff(EMULATOR_OWNER_UID);
 
-    // Then neither client can refresh its sign-in.
-    await expectRefreshRejected(first);
-    await expectRefreshRejected(second);
+      // Then neither client can refresh its sign-in.
+      await expectRefreshRejected(first);
+      await expectRefreshRejected(second);
 
-    // And once each client's current access token expires, neither client can call any tool.
-    await Promise.all([expectExpiredAfterLifetime(first.tokens), expectExpiredAfterLifetime(second.tokens)]);
+      // And once each client's current access token expires, neither client can call any tool.
+      await Promise.all([expectExpiredAfterLifetime(first.tokens), expectExpiredAfterLifetime(second.tokens)]);
+    } finally {
+      await restoreEmulatorOwner();
+    }
   },
   CUT_OFF_TIMEOUT_MS,
 );
 
 test('signing in to a disabled owner account at the consent page is refused and no sign-in code is issued @TS007 @errorPath', async () => {
   // Given a client has registered itself and sent the owner to the consent page, and the owner has
-  // signed in with Google (a dedicated account stands for the owner's, as in @TS004).
-  const { user, idToken } = await signInWithGoogle(dedicatedOwnerAccount());
+  // signed in with Google.
+  await restoreEmulatorOwner();
+  const idToken = await ownerIdToken();
   const consent = await startAuthorization(await registerClient());
   expect(consent.page.status).toBe(200);
 
-  // And the owner's account has been disabled.
-  await disableEmulatorUser(user.uid);
+  // And the owner's account has been disabled (and is enabled again once the sign-in is answered).
+  await disableEmulatorUser(EMULATOR_OWNER_UID);
 
   // When that Google sign-in is used to approve the client.
-  const response = await completeAuthorization(consent.pending, idToken);
+  const response = await completeAuthorization(consent.pending, idToken).finally(restoreEmulatorOwner);
 
   // Then the sign-in is refused, and the consent page, by the data it was served with, tells the owner
   // the account is disabled.
@@ -128,17 +142,41 @@ test('signing in to a disabled owner account at the consent page is refused and 
   expect(await response.json()).toEqual({ error: ACCOUNT_DISABLED.error });
 });
 
-function dedicatedOwnerAccount(): GoogleAccount {
-  const sub = `cut-off-owner-${randomBytes(4).toString('hex')}`;
-  return { sub, email: `${sub}@bridge.test` };
-}
+test("another Google account is refused at the consent page, and the owner's tokens re-signed for it are refused everywhere @errorPath", async () => {
+  // Given the owner's account exists and is enabled, the owner connected a connector and the Mac app, and another
+  // Google account exists and is enabled.
+  await restoreEmulatorOwner();
+  const idToken = await ownerIdToken();
+  const connector = await connectWith(idToken);
+  const macApp = await connectWith(idToken, PUBLIC_BASE_URL);
+  const other = await otherAccountSession();
+  try {
+    // When the other account signs in with Google on a client's consent page.
+    const consent = await startAuthorization(await registerClient());
+    const response = await completeAuthorization(consent.pending, await other.user.getIdToken());
 
-/** Connects a new client with the account signed in, and confirms whoami answers as that account. */
-async function connectAndConfirm(account: GoogleAccount): Promise<ConnectedClient> {
-  const { user, idToken } = await signInWithGoogle(account);
+    // Then it is refused as not the owner, and the reply carries no sign-in code or redirect.
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'not_owner' });
+
+    // And the owner's tokens re-signed for the other account are refused at the refresh, at /mcp, and at /firebase-token,
+    // which mints no sign-in token.
+    const forOther = (token: string) => longLivedCopy(token, COPY_LIFETIME_S, { sub: other.user.uid });
+    await expectInvalidGrant(await refresh(connector.clientId, await forOther(connector.tokens.refresh_token)));
+    expectInvalidToken(await postMcp(`Bearer ${await forOther(connector.tokens.access_token)}`));
+    const minted = await requestFirebaseToken(await forOther(macApp.tokens.access_token));
+    expectNotSignedIn(minted);
+    expect(await minted.json()).not.toHaveProperty('customToken');
+  } finally {
+    await other.close();
+  }
+});
+
+/** Connects a new client with the owner's sign-in, and confirms whoami answers as the owner. */
+async function connectAndConfirm(idToken: string): Promise<ConnectedClient> {
   const { clientId, tokens } = await connectWith(idToken);
-  expect(await callTool(tokens.access_token, 'whoami', 'modern')).toMatchObject({ uid: user.uid, clientId });
-  return { uid: user.uid, clientId, tokens };
+  expect(await callTool(tokens.access_token, 'whoami', 'modern')).toMatchObject({ uid: EMULATOR_OWNER_UID, clientId });
+  return { clientId, tokens };
 }
 
 async function expectRefreshRejected({ clientId, tokens }: ConnectedClient): Promise<void> {

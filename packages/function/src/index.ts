@@ -19,10 +19,11 @@ import { connectedApps, revokeConnectedApp } from './connected-apps.js';
 import { app as adminApp, db } from './firebase.js';
 import { handleMcp } from './mcp.js';
 import { BridgeOAuthProvider } from './oauth.js';
-import { hashClientSecret, isClientRecordId } from './oauth/clients.js';
+import { clientRef, hashClientSecret, isClientRecordId } from './oauth/clients.js';
 import { appRouter, contextOf, type Context } from './router.js';
 
 const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (the Hosting domain), e.g. https://<project>.web.app' });
+const ownerUid = defineString('OWNER_UID', { description: "The bridge owner's Firebase UID: the only account that can sign in" });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
 const signingKey = defineSecret('OAUTH_SIGNING_KEY');
 // A sync call carries up to 200 messages, about 1 MiB of JSON (F005): a /trpc body over 1,200 KiB is refused.
@@ -32,7 +33,8 @@ const TRPC_BODY_LIMIT_BYTES = 1_200 * 1_024;
 let server: Express | undefined;
 
 export const api = onRequest(
-  { region: 'us-central1', invoker: 'public', timeoutSeconds: 540, secrets: [signingKey] },
+  // Runs as imessage-bridge@<project>.iam.gserviceaccount.com, which the deploy creates and grants (scripts/deploy.mjs).
+  { region: 'us-central1', invoker: 'public', timeoutSeconds: 540, secrets: [signingKey], serviceAccount: 'imessage-bridge@' },
   (req, res) => {
     server ??= buildServer();
     server(req, res);
@@ -43,7 +45,7 @@ function buildServer(): Express {
   const baseUrl = new URL(publicUrl.value());
   const mcpUrl = new URL('/mcp', baseUrl);
   const provider = new BridgeOAuthProvider(
-    { baseUrl, signingKey: signingKey.value(), accessTokenTtlSeconds: accessTokenTtl.value() },
+    { baseUrl, signingKey: signingKey.value(), accessTokenTtlSeconds: accessTokenTtl.value(), ownerUid: ownerUid.value() },
     db,
     adminApp,
   );
@@ -100,13 +102,14 @@ function noStore(_req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-// D02: the Mac app trades its access token for a custom token carrying the owner claim, minted for the
-// token's own UID only, for its read-only outbox listener. The app and the bridge must share one API version.
+// D02: the Mac app trades its access token for an owner-claim custom token for its token's UID, for its read-only
+// outbox listener; app and ver bind it to this Mac app's record (firestore.rules). One API version is shared.
 async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
   if (!acceptsApiVersion(res, (req.body as { apiVersion?: unknown } | undefined)?.apiVersion)) return;
-  const uid = req.auth?.extra?.['uid'];
-  if (typeof uid !== 'string') throw new Error('verified access token has no uid');
-  const customToken = await getAuth(adminApp).createCustomToken(uid, { owner: true });
+  const { uid, ver } = req.auth?.extra ?? {};
+  const clientId = req.auth?.clientId;
+  if (typeof uid !== 'string' || typeof ver !== 'number' || clientId === undefined) throw new Error('verified access token has no uid, version or client');
+  const customToken = await getAuth(adminApp).createCustomToken(uid, { owner: true, app: clientRef(db, clientId).id, ver });
   console.log(`firebase token issued: client=${req.auth?.clientId ?? '-'}`);
   res.json({ customToken, apiVersion: API_VERSION });
 }
