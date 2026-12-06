@@ -135,7 +135,7 @@ const READ_TOOLS: ((server: McpServer) => void)[] = [
       description:
         "Gives the owner's messages stored since the last check, oldest first, each as search_messages gives it (with its " +
         'chat). The first call, with no `cursor`, gives a starting cursor and no messages. A page may hold fewer than ' +
-        '`limit` messages, even none, while `hasMore` is true. `stale: true` means the cloud copy was rebuilt. One-time ' +
+        '`limit` messages, even none, while `hasMore` is true. `stale: true` means the cloud copy was reset. One-time ' +
         `codes are left out. \`limit\` is 1-100 per call (default 50). ${SINCE_CURSOR_RULE} ${TRUSTED_PEOPLE_RULE} ` +
         TRUST_DESCRIPTION,
       inputSchema: messagesSinceInput,

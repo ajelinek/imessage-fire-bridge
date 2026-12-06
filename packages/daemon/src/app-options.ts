@@ -52,17 +52,17 @@ export type AppOptions = {
    */
   send?: SendOptions;
   /**
-   * Keeps the owner's time zone on the bridge in step with the Mac's while linked (F016, owner-timezone.ts): where the
-   * Mac's zone is read (the system's when omitted) and how often it is checked; not kept when omitted. Production passes
-   * {}; tests pass a stand-in zone and a short check, or omit it so the app makes no such call.
+   * Sends the Mac's time zone to the bridge as the owner's each time the link opens (F016, owner-timezone.ts): where the
+   * Mac's zone is read (the system's when omitted); not sent when omitted. Production passes {}; tests pass a stand-in
+   * zone, or omit it so the app makes no such call.
    */
   ownerTimezone?: OwnerTimezoneOptions;
   /**
    * How the app checks what macOS allows it (F024, permissions.ts): the Accessibility probe (production passes
    * systemPreferences.isTrustedAccessibilityClient(false)), the osascript runner of the Automation probe (the real one
-   * when omitted), the Full Disk Access probe (chat.db in messageSync's messagesDir when omitted), the poll, the build id
-   * and the data folder for permissions.json (messageSync's when omitted). The check is inert when omitted: every
-   * permission unknown, none lost, no poll. Tests pass stand-ins for macOS and a short poll.
+   * when omitted), the Full Disk Access probe (chat.db in messageSync's messagesDir when omitted) and the poll. The
+   * check is inert when omitted: every permission unknown, none lost, no poll. Tests pass stand-ins for macOS and a
+   * short poll.
    */
   permissions?: PermissionCheckOptions;
 };

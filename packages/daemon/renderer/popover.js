@@ -4,7 +4,7 @@
 // builds a tab and a section for it, in order among the others (panel scripts are deferred, so the page is parsed), links
 // its stylesheet, and hands it its section and the shell's API (announce: the shared status line). A panel with an id or
 // order already taken is skipped with a console warning. Keyboard: the tablist is one tab stop (arrows, Home and End
-// move between tabs), Cmd+1 to Cmd+8 select a tab, and Escape hides the window, both only while no dialog is open (an
+// move between tabs), Cmd+1 to Cmd+7 select a tab, and Escape hides the window, both only while no dialog is open (an
 // open dialog takes Escape itself). The selected tab is kept while the window is hidden. Main checks every intent; nothing here is
 // trusted, and text is only ever set with textContent. F021: Popover.ui holds the parts every list panel shares (moved
 // here from the Pending Sends panel, so no panel copies another's): element builders, a recipient's label, a row's
@@ -20,7 +20,7 @@
 // disabled action) are shared by the Pending Sends and Trusted People panels. Their CSS is popover.css's panel- rules.
 // F023: the shell's API also selects a panel's tab by its id (shell.select), which main asks for, once, when it opens the
 // popover on a panel (window.popover.onSelect); an unknown id is ignored. Popover.ui's time wording grows (moved here from
-// the Send History panel on the Status panel's second use) a short time, a full date and a <time> element built from them.
+// the Send History panel) a short time, a full date and a <time> element built from them.
 // It also labels a send's requesting app (appLabel, moved here from the Send History panel on the Pending Sends panel's
 // second use).
 (() => {
@@ -29,7 +29,7 @@
   const status = document.getElementById('status');
   /** Every panel built, with its tab and section, in order. */
   const built = [];
-  const MAX_SHORTCUT = 8;
+  const MAX_SHORTCUT = 7;
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   /** The shell's API a panel gets: the status line, shown until the next announcement; and (F023) selecting a panel's tab. */
@@ -120,7 +120,7 @@
       select((moves[event.key] + built.length) % built.length, true);
     });
 
-    // Cmd+1..8 select a tab; Escape hides the window. Both wait while a dialog is open: it takes Escape itself, and a tab
+    // Cmd+1..7 select a tab; Escape hides the window. Both wait while a dialog is open: it takes Escape itself, and a tab
     // change would hide the section holding the modal dialog.
     document.addEventListener('keydown', (event) => {
       if (document.querySelector('dialog[open]') !== null) return;

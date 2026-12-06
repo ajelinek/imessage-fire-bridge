@@ -4,7 +4,7 @@
 // real directories rather than pnpm's workspace symlinks), and for a production build writes the owner's project and
 // web config into the staged web-config module (from the deployed site's /__/firebase/init.json, for the project the
 // deploy resolves: --project, else .firebaserc's default). It fixes the bridge address into the stage
-// (bridge-config.json, read by main.ts) with a fresh build id beside it (F024, build-info.json), strips the bridge's
+// (bridge-config.json, read by main.ts), strips the bridge's
 // code the compile pulled in for its types (only the three dependency-free leaf modules the app runs stay), and packages
 // and signs the .app with @electron/packager: ad hoc by default, with a named identity only when BRIDGE_SIGN_IDENTITY
 // is set. The whole app, bridge address included, is packed into app.asar, and the Electron fuses are set so the
@@ -13,7 +13,6 @@
 // first on a rebuild. --no-install writes the LaunchAgent definition next to the app instead and runs no launchctl
 // step. Output goes to packages/daemon/out (gitignored, rebuilt every run).
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -55,8 +54,8 @@ const STAGE_IGNORE = [
 /**
  * @typedef {'emulator' | 'prod'} BuildTarget
  * @typedef {(args: string[]) => Promise<void>} Launchctl
- * @typedef {{ appPath: string; executablePath: string; configPath: string; buildInfoPath: string; plistPath: string; label: string }} BuiltApp
- * configPath and buildInfoPath are the staged files packed into app.asar.
+ * @typedef {{ appPath: string; executablePath: string; configPath: string; plistPath: string; label: string }} BuiltApp
+ * configPath is the staged file packed into app.asar.
  */
 
 /**
@@ -70,11 +69,11 @@ export async function buildApp({ target, outDir, launchAgentsDir = LAUNCH_AGENTS
   const plistPath = join(install ? launchAgentsDir : outDir, `${BUNDLE_ID}.plist`);
   const session = `gui/${process.getuid?.()}`;
   if (install && existsSync(plistPath)) await unloadPrevious(launchctl, session);
-  const { stageDir, configFile, buildInfoFile } = await stageApp(target, outDir, webConfig);
+  const { stageDir, configFile } = await stageApp(target, outDir, webConfig);
   const { appPath, executablePath } = await packageApp({ stageDir, outDir });
   writeLaunchAgent(plistPath, executablePath);
   if (install) await launchctl(['bootstrap', session, plistPath]);
-  return { appPath, executablePath, configPath: join(stageDir, configFile), buildInfoPath: join(stageDir, buildInfoFile), plistPath, label: BUNDLE_ID };
+  return { appPath, executablePath, configPath: join(stageDir, configFile), plistPath, label: BUNDLE_ID };
 }
 
 if (isCliEntry(import.meta.url)) await main();
@@ -122,14 +121,11 @@ async function stageApp(target, outDir, webConfig) {
   const deploy = ['--filter', '@imessage-fire-bridge/daemon', 'deploy', '--prod', '--config.node-linker=hoisted', stageDir];
   execFileSync('pnpm', deploy, { cwd: REPO_ROOT, stdio: 'inherit' });
   if (webConfig) await writeWebConfig(stageDir, webConfig);
-  // The staged module, so the build resolves the address (with the owner's project) and writes its id exactly as the
-  // app's own code reads them.
-  const { BRIDGE_CONFIG_FILE, BUILD_INFO_FILE, bridgeConfigJson, bridgeTarget, buildInfoJson } = await import(pathToFileURL(join(stageDir, BRIDGE_MODULE)).href);
+  // The staged module, so the build resolves the address (with the owner's project) exactly as the app's own code reads it.
+  const { BRIDGE_CONFIG_FILE, bridgeConfigJson, bridgeTarget } = await import(pathToFileURL(join(stageDir, BRIDGE_MODULE)).href);
   writeFileSync(join(stageDir, BRIDGE_CONFIG_FILE), bridgeConfigJson(bridgeTarget(target)));
-  // F024: a fresh id per build, so the app can tell it was rebuilt (and must be allowed again in System Settings).
-  writeFileSync(join(stageDir, BUILD_INFO_FILE), buildInfoJson(`${new Date().toISOString()}-${randomUUID()}`));
   stripBridgeCode(stageDir);
-  return { stageDir, configFile: BRIDGE_CONFIG_FILE, buildInfoFile: BUILD_INFO_FILE };
+  return { stageDir, configFile: BRIDGE_CONFIG_FILE };
 }
 
 // Rewrites the staged web-config module with the owner's project and web config, keeping its other exports.

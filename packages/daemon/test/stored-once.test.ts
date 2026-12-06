@@ -15,6 +15,7 @@ import {
   cloudCopy,
   expectEachStoredOnceInOrder,
   JANE,
+  LOG_WAIT_MS,
   remainingBudgetMs,
   SYNC_BUDGET_MS,
   syncedWithinBudget,
@@ -26,6 +27,7 @@ import {
 import {
   ANSWERED_STATUS,
   appTestCredential,
+  passCounts,
   REPLAY_BUDGET_MS,
   resendLastSyncCall,
   rewindWatermark,
@@ -160,7 +162,7 @@ async function addUnfiledChatLink({ mac, jane }: RecordedLinkedApp, { unfiled, f
 }
 
 // The app's wait for a chat link passes with no link written for "Unfiled", then "Later" is written: "Filed" and
-// "Later" arrive, "Unfiled" never does, and the app's log counts it by ROWID alone.
+// "Later" arrive, "Unfiled" never does, and the app's log counts it.
 async function passChatLinkWait({ mac, jane, launched }: RecordedLinkedApp, { unfiled, filed }: Unfiled, reader: CloudCopyReader): Promise<void> {
   await delay(remainingBudgetMs(unfiled.writtenAtMs, CHAT_LINK_WAIT_MS + CHAT_LINK_WAIT_MARGIN_MS));
   const later = mac.messages.write(jane, { text: 'Later' });
@@ -169,8 +171,8 @@ async function passChatLinkWait({ mac, jane, launched }: RecordedLinkedApp, { un
   expect([...messages.keys()].sort()).toEqual([filed.guid, later.guid].sort());
   expect([filed, later].map(({ guid }) => reader.added.get(guid))).toEqual([1, 1]);
   expect(reader.added.has(unfiled.guid)).toBe(false);
-  // And the app's log holds a line counting 1 skipped row, with its ROWID and no text.
-  expect(launched.logs).toContain(`message sync skipped 1 message with no chat link: rows ${unfiled.rowid}`);
+  // And the app's log counts 1 message skipped with no chat link, in one pass's line.
+  await vi.waitFor(() => expect(passCounts(launched.logs)).toEqual([{ noChatLink: 1 }]), { timeout: LOG_WAIT_MS });
 }
 
 // @TS022's Examples.

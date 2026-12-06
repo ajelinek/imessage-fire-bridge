@@ -1,7 +1,7 @@
 // F003 TSM004: the menu-bar menu for each state. The menu is pure (menu.ts), so each state's menu is built
 // directly from its status, with recording intents standing in for main.ts's Electron wiring. (F007, Q-S1 A) The
-// cloud-copy section, with the cloud copy up to date, is in each Linked menu; outside
-// Linked, only an unfinished rebuild adds a line (F007 TS014). F017: each Linked menu offers "Open Bridge Panel…" right
+// cloud-copy section is in each Linked menu, its reset item disabled only during a reset's wipe; outside Linked there is
+// none. F017: each Linked menu offers "Open Bridge Panel…" right
 // after the "Bridge: <host>" line. F019: and "Pause All Sends" right after it, a checkbox checked while sending is paused,
 // which asks for the opposite state; outside Linked there is none (TS010). F023 (tagged @F023-TS###): while linked, given
 // the status, a status section after "Pause All Sends" (when it last synced, the counts, a line per attention source),
@@ -12,13 +12,14 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, test } from 'vitest';
-import type { AppStatus } from '../src/app.js';
+import type { AppStatus } from '../src/app-status.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
 import type { CloudCopyView } from '../src/history-state.js';
 import type { StatusSection } from '../src/status-menu.js';
 import type { AttentionSource, StatusView } from '../src/status-view.js';
 import { HEALTH_CHECK_PANEL_ID } from '../src/health-check-panel.js';
 import {
+  CAPTIONING_ITEM,
   clickMenuItem,
   HEALTH_CHECK_ITEM,
   LINKED_HOST,
@@ -26,7 +27,9 @@ import {
   menuLines,
   PAUSE_ITEM,
   POPOVER_ITEM,
-  RESUMES_WHEN_LINKED,
+  RESET_ITEM,
+  RESET_PROMPT,
+  RESETTING,
   shortDate,
   shortTime,
   UP_TO_DATE_LINES,
@@ -227,43 +230,43 @@ test.each([
 
 test.each([
   {
-    state: 'signed out',
-    status: { state: 'signedOut', reason: 'bridgeEnded' },
-    linesBefore: [
-      { line: 'Signed out', canBeChosen: false },
-      { line: 'The bridge ended this sign-in.', canBeChosen: false },
-      { line: 'Sign In…', canBeChosen: true },
-      HEALTH_CHECK_LINE,
-    ],
-    icon: 'outline',
+    cloudCopy: 'a history load',
+    view: { kind: 'loading', percent: 42 },
+    section: [{ line: 'Loading history… 42%', canBeChosen: false }, { line: RESET_ITEM, canBeChosen: true }],
   },
   {
-    state: 'at the redeploy status',
-    status: { state: 'apiMismatch', appVersion: 4, bridgeVersion: 3 },
-    linesBefore: [
-      { line: 'Needs attention: redeploy the bridge', canBeChosen: false },
-      { line: 'App API v4, bridge API v3.', canBeChosen: false },
-      HEALTH_CHECK_LINE,
+    cloudCopy: "a reset's wipe",
+    view: { kind: 'resetting', resetRecommended: true },
+    section: [
+      { line: RESETTING, canBeChosen: false },
+      { line: RESET_PROMPT, canBeChosen: false },
+      { line: RESET_ITEM, canBeChosen: false },
     ],
-    icon: 'attention',
   },
-] satisfies { state: string; status: AppStatus; linesBefore: MenuLine[]; icon: MenuIcon }[])(
-  'while $state with a rebuild unfinished, the menu says it resumes when linked, right after the state\'s lines, and keeps the state\'s icon and tooltip @TS014 @errorPath',
-  ({ status, linesBefore, icon }) => {
-    // Given the app is not linked, with a rebuild unfinished (F007); when the owner opens the menu.
-    const menu = menuFor(status, recordingIntents().intents, { cloudCopy: { kind: 'unfinished' } });
+  {
+    cloudCopy: 'a reset recommended',
+    view: { kind: 'upToDate', resetRecommended: true },
+    section: [
+      { line: 'Cloud copy up to date', canBeChosen: false },
+      { line: RESET_PROMPT, canBeChosen: false },
+      { line: RESET_ITEM, canBeChosen: true },
+    ],
+  },
+] satisfies { cloudCopy: string; view: CloudCopyView; section: MenuLine[] }[])(
+  'while linked with $cloudCopy, the cloud-copy section shows it, and "Reset Cloud Copy…" can be chosen except during a reset\'s wipe @TS007 @happyPath',
+  ({ view, section }) => {
+    // Given the app is linked with this cloud-copy view; when the owner opens the menu.
+    const { intents, chosen } = recordingIntents();
+    const { items } = menuFor(LINKED, intents, { cloudCopy: view });
 
-    // Then the line right after the state's action (or its detail line) and "Run Health Check…" (F027) reads "Rebuild
-    // unfinished: resumes when linked" and cannot be chosen, and a separator follows it; no other cloud-copy line, no
-    // "Rebuild Cloud Copy…" and no "Rebuild Schedule".
-    expect(menuLines(menu.items)).toEqual([
-      ...linesBefore,
-      { line: RESUMES_WHEN_LINKED, canBeChosen: false },
-      { line: '(separator)' },
-      { line: 'Quit iMessage Fire Bridge', canBeChosen: true, shortcut: 'Command+Q' },
-    ]);
-    // And the menu-bar tooltip and icon are the state's own.
-    expect([menu.tooltip, menu.icon]).toEqual([`iMessage Fire Bridge: ${linesBefore[0]?.line}`, icon]);
+    // Then the cloud-copy section reads its line, the prompt while a reset is recommended, "Reset Cloud Copy…" and
+    // "Attachment Captioning…", then a separator.
+    const lines = menuLines(items);
+    const start = lines.findIndex(({ line }) => line === section[0]?.line);
+    expect(lines.slice(start, start + section.length + 2)).toEqual([...section, { line: CAPTIONING_ITEM, canBeChosen: true }, { line: '(separator)' }]);
+    // And the item's handler asks for a reset (the menu delivers it only while the item can be chosen).
+    clickMenuItem(items.find(({ label }) => label === RESET_ITEM));
+    expect(chosen).toEqual(['resetCloudCopy']);
   },
 );
 
@@ -350,10 +353,10 @@ test.each([
 test.each([
   { with: 'both sources', cloudCopy: UP_TO_DATE, sendsPaused: false, tooltip: 'iMessage Fire Bridge: Linked, messages aren’t syncing, a send failed' },
   {
-    with: 'both sources and a rebuild recommended',
-    cloudCopy: { kind: 'upToDate', rebuildRecommended: true },
+    with: 'both sources and a reset recommended',
+    cloudCopy: { kind: 'upToDate', resetRecommended: true },
     sendsPaused: false,
-    tooltip: 'iMessage Fire Bridge: Linked, messages aren’t syncing, a send failed, rebuild recommended',
+    tooltip: 'iMessage Fire Bridge: Linked, messages aren’t syncing, a send failed, reset recommended',
   },
   {
     with: 'both sources and sending paused',
@@ -430,8 +433,7 @@ function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)
     signIn: () => chosen.push('signIn'),
     reopenSignIn: () => chosen.push('reopenSignIn'),
     unlockKeychain: () => chosen.push('unlockKeychain'),
-    rebuild: () => chosen.push('rebuild'),
-    setRebuildSchedule: () => chosen.push('setRebuildSchedule'),
+    resetCloudCopy: () => chosen.push('resetCloudCopy'),
     openCaptioning: () => chosen.push('openCaptioning'),
     openPopover: (panelId) => {
       chosen.push('openPopover');

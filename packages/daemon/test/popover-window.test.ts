@@ -5,7 +5,7 @@
 // sandboxed preload names the Pending Sends panel's channels itself, as the panel module exports them; F025 TS014 (tagged
 // @F025-TS014): and the Settings panel's. F023 TS009 (tagged @F023-TS009): the popover opens on a requested panel, its
 // page told once, when ready, by a select message that is never replayed; the preload names that channel too. F024: the
-// preload names the Permissions panel's channels; F027: and the Health Check panel's.
+// preload names the Permissions panel's channels; F027: and the Health Check panel's; and Send History's.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -13,6 +13,7 @@ import { HEALTH_CHECK_CHANNELS } from '../src/health-check-panel.js';
 import { PENDING_SENDS_CHANNELS } from '../src/pending-sends-panel.js';
 import { PERMISSIONS_CHANNELS } from '../src/permissions-panel.js';
 import { POPOVER_SELECT_CHANNEL, type PopoverPanel } from '../src/popover-window.js';
+import { SEND_HISTORY_CHANNELS } from '../src/send-history-panel.js';
 import { SETTINGS_CHANNELS } from '../src/settings-panel.js';
 import { popoverStandIn } from './popover-support.js';
 
@@ -118,8 +119,8 @@ test('the popover opens on a requested panel: one select message once its page i
   // When it is opened again with no panel, no select is sent; with one, while its page is ready, one at once.
   stand.controller.open();
   expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual(['send-history']);
-  stand.controller.open('status');
-  expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual(['send-history', 'status']);
+  stand.controller.open('permissions');
+  expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual(['send-history', 'permissions']);
 
   // And a new window opened with no panel is sent no select.
   window.close();
@@ -137,6 +138,7 @@ test.each([
   { panel: 'Settings', channels: SETTINGS_CHANNELS },
   { panel: 'Permissions', channels: PERMISSIONS_CHANNELS },
   { panel: 'Health Check', channels: HEALTH_CHECK_CHANNELS },
+  { panel: 'Send History', channels: SEND_HISTORY_CHANNELS },
 ])('the popover\'s preload names the $panel panel\'s channels @TS009 @F025-TS014', ({ channels }) => {
   const preload = readFileSync(PRELOAD, 'utf8');
   expect(Object.values(channels).filter((channel) => !preload.includes(`'${channel}'`))).toEqual([]);

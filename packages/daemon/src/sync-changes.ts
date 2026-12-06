@@ -5,20 +5,20 @@
 // a row whose state the bridge already confirmed in this process (sent as an update, or inserted with it) is not sent
 // again. The change cursor is the newest change time the bridge has confirmed, never above the Mac's clock: it moves
 // only once a call is confirmed, and its calls run in order, so it never passes a change still pending. It lives in
-// sync.ts's watermark file. Nothing here logs: each call's count lines are logged by sync.ts once it is confirmed.
+// sync.ts's watermark file. Nothing here logs: sync.ts counts each call once it is confirmed.
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
 import type { PushMessagesInput, SyncedUpdate } from '../../function/src/router.js';
 import type { ChangePosition, ChatDb, ChatDbRow } from './chat-db.js';
-import { withheldLines, type RowRange } from './sync-log.js';
+import { withheldCounts, type RowRange, type SyncCounts } from './sync-log.js';
 import { isLinked, type SentRow, sentRow, syncedUpdate, updatesInput } from './sync-payload.js';
 
 /**
  * One call of a change scan: what it pushes (its updates, each one's row change time in order, the lowest and highest
- * ROWIDs of their rows, and its count lines; none when every row it read is confirmed already, or skipped), where it
+ * ROWIDs of their rows, and its counts; none when every row it read is confirmed already, or skipped), where it
  * read up to (its newest change), and whether more changed rows may follow.
  */
 export type ChangeCall = {
-  push: (RowRange & { input: PushMessagesInput & { updates: SyncedUpdate[] }; changedAts: number[]; lines: string[] }) | undefined;
+  push: (RowRange & { input: PushMessagesInput & { updates: SyncedUpdate[] }; changedAts: number[]; counts: SyncCounts }) | undefined;
   position: ChangePosition;
   more: boolean;
 };
@@ -86,7 +86,7 @@ export class ChangeScan {
     for (const row of rows) this.remember(syncedUpdate(row), row.changedAt);
   }
 
-  /** A rebuild (F007) empties the cloud copy: no state the bridge confirmed is kept. */
+  /** A reset (F007) empties the cloud copy: no state the bridge confirmed is kept. */
   forgetConfirmed(): void {
     this.confirmed.clear();
   }
@@ -117,8 +117,8 @@ function pushOf(changes: Change[]): ChangeCall['push'] {
   const input = updatesInput(changes.map(({ update }) => update));
   const pushed = changes.slice(0, input.updates.length);
   const rows = pushed.map(({ row }) => row);
-  const lines = withheldLines(pushed.map(({ sent }) => ({ ...sent, replyWithheld: false })));
-  return { ...rangeOf(rows.map((row) => row.rowid)), input, changedAts: rows.map((row) => row.changedAt), lines };
+  const counts = withheldCounts(pushed.map(({ sent }) => ({ ...sent, replyWithheld: false })));
+  return { ...rangeOf(rows.map((row) => row.rowid)), input, changedAts: rows.map((row) => row.changedAt), counts };
 }
 
 // The lowest and highest of these ROWIDs (a scan reads its rows in change-time order, not ROWID order).

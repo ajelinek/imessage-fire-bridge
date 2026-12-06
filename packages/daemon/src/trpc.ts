@@ -6,11 +6,10 @@
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
 // the app. F018 adds the trusted people's list, add, update and remove, for the popover's Trusted People panel. F027 adds
-// what the health check calls: a send's create and status, the messages stored since a cursor, and a message search.
-// The connected apps' list and revoke serve the popover's Connected Apps panel.
+// what the health check calls: a send's create and status. The connected apps' list and revoke serve the popover's
+// Connected Apps panel.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
-import type { MessageHit, MessagesSincePage } from '../../function/src/message-reads.js';
 import type { Claimed, Created, Recovered, SendStatus } from '../../function/src/outbox-store.js';
 import type { CancelAnswer, EditAnswer, PendingSends } from '../../function/src/pending-sends.js';
 import type { SendHistory } from '../../function/src/send-history.js';
@@ -138,19 +137,6 @@ export function createSend(options: BridgeCallOptions, input: { requestId: strin
 /** outbox.status (F027): where the request is (never its text); a requestId the bridge does not hold is refused (NOT_FOUND). */
 export function sendStatus(options: BridgeCallOptions, requestId: string): Promise<SendStatus> {
   return mutation(undefined, () => bridgeClient(options).outbox.status.query({ requestId }));
-}
-
-/**
- * read.messagesSince (F027): the messages stored after this cursor, a page at a time, and the cursor to pass next; with no
- * cursor, a starting cursor and no messages; stale when the cursor is from before a rebuild.
- */
-export function messagesSince(options: BridgeCallOptions, input: { cursor?: string | undefined; limit?: number }): Promise<MessagesSincePage> {
-  return mutation(undefined, () => bridgeClient(options).read.messagesSince.query(input));
-}
-
-/** read.searchMessages (F027): the stored messages with the query's words, newest first, sent at or after `after` when given. */
-export function searchMessages(options: BridgeCallOptions, input: { query: string; after?: string; limit?: number }): Promise<{ messages: MessageHit[] }> {
-  return mutation(undefined, () => bridgeClient(options).read.searchMessages.query(input));
 }
 
 /** settings.get (F025): the owner's settings, as the bridge holds them (its defaults for any it does not store). */

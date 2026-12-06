@@ -12,7 +12,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, test } from 'vitest';
 import { clientRecords, jwtPayload } from '../../function/test/support.js';
-import { refreshDelayMs, type AppStatus, type BridgeApp } from '../src/app.js';
+import type { AppStatus } from '../src/app-status.js';
+import { refreshDelayMs, type BridgeApp } from '../src/app.js';
 import type { RunProcess } from '../src/keychain.js';
 import type { MenuIcon } from '../src/menu.js';
 import {

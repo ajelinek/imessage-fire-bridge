@@ -1,7 +1,7 @@
 // F006 TSM008, a row the bridge would refuse no longer stalls sync (Q1): the Mac applies F005's insert limits before it
 // sends, so a text from a member whose handle is empty or over 320 characters is stored with senderHandle and
 // senderName null, a group name or a Contacts name over 1,000 characters is cut to its first 1,000, and a group of 201
-// participants keeps its first 200, each counted in the app's log by ROWID with no content, and the text after it still
+// participants keeps its first 200, each counted in the app's log with no content, and the text after it still
 // syncs within seconds (TS025). The Mac is a fixture (sync-call-record's TSM004 setup); the cloud copy is read as an
 // administrator.
 import { expect, test, vi } from 'vitest';
@@ -21,7 +21,7 @@ import {
   type MacFixture,
   type SyncedDocument,
 } from './support.js';
-import { withRecordedLinkedApp } from './sync-call-record.js';
+import { passCounts, withRecordedLinkedApp } from './sync-call-record.js';
 
 // Linking, the refused row's text and the text after it within their budgets, with room to spare.
 const TEST_TIMEOUT_MS = 30_000;
@@ -39,13 +39,8 @@ type RefusedRow = {
   expectStored(message: SyncedDocument, chat: SyncedDocument | undefined, arrival: Arrival): void;
   counted: Counted;
 };
-/** The app's line counting an example's row: the line, and its count (at least that many when not pinned exactly). */
-type Counted = { line: RegExp; count: number; atLeast?: boolean };
-
-// The app's lines counting what it left out or cut, by ROWID: the count, then the ROWIDs.
-const HANDLE_LEFT_OUT_LINE = /^message sync left out (\d+) handles? the bridge would refuse: rows (.+)$/;
-const NAME_CUT_LINE = /^message sync cut (\d+) names? to the bridge's limit: rows (.+)$/;
-const PARTICIPANT_LEFT_OUT_LINE = /^message sync left out (\d+) participants? the bridge would refuse: rows (.+)$/;
+/** The pass count of an example's row: its kind, and its count (at least that many when not pinned exactly). */
+type Counted = { kind: string; count: number; atLeast?: boolean };
 
 // The 201 members of the large group besides the owner: "+15551234567", then 200 numbers that are no one's.
 const LARGE_GROUP = [JANE, ...Array.from({ length: MAX_PARTICIPANTS }, (_, index) => `+1555900${String(index).padStart(4, '0')}`)];
@@ -63,7 +58,7 @@ function fromRefusedMember(handle: string): Omit<RefusedRow, 'row'> {
       expect(chat).toBeDefined();
       expect(chat?.['participantHandles']).toEqual([JANE]);
     },
-    counted: { line: HANDLE_LEFT_OUT_LINE, count: 1 },
+    counted: { kind: 'handlesLeftOut', count: 1 },
   };
 }
 
@@ -80,7 +75,7 @@ const REFUSED_ROWS: RefusedRow[] = [
     expectStored: (_message, chat, { secrets: [name] }) => {
       expect(chat?.['displayName']).toBe(name?.slice(0, MAX_NAME_LENGTH));
     },
-    counted: { line: NAME_CUT_LINE, count: 1 },
+    counted: { kind: 'namesCut', count: 1 },
   },
   {
     row: 'from a sender whose Contacts name is 1,001 characters',
@@ -96,7 +91,7 @@ const REFUSED_ROWS: RefusedRow[] = [
     },
     // The names it cut: the senderName and that participant's name, at least (the line's count is not pinned beyond
     // that).
-    counted: { line: NAME_CUT_LINE, count: 2, atLeast: true },
+    counted: { kind: 'namesCut', count: 2, atLeast: true },
   },
   {
     row: 'in a group of 201 participants',
@@ -107,7 +102,7 @@ const REFUSED_ROWS: RefusedRow[] = [
       expect([...(chat?.['participantHandles'] as string[])].sort()).toEqual(kept);
       expect((chat?.['participants'] as Participant[]).map(({ handle }) => handle).sort()).toEqual(kept);
     },
-    counted: { line: PARTICIPANT_LEFT_OUT_LINE, count: 1 },
+    counted: { kind: 'participantsLeftOut', count: 1 },
   },
 ];
 
@@ -134,13 +129,12 @@ test.each(REFUSED_ROWS)(
         expect(stored['text']).toBe(TEXT);
         expectStored(stored, (await cloudCopy('chats')).get(arrival.chat.guid), arrival);
 
-        // And the app's log holds a line counting the <counted>, with its ROWID range.
+        // And the app's log counts the <counted>, in one pass's line.
         await vi.waitFor(
           () => {
-            const [count, rows, ...more] = launched.logs.slice(logsBefore).flatMap((line) => counted.line.exec(line)?.slice(1) ?? []);
-            if (counted.atLeast === true) expect(Number(count)).toBeGreaterThanOrEqual(counted.count);
-            else expect(Number(count)).toBe(counted.count);
-            expect(rows).toBe(String(text.rowid));
+            const [counts, ...more] = passCounts(launched.logs.slice(logsBefore));
+            if (counted.atLeast === true) expect(counts?.[counted.kind]).toBeGreaterThanOrEqual(counted.count);
+            else expect(counts?.[counted.kind]).toBe(counted.count);
             expect(more).toEqual([]);
           },
           { timeout: LOG_WAIT_MS },

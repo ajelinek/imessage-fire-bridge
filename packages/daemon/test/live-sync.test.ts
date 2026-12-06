@@ -3,7 +3,7 @@
 // an AddressBook source database in temp folders, written by the test as Messages and Contacts would. The cloud copy
 // is read as an administrator on the Firestore emulator.
 import type { FetchLike } from '@modelcontextprotocol/client';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
 import {
   clearCloudCopy,
@@ -12,6 +12,7 @@ import {
   GROUP_MEMBER,
   JANE,
   linkOwner,
+  LOG_WAIT_MS,
   menuShown,
   MINUTE_MS,
   OUTAGE_RETRY_MS,
@@ -23,7 +24,7 @@ import {
   type AppleTimeUnit,
   type SwitchableBridge,
 } from './support.js';
-import { SYNC_CALL_PATH } from './sync-call-record.js';
+import { passCounts, SYNC_CALL_PATH } from './sync-call-record.js';
 import { attributedBody, MALFORMED_BLOB, MEDIUM_BLOB, MEDIUM_TEXT, SHORT_BLOB, SHORT_TEXT, textOfBytes, TINY_BLOB } from './attributed-body-fixtures.js';
 
 // The owner's reply comes this long after Jane's text (its sent time; the test does not wait).
@@ -53,8 +54,6 @@ const TEXT_FORMS: { form: string; text: string | null; attributedBody?: Buffer; 
 const TEXT_AT_LIMIT = textOfBytes(MAX_TEXT_LENGTH);
 const TEXT_OVER_LIMIT = textOfBytes(MAX_TEXT_LENGTH + 1);
 const NEXT_TEXT = 'Next one';
-// The app's log line counting the messages of a chunk stored without their text, by ROWID.
-const WITHHELD_LINE = /stored (\d+) messages? without (?:its|their) text: rows (.+)$/;
 // @TS008's Examples: how the first message is stored in chat.db, the text it syncs as, and whether it is counted as
 // stored without its text.
 const TEXT_EDGES: { form: string; text: string | null; attributedBody?: Buffer; expected: string | null; withheld: boolean }[] = [
@@ -210,10 +209,9 @@ test.each(TEXT_EDGES)('a text $form is stored with the right text, and the text 
       expect(messages.get(first.guid)?.['text']).toBe(expected);
       expect(messages.get(next.guid)?.['text']).toBe(NEXT_TEXT);
 
-      // And the app's log counts the first message, by its ROWID, when it is stored without its text, and holds no text
-      // from either message.
-      const counted = launched.logs.flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? []);
-      expect(counted).toEqual(withheld ? ['1', String(first.rowid)] : []);
+      // And the app's log counts the first message when it is stored without its text, and holds no text from either
+      // message.
+      await vi.waitFor(() => expect(passCounts(launched.logs)).toEqual(withheld ? [{ textWithheld: 1 }] : []), { timeout: LOG_WAIT_MS });
       const log = launched.logs.join('\n');
       expect([text, NEXT_TEXT].filter((written) => written !== null && log.includes(written))).toEqual([]);
     }, mac.appOptions);
@@ -288,7 +286,7 @@ test('a message with no service column takes its chat\'s, and one on a service t
       expect(messages.get(noService.guid)?.['service']).toBe('SMS');
       // And the unknown row is not stored, and the app's log counts it.
       expect(messages.has(skipped.guid)).toBe(false);
-      expect(launched.logs.filter((line) => line.includes('skipped 1 message with an unknown service'))).toHaveLength(1);
+      await vi.waitFor(() => expect(passCounts(launched.logs)).toEqual([{ unknownService: 1 }]), { timeout: LOG_WAIT_MS });
     }, mac.appOptions);
   });
 });

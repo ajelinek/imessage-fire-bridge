@@ -3,7 +3,7 @@
 // starts: one job at a time, the message's attachments captioned in order (captioner.ts) within one shared wait (2
 // minutes; tests shorten it). Once the job settles, with captions or with none (a captioner that failed, printed
 // nothing or ran past the wait, which is killed), its captions are kept in memory by ROWID and sync runs a pass, which
-// sends the row; they are forgotten once the watermark passes the row, at a rebuild and when sync stops, after which
+// sends the row; they are forgotten once the watermark passes the row, at a reset and when sync stops, after which
 // no job starts (a restart captions the row anew). Captioning switched off settles a held row with no captions at
 // once, ending its job. Log lines carry the row's ROWID, counts, a failure's kind and exit code, and durations only:
 // never the file's path, the command or a caption.
@@ -23,7 +23,7 @@ export type CaptionQueueOptions = {
   /** A job settled: sync runs a pass to send its row. */
   onSettled: () => void;
 };
-/** The job in progress: its row, and the abort that ends it (switched off, another row, a rebuild or a stop). */
+/** The job in progress: its row, and the abort that ends it (switched off, another row, a reset or a stop). */
 type Job = { rowid: number; abort: AbortController };
 
 const CAPTION_WAIT_MS = 2 * 60 * 1_000;
@@ -70,13 +70,13 @@ export class CaptionQueue {
     for (const settled of this.settled.keys()) if (settled <= rowid) this.settled.delete(settled);
   }
 
-  /** A rebuild: every caption is forgotten, and the job in progress ends (its captioner killed). */
+  /** A reset: every caption is forgotten, and the job in progress ends (its captioner killed). */
   clear(): void {
     this.endJob();
     this.settled.clear();
   }
 
-  /** Sync stopped: as at a rebuild, and no job starts again (a row still waiting stays held, captioned at the next launch). */
+  /** Sync stopped: as at a reset, and no job starts again (a row still waiting stays held, captioned at the next launch). */
   stop(): void {
     this.stopped = true;
     this.clear();

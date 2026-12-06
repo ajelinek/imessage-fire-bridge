@@ -1,29 +1,19 @@
-// F023 TS001-TS007 (Mac side): the menu-bar status and alerts, on the emulator bridge with a fixture Mac (and a Messages
-// stand-in where sending, send-support.ts), so no test runs the real osascript. The Linked menu's status section says when
-// sync last confirmed a pass and how many sends are pending and scheduled (from the link's open requests); a sync failure
-// that persists past the threshold (shortened here) and a failed send not yet seen in History each raise the attention
-// icon, a tooltip part and a line, and each clears when resolved: the next confirmed pass, and the Send History page
-// saying it has shown the failure (kept on this Mac across a restart). The popover's controller runs on window and IPC
-// stand-ins (popover-support.ts) with the real Send History and Status panels; the Status panel's snapshot follows the
-// same status.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+// F023 TS001-TS006 (Mac side): the Linked menu's status section and attention badge, on the emulator bridge with a
+// fixture Mac (and a Messages stand-in where sending). A persistent sync failure and a failed send each raise the badge;
+// they clear on the next confirmed pass and on opening History (memory only, so a restart shows the failure again).
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { expect, test, vi } from 'vitest';
 import { localOfInstant } from '../../function/src/local-time.js';
-import { deleteClientRecord } from '../../function/test/support.js';
 import type { BridgeApp } from '../src/app.js';
 import { POPOVER_SELECT_CHANNEL } from '../src/popover-window.js';
 import { SEND_HISTORY_CHANNELS, sendHistoryPanel } from '../src/send-history-panel.js';
-import { STATUS_CHANNELS, statusPanel, type StatusSnapshot } from '../src/status-panel.js';
 import { latestSnapshot, openedPopover, popoverStandIn, type PopoverStandIn } from './popover-support.js';
 import { queueSend, resumeWhenFinished, statusReaches, STATUS_WAIT_MS, useSendSettings, withSendingApp, type FakeMessages } from './send-support.js';
 import {
   chooseFromMenu,
   clearCloudCopy,
   countsLine,
-  EMULATOR_TOKEN_LIFETIME_S,
   FAILED_SEND_LINE,
   HOUR_MS,
   JANE,
@@ -36,13 +26,11 @@ import {
   NOTHING_PENDING,
   PAUSE_ITEM,
   POPOVER_ITEM,
-  registeredClientId,
   shortTime,
   statusSectionShown,
   SYNC_ERROR_LINE,
   syncedWithinBudget,
   UP_TO_DATE_LINES,
-  waitForMenuLines,
   withLaunchedApp,
   withMacFixture,
   withRestartedApp,
@@ -51,7 +39,6 @@ import {
 } from './support.js';
 import { SYNC_CALL_PATH } from './sync-call-record.js';
 
-const PRELOAD = join(import.meta.dirname, '..', 'src', 'popover-preload.cts');
 const UTC = 'UTC';
 const LINKED_TOOLTIP = 'iMessage Fire Bridge: Linked';
 // How long the menu or a snapshot takes to follow a change at the bridge or on the Mac.
@@ -61,9 +48,6 @@ const SYNC_ERROR_AFTER_MS = 3_000;
 const MARGIN_MS = 1_500;
 // One attempt per send, so a failed one fails at once (attempts exhausted).
 const ONE_ATTEMPT = { maxAttempts: 1, imessageAttemptsBeforeSms: 5, backoffBaseSeconds: 1, backoffMaxSeconds: 1 };
-// The app signs out within one access-token lifetime of its registration being deleted, and a little more.
-const SIGN_OUT_WAIT_MS = 3 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
-const HEALTHY_SNAPSHOT = { state: 'loaded', pending: 0, scheduled: 0, paused: false, attention: [] };
 /** A linked app syncing a fixture Mac with a chat with Jane. */
 type Syncing = { mac: MacFixture; jane: FixtureChat; app: BridgeApp };
 
@@ -100,10 +84,9 @@ test('the Linked menu shows when sync last confirmed and nothing pending, after 
   }),
 );
 
-test('the counts and the pause follow the outbox in the menu and the Status panel @TS002 @happyPath', { timeout: 60_000 }, () =>
+test('the counts and the pause follow the outbox in the menu @TS002 @happyPath', { timeout: 60_000 }, () =>
   withSendingApp(async ({ launched: { app }, token }) => {
     resumeWhenFinished();
-    const stand = openedPopover([statusPanel(app)]);
     // Given sending is paused.
     await vi.waitFor(() => expect(app.sendPause.paused).toBe(false), { timeout: FOLLOW_MS });
     await chooseFromMenu(app, PAUSE_ITEM);
@@ -115,34 +98,30 @@ test('the counts and the pause follow the outbox in the menu and the Status pane
     // Then the menu shows "2 pending · 1 scheduled", the tooltip says sending is paused, and the icon is not attention.
     await vi.waitFor(() => expect(statusSectionShown(app)[1]?.line).toBe(countsLine(2, 1)), { timeout: FOLLOW_MS });
     expect([menuShown(app).tooltip, menuIconShown(app)]).toEqual([`${LINKED_TOOLTIP}, sending paused`, 'solid']);
-    // And the Status panel's snapshot says so too.
-    await vi.waitFor(() => expect(statusSnapshot(stand)).toMatchObject({ state: 'loaded', pending: 2, scheduled: 1, paused: true }), { timeout: FOLLOW_MS });
 
     // When the owner resumes and both queued texts are sent.
     await chooseFromMenu(app, PAUSE_ITEM);
     for (const { requestId } of queued) await statusReaches(token, requestId, 'sent', 3 * STATUS_WAIT_MS);
 
-    // Then the menu shows "0 pending · 1 scheduled", and the snapshot is not paused.
+    // Then the menu shows "0 pending · 1 scheduled", and the tooltip no longer says paused.
     await vi.waitFor(() => expect(statusSectionShown(app)[1]?.line).toBe(countsLine(0, 1)), { timeout: FOLLOW_MS });
     expect(menuShown(app).tooltip).toBe(LINKED_TOOLTIP);
-    await vi.waitFor(() => expect(statusSnapshot(stand)).toMatchObject({ state: 'loaded', pending: 0, scheduled: 1, paused: false }), { timeout: FOLLOW_MS });
   }),
 );
 
 test('the last sync moves forward when a new message is synced @TS003', { timeout: 60_000 }, () =>
   withSendingApp(async ({ mac, jane, launched: { app } }) => {
     // Given the app linked and synced.
-    const stand = openedPopover([statusPanel(app)]);
-    const before = await vi.waitFor(() => lastSyncShown(stand), { timeout: FOLLOW_MS });
+    const before = await vi.waitFor(() => lastSync(app), { timeout: FOLLOW_MS });
 
     // When a new message lands in chat.db and is synced.
     const written = mac.messages.write(jane, { text: 'F023 last sync' });
     await syncedWithinBudget('messages', written.guid, written.writtenAtMs);
 
-    // Then the Status snapshot's last sync is later than before, after the message was written, and the menu shows it.
+    // Then the last sync is later than before, after the message was written, and the menu shows it.
     await vi.waitFor(
       () => {
-        const after = lastSyncShown(stand);
+        const after = lastSync(app);
         expect(after).toBeGreaterThan(before);
         expect(after).toBeGreaterThanOrEqual(written.writtenAtMs);
         expect(statusSectionShown(app)[0]?.line).toBe(`Last synced ${shortTime(after)}`);
@@ -162,7 +141,6 @@ test('a sync error raises the badge only once it persists, and clears when sync 
     return new Response('sync unavailable', { status: 503 });
   };
   await withSyncingApp(failingSync, async ({ mac, jane, app }) => {
-    const stand = openedPopover([statusPanel(app)]);
     await vi.waitFor(() => expect(app.syncHealth?.lastSyncedAt).toBeDefined(), { timeout: FOLLOW_MS });
     const icons: string[] = [];
     app.onSyncHealth(() => icons.push(menuIconShown(app)));
@@ -185,34 +163,31 @@ test('a sync error raises the badge only once it persists, and clears when sync 
     await vi.waitFor(() => expect(failedAt).toHaveLength(2), { timeout: FOLLOW_MS });
     // Then before the threshold there is no badge.
     expect(menuIconShown(app)).toBe('solid');
-    // And once it passes the icon is attention, with the sync line (which cannot be chosen), the tooltip part and the
-    // snapshot's attention entry.
+    // And once it passes the icon is attention, with the sync line (which cannot be chosen) and the tooltip part.
     await vi.waitFor(() => expect(menuIconShown(app)).toBe('attention'), { timeout: SYNC_ERROR_AFTER_MS + MARGIN_MS });
     expect(statusSectionShown(app).slice(2)).toEqual([{ line: SYNC_ERROR_LINE, canBeChosen: false }]);
     expect(menuShown(app).tooltip).toBe(`${LINKED_TOOLTIP}, messages aren’t syncing`);
-    await vi.waitFor(() => expect(statusSnapshot(stand)).toMatchObject({ state: 'loaded', attention: [{ id: 'syncError' }] }), { timeout: FOLLOW_MS });
 
     // When the bridge answers again and a pass is confirmed.
     failing = false;
     const after = mac.messages.write(jane, { text: 'F023 syncing again' });
     await syncedWithinBudget('messages', after.guid, after.writtenAtMs);
 
-    // Then the line, the tooltip part and the attention entry are gone, and the icon is solid.
+    // Then the line and the tooltip part are gone, and the icon is solid.
     await vi.waitFor(() => expect(menuIconShown(app)).toBe('solid'), { timeout: FOLLOW_MS });
     expect(statusSectionShown(app).slice(2)).toEqual([]);
     expect(menuShown(app).tooltip).toBe(LINKED_TOOLTIP);
-    await vi.waitFor(() => expect(statusSnapshot(stand)).toMatchObject({ state: 'loaded', attention: [] }), { timeout: FOLLOW_MS });
   });
 });
 
-test('a failed send raises the badge until the owner has seen it in History, and a later failure raises it again @TS005 @happyPath', { timeout: 90_000 }, () =>
+test('a failed send raises the badge until the owner opens History, and a later failure raises it again @TS005 @happyPath', { timeout: 90_000 }, () =>
   withSendingApp(async ({ launched: { app }, messages, token }) => {
-    // Given one attempt per send, Messages failing, and the popover's controller running with the History and Status panels.
+    // Given one attempt per send, Messages failing, and the popover's controller running with the History panel.
     await useSendSettings(ONE_ATTEMPT);
-    const stand = popoverStandIn([sendHistoryPanel(app), statusPanel(app)]);
+    const stand = popoverStandIn([sendHistoryPanel(app)]);
 
     // When a text fails.
-    const failure = await failedSend(messages, token);
+    await failedSend(messages, token);
 
     // Then the icon is attention, the menu shows the failed-send line (which can be chosen), and the tooltip says so.
     await vi.waitFor(() => expect(menuIconShown(app)).toBe('attention'), { timeout: FOLLOW_MS });
@@ -226,14 +201,9 @@ test('a failed send raises the badge until the owner has seen it in History, and
     expect(window.sent).toEqual([]);
     window.ready();
     expect(window.snapshots(POPOVER_SELECT_CHANNEL)).toEqual(['send-history']);
-    // And the Status panel's snapshot names the failed-send source.
-    expect(statusSnapshot(stand)).toMatchObject({ state: 'loaded', attention: [{ id: 'failedSends' }] });
 
-    // When the page says it has shown failures only up to a time before this one, the badge stays.
-    expect(await stand.intent(SEND_HISTORY_CHANNELS.seen, { through: new Date(Date.parse(failure) - 1).toISOString() })).toEqual({ ok: true });
-    expect(menuIconShown(app)).toBe('attention');
-    // When it says it has shown this failure, the badge clears: the icon solid, the line gone.
-    await stand.intent(SEND_HISTORY_CHANNELS.seen, { through: failure });
+    // When the History tab says it was opened, the badge clears: the icon solid, the line gone.
+    expect(await stand.intent(SEND_HISTORY_CHANNELS.seen, undefined)).toEqual({ ok: true });
     expect([menuIconShown(app), statusSectionShown(app).slice(2), menuShown(app).tooltip]).toEqual(['solid', [], LINKED_TOOLTIP]);
 
     // When another text fails later, the badge returns.
@@ -243,17 +213,17 @@ test('a failed send raises the badge until the owner has seen it in History, and
   }),
 );
 
-test('a failure seen in History stays seen after a restart, while a newer one raises the badge @TS006', { timeout: 120_000 }, () =>
+test('after a restart a failure seen before shows again until History is opened @TS006', { timeout: 120_000 }, () =>
   withSendingApp(async (sending) => {
     const { launched, messages, token } = sending;
-    // Given a failure acknowledged as in TS005.
+    // Given a failure seen in History as in TS005.
     await useSendSettings(ONE_ATTEMPT);
     const stand = popoverStandIn([sendHistoryPanel(launched.app)]);
     const failure = await failedSend(messages, token);
     await vi.waitFor(() => expect(statusSectionShown(launched.app).slice(2)).toEqual([{ line: FAILED_SEND_LINE, canBeChosen: true }]), { timeout: FOLLOW_MS });
     stand.controller.open();
     stand.windows[0]?.ready();
-    await stand.intent(SEND_HISTORY_CHANNELS.seen, { through: failure });
+    await stand.intent(SEND_HISTORY_CHANNELS.seen, undefined);
     expect(statusSectionShown(launched.app).slice(2)).toEqual([]);
 
     // When the app restarts with the same data folder and links.
@@ -262,40 +232,16 @@ test('a failure seen in History stays seen after a restart, while a newer one ra
       const restarted = openedPopover([sendHistoryPanel(app)]);
       await app.start();
 
-      // Then once its history is loaded the badge is not raised for that failure.
+      // Then once its history is loaded the badge is raised again for that failure.
       await vi.waitFor(() => expect(historyHolds(restarted, failure)).toBe(true), { timeout: FOLLOW_MS });
-      expect([menuIconShown(app), statusSectionShown(app).slice(2)]).toEqual(['solid', []]);
-
-      // When a newer text fails, unseen, the badge is raised.
-      await failedSend(messages, token);
       await vi.waitFor(() => expect(statusSectionShown(app).slice(2)).toEqual([{ line: FAILED_SEND_LINE, canBeChosen: true }]), { timeout: FOLLOW_MS });
+
+      // When History is opened, it clears.
+      await restarted.intent(SEND_HISTORY_CHANNELS.seen, undefined);
+      expect([menuIconShown(app), statusSectionShown(app).slice(2)]).toEqual(['solid', []]);
     }, sending.options);
   }),
 );
-
-test('the Status panel says not linked before link, follows the app once linked, and not linked after sign-out @TS007', { timeout: 60_000 }, () =>
-  withLaunchedApp(async (launched, keychain) => {
-    // Given the popover's controller with the Status panel, before link.
-    const stand = openedPopover([statusPanel(launched.app)]);
-    expect(statusSnapshot(stand)).toEqual({ state: 'notLinked' });
-
-    // When the app links (with no message sync, so no last sync).
-    await linkOwner(launched);
-
-    // Then its snapshot is loaded, with nothing pending or scheduled, not paused, and no attention source.
-    await vi.waitFor(() => expect(statusSnapshot(stand)).toEqual({ ...HEALTHY_SNAPSHOT, lastSyncAt: null }), { timeout: FOLLOW_MS });
-
-    // When the bridge ends the app's sign-in, it says it is not linked again.
-    await deleteClientRecord(await registeredClientId(keychain));
-    await waitForMenuLines(launched.app, ['Signed out', 'The bridge ended this sign-in.'], SIGN_OUT_WAIT_MS);
-    await vi.waitFor(() => expect(statusSnapshot(stand)).toEqual({ state: 'notLinked' }), { timeout: FOLLOW_MS });
-  }),
-);
-
-test('the popover\'s preload names the Status panel\'s channel and the Send History panel\'s seen intent @TS007', () => {
-  const preload = readFileSync(PRELOAD, 'utf8');
-  expect([...Object.values(STATUS_CHANNELS), SEND_HISTORY_CHANNELS.seen].filter((channel) => !preload.includes(`'${channel}'`))).toEqual([]);
-});
 
 /** Runs the body on a fixture Mac with a chat with Jane and the app linked, syncing through this fetch, with the sync error threshold shortened. */
 async function withSyncingApp(fetch: FetchLike, body: (syncing: Syncing) => Promise<void>): Promise<void> {
@@ -322,16 +268,11 @@ async function failedSend(messages: Pick<FakeMessages, 'plan'>, token: string): 
   return updatedAt;
 }
 
-/** The last Status snapshot the popover's open window was sent. */
-function statusSnapshot(stand: PopoverStandIn): StatusSnapshot | undefined {
-  return latestSnapshot(stand, STATUS_CHANNELS.snapshot) as StatusSnapshot | undefined;
-}
-
-/** The last sync the latest Status snapshot shows, in epoch ms; throws until it is loaded with one. */
-function lastSyncShown(stand: PopoverStandIn): number {
-  const snapshot = statusSnapshot(stand);
-  if (snapshot?.state !== 'loaded' || snapshot.lastSyncAt === null) throw new Error('no last sync shown yet');
-  return Date.parse(snapshot.lastSyncAt);
+/** When sync last confirmed a pass (epoch ms); throws before the first. */
+function lastSync(app: BridgeApp): number {
+  const at = app.syncHealth?.lastSyncedAt;
+  if (at === undefined) throw new Error('no sync confirmed yet');
+  return at;
 }
 
 /** Whether the latest Send History snapshot is loaded and holds a failure updated at this time. */

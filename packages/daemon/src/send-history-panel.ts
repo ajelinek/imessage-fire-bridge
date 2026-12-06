@@ -3,12 +3,11 @@
 // reason, attempts, text and requesting app), kept by bridge-list-feed.ts as the Pending Sends list is: refetched when
 // the popover opens, on every change to the open requests while linked (a send finishing is one), on becoming linked,
 // and on the page's Try Again. Read-only: refresh is its one intent. Nothing here logs, so no recipient or text reaches a
-// log. F023: each page fetched goes to the core's failed sends (failed-sends.ts), and the page's seen intent (the newest
-// failure it has shown the owner, shape-checked, never trusted) acknowledges failures up to it, which clears the menu
-// bar's failed-send badge.
+// log. F023: each page fetched goes to the core's failed sends (failed-sends.ts); the page's payload-free seen intent
+// (History opened) marks them seen, which clears the menu bar's failed-send badge.
 import type { SendHistory } from '../../function/src/send-history.js';
 import type { BridgeApp } from './app.js';
-import { BridgeListFeed, isRecord, isString, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
+import { BridgeListFeed, LOAD_FAILED, type BridgeListCore, type BridgeListSnapshot } from './bridge-list-feed.js';
 import type { BridgeCallOptions } from './link.js';
 import type { PopoverPanel } from './popover-window.js';
 import { listSendHistory } from './trpc.js';
@@ -33,8 +32,8 @@ export function sendHistoryPanel(core: SendHistoryCore): PopoverPanel {
     return history;
   };
   return new BridgeListFeed(core, fetchHistory, LOAD_FAILED).panel(SEND_HISTORY_CHANNELS, {
-    [SEND_HISTORY_CHANNELS.seen]: (input) => {
-      if (isRecord(input) && isString(input['through'])) core.failedSends.seen(input['through']);
+    [SEND_HISTORY_CHANNELS.seen]: () => {
+      core.failedSends.seen();
       return SEEN;
     },
   });

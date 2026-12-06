@@ -1,4 +1,4 @@
-// One confirmation alert at a time (F007's rebuild alert): a click that would show an alert while another is open is
+// One confirmation alert at a time (F007's reset alert): a click that would show an alert while another is open is
 // ignored.
 import type { AppOptions } from './app-options.js';
 import type { ConfirmAlert } from './menu.js';

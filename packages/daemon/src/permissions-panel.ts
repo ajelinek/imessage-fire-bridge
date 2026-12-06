@@ -12,8 +12,8 @@ import type { PopoverPanel } from './popover-window.js';
 export const PERMISSIONS_CHANNELS = { snapshot: 'permissions:snapshot', check: 'permissions:check', openSettings: 'permissions:open-settings' } as const;
 /** The panel's id in the popover's page (renderer/panels/permissions.js), which the menu's permission-lost line opens. */
 export const PERMISSIONS_PANEL_ID = 'permissions';
-/** What the panel shows: when last checked (ISO; null before the first), whether a check runs, whether any permission needs granting again after a rebuild, and each permission in order. */
-export type PermissionsSnapshot = { state: 'loaded'; checkedAt: string | null; checking: boolean; rebuilt: boolean; permissions: PermissionView[] };
+/** What the panel shows: when last checked (ISO; null before the first), whether a check runs, and each permission in order. */
+export type PermissionsSnapshot = { state: 'loaded'; checkedAt: string | null; checking: boolean; permissions: PermissionView[] };
 
 // Every intent's one answer, once it is done.
 const DONE = { ok: true } as const;
@@ -43,7 +43,7 @@ export function permissionsPanel(check: Pick<PermissionCheck, 'view' | 'onChange
 
 function permissionsSnapshot({ view }: Pick<PermissionCheck, 'view'>): PermissionsSnapshot {
   const { checkedAt, checking, permissions } = view;
-  return { state: 'loaded', checkedAt: checkedAt === undefined ? null : new Date(checkedAt).toISOString(), checking, rebuilt: permissions.some(({ regrant }) => regrant), permissions };
+  return { state: 'loaded', checkedAt: checkedAt === undefined ? null : new Date(checkedAt).toISOString(), checking, permissions };
 }
 
 // The page's { id } (untrusted) as one of the three permissions; throws for anything else.

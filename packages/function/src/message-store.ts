@@ -2,7 +2,7 @@
 // and of its chats, then one batched write (all or nothing), at most one write per document. F005 creates messages and
 // merges chats; F006 merges updates (edits, unsends and receipts) and tapbacks' reactions into messages already stored,
 // or into the create of a message the same call stores; a chat merge keeps the later lastMessageAt (F007), so a
-// replayed history never moves it back. Also a rebuild's wipe (F007): one call's batched delete of messages, then chats,
+// replayed history never moves it back. Also a reset's wipe (F007): one call's batched delete of messages, then chats,
 // which (F011) also increments system/settings' syncEpoch, so agents' messages_since cursors go stale.
 // F008: a message's stored text is its body with its attachments' captions (api-contract.ts's textWithCaptions), at
 // create and on an edit (from its stored attachments, so an edit keeps them), and its attachments are stored only when

@@ -5,7 +5,7 @@
 // shell's window.popover.hide(), which asks main to hide the popover (Escape with no dialog open). No ipcRenderer, no
 // channel the page can name, no Node. A sandboxed preload can require no module of the app's, so each panel's channels
 // are named again here, as its main-side module names them (a test checks they match). A later panel adds one entry.
-// F023: the Status panel's entry, Send History's seen intent, and the shell's window.popover.onSelect(callback), which
+// F023: Send History's seen intent, and the shell's window.popover.onSelect(callback), which
 // gets the id of the panel main asks the page to select (once, when it opens the popover on a panel). F024: the
 // Permissions panel's entry. F027: the Health Check panel's.
 import electron = require('electron');
@@ -22,7 +22,6 @@ const PANELS: Readonly<Record<string, PanelChannels>> = {
   permissions: { snapshot: 'permissions:snapshot', intents: { check: 'permissions:check', openSettings: 'permissions:open-settings' } },
   sendHistory: { snapshot: 'send-history:snapshot', intents: { refresh: 'send-history:refresh', seen: 'send-history:seen' } },
   settings: { snapshot: 'settings:snapshot', intents: { save: 'settings:save', refresh: 'settings:refresh' } },
-  status: { snapshot: 'status:snapshot', intents: {} },
   trustedPeople: {
     snapshot: 'trusted-people:snapshot',
     intents: { add: 'trusted-people:add', update: 'trusted-people:update', remove: 'trusted-people:remove', refresh: 'trusted-people:refresh' },

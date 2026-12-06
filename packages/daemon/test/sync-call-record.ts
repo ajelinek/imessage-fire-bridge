@@ -7,7 +7,7 @@
 // unrecorded, as do the settings.* procedures (F016's owner zone, F019's pause read on Linked): they are not sync calls.
 // F007 adds each call's procedure (sync.pushMessages or sync.wipe) and when it was answered, and an answer
 // the stand-in keeps from the app until the test releases it (holdAnswer, holdNthAnswer), and the failing or held
-// answers from the nth call of a procedure on (answerFromNth). Also TSM004's setup for a scenario that
+// answers to a procedure's calls from its nth on (answerFromNth). Also TSM004's setup for a scenario that
 // reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart,
 // tenSecondsAfterLinked), a replay's setback of the app's saved watermark (rewindWatermark), a first start's
 // replacement of it (replaceWatermark), and the sync calls a test sends straight to the bridge as the app
@@ -25,7 +25,6 @@ import { expect } from 'vitest';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
 import type { PushMessagesInput } from '../../function/src/router.js';
 import { longLivedCopy, PUBLIC_BASE_URL } from '../../function/test/support.js';
-import { ChatDb } from '../src/chat-db.js';
 import type { MessageSyncPaths } from '../src/sync.js';
 import { randomPhone, SENTINEL_LENGTH, type Sentinels } from './sentinels.js';
 import {
@@ -126,7 +125,7 @@ export type SyncCallRecord = { fetch: FetchLike; calls: SyncCall[]; answerWith(s
 /**
  * TSM004's recorded setup: the Mac fixture with its one-to-one iMessage chat with "+15551234567" (`jane`), the
  * stand-in's record of the app's sync calls, the stand-in itself (`bridge`), the confirmation alert stand-in (`alerts`,
- * F007's rebuild alert), and the app launched with them (`options`) and linked as the owner.
+ * F007's reset alert), and the app launched with them (`options`) and linked as the owner.
  */
 export type RecordedLinkedApp = {
   mac: MacFixture;
@@ -227,43 +226,27 @@ export async function tenSecondsAfterLinked({ app }: LaunchedApp): Promise<void>
 
 /**
  * Sets the app's saved watermark back to `to` (as if the app stopped after the bridge stored a pass but before it saved
- * the watermark), once it is checked to hold `expected`, keeping its other fields (the bridge it belongs to) and saving
- * with it the Messages ID of the fixture chat.db's row at `to` (F007), the pair the app saves together. The app must be
- * stopped.
+ * the watermark), once it is checked to hold `expected`, keeping its other fields. The app must be stopped.
  */
 export function rewindWatermark({ messageSync }: { messageSync: MessageSyncPaths }, { expected, to }: { expected: number; to: number }): void {
   const { path, saved } = savedWatermark(messageSync);
   expect(saved.rowid).toBe(expected);
-  const chatDb = new ChatDb(join(messageSync.messagesDir, 'chat.db'));
-  try {
-    writeFileSync(path, JSON.stringify({ ...saved, rowid: to, watermarkMessagesId: chatDb.guidAt(to) }));
-  } finally {
-    chatDb.close();
-  }
+  writeFileSync(path, JSON.stringify({ ...saved, rowid: to }));
 }
 
-/**
- * What a first start finds in place of the app's watermark file: a file from F005 or none (F006 TS016), or a file from
- * F006 (F007 TS003).
- */
-export type WatermarkReplacement = 'from F005' | 'from F006' | 'none';
+/** What a first start finds in place of the app's watermark file: a file from F005 or none (F006 TS016). */
+export type WatermarkReplacement = 'from F005' | 'none';
 
 /**
  * Replaces the app's saved watermark file, once it is checked to hold a change cursor: with the file F005 wrote (the
- * same bridge and ROWID only: no change cursor, and none of F007's load fields), the file F006 wrote (the same bridge,
- * ROWID and change cursor, and none of F007's load fields), or with no file. Returns the replacement file's ROWID
- * (undefined for no file). The app must be stopped.
+ * same bridge and ROWID only, no change cursor), or with no file. The app must be stopped.
  */
-export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): number | undefined {
+export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): void {
   const { path, saved } = savedWatermark(messageSync);
   const { baseUrl, rowid, changedAt } = saved;
   expect(changedAt).toEqual(expect.any(Number));
-  if (by === 'none') {
-    rmSync(path);
-    return undefined;
-  }
-  writeFileSync(path, JSON.stringify(by === 'from F006' ? { baseUrl, rowid, changedAt } : { baseUrl, rowid }));
-  return rowid;
+  if (by === 'none') rmSync(path);
+  else writeFileSync(path, JSON.stringify({ baseUrl, rowid }));
 }
 
 // The app's watermark file and what it holds.
@@ -333,15 +316,12 @@ export function holdNthAnswer(syncCalls: SyncCallRecord, procedure: string, nth:
 }
 
 /**
- * Has the stand-in answer every sync call of the app's with this answer (an HTTP status, or HELD) from its nth call of
- * this procedure from now on (F007's "from the rebuild's <n>th <kind> call on"); the calls before it pass on.
+ * Has the stand-in answer the app's calls of this procedure with this answer (an HTTP status, or HELD) from its nth from
+ * now on; its calls before it, and every call of another procedure, pass on.
  */
 export function answerFromNth(syncCalls: SyncCallRecord, procedure: string, nth: number, answer: number | typeof HELD): void {
   let made = 0;
-  syncCalls.answerWith((_index, call) => {
-    if (call.procedure === procedure) made += 1;
-    return made >= nth ? answer : undefined;
-  });
+  syncCalls.answerWith((_index, call) => (call.procedure === procedure && ++made >= nth ? answer : undefined));
 }
 
 // The ROWIDs of the messages a sync call's body carries (sync.pushMessages' input, as the app's tRPC client sends it;
@@ -400,9 +380,24 @@ export function pushedLines(logs: string[]): PushedLine[] {
   return logs.flatMap((line) => {
     const match = PUSHED_LINE.exec(line);
     if (match === null) return [];
-    const counts = Object.fromEntries((match[3] as string).trim().split(' ').map((count) => count.split('=')).map(([name, value]) => [name, Number(value)]));
-    return [{ first: Number(match[1]), last: Number(match[2]), counts }];
+    return [{ first: Number(match[1]), last: Number(match[2]), counts: countsOf(match[3] as string) }];
   });
+}
+
+// The app's one line per pass counting what it skipped, left out, cut or withheld, by kind.
+const PASS_COUNTS_LINE = /^message sync pass counts: ((?:\w+=\d+ ?)+)$/;
+
+/** The counts of each pass's counts line in the app's log, by kind. */
+export function passCounts(logs: string[]): Record<string, number>[] {
+  return logs.flatMap((line) => {
+    const match = PASS_COUNTS_LINE.exec(line);
+    return match === null ? [] : [countsOf(match[1] as string)];
+  });
+}
+
+// A log line's "name=count" list, by name.
+function countsOf(list: string): Record<string, number> {
+  return Object.fromEntries(list.trim().split(' ').map((count) => count.split('=')).map(([name, value]) => [name, Number(value)]));
 }
 
 /** Whether this sync call or log line's counts carry updates or reactions (the calls that carry changes). */

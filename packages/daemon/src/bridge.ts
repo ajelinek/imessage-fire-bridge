@@ -1,6 +1,5 @@
 // Which bridge the app talks to, fixed per build: the emulator build points at the Hosting emulator and the Auth and
-// Firestore emulators; the production build at the Hosting domain. F024: each build also stamps its own id
-// (build-info.json), so the app can tell a rebuild, which macOS sees as a new signature.
+// Firestore emulators; the production build at the Hosting domain.
 import { PROJECT_ID } from '../../function/src/web-config.js';
 
 export type BuildTarget = 'emulator' | 'prod';
@@ -31,18 +30,4 @@ export function bridgeConfigJson(target: BridgeTarget): string {
 export function parseBridgeConfig(json: string): BridgeTarget {
   const config = JSON.parse(json) as Omit<BridgeTarget, 'baseUrl'> & { baseUrl: string };
   return { ...config, baseUrl: new URL(config.baseUrl) };
-}
-
-/** The build-info file beside the bridge config (F024), holding the id each build stamps (scripts/build-app.mjs). */
-export const BUILD_INFO_FILE = 'build-info.json';
-
-/** The build info a build fixes into the app: its id, as JSON. */
-export function buildInfoJson(buildId: string): string {
-  return `${JSON.stringify({ buildId })}\n`;
-}
-
-/** The build id read back from the build info (buildInfoJson); undefined when it holds none. */
-export function parseBuildId(json: string): string | undefined {
-  const { buildId } = JSON.parse(json) as { buildId?: unknown };
-  return typeof buildId === 'string' && buildId !== '' ? buildId : undefined;
 }

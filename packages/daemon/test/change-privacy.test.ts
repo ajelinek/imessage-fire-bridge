@@ -46,6 +46,7 @@ import {
   appTestCredential,
   carriesChanges,
   expectNotPushed,
+  passCounts,
   pushedLines,
   sendSyncCall,
   sentinelSyncCall,
@@ -60,9 +61,6 @@ import {
 const DENIED = { code: 'permission-denied' };
 // A service the app does not know, whose messages it skips.
 const UNKNOWN_SERVICE = 'NotAService';
-// The app's log line counting the messages of a chunk stored without their text, by ROWID.
-const WITHHELD_LINE = /stored (\d+) messages? without (?:its|their) text: rows (.+)$/;
-const SKIPPED_LINE = 'skipped 1 message with an unknown service';
 // The retry after the first failed call (5 seconds), and from it the cloud copy holds the text within the sync budget.
 const RETRY_BUDGET_MS = 5_000 + SYNC_BUDGET_MS;
 // The bridge moved back one API version below the app's (which speaks API_VERSION, the emulator bridge's own), as an
@@ -254,9 +252,8 @@ test(
       // Then the call that retries it is confirmed, and the cloud copy holds the text without its text.
       await storedWithText(withheld.guid, null, withheld.writtenAtMs, { budgetMs: RETRY_BUDGET_MS });
       expect(syncCalls.calls.map(({ status }) => status)).toEqual([SERVER_ERROR_STATUS, ANSWERED_STATUS]);
-      // And the app's log counts the skipped text once, and the text stored without its text once, by its ROWID.
-      await vi.waitFor(() => expect(launched.logs.filter((line) => line.includes(SKIPPED_LINE))).toHaveLength(1), { timeout: LOG_WAIT_MS });
-      expect(launched.logs.flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? [])).toEqual(['1', String(withheld.rowid)]);
+      // And the app's log counts the skipped text and the text stored without its text once, in one pass's line.
+      await vi.waitFor(() => expect(passCounts(launched.logs)).toEqual([{ unknownService: 1, textWithheld: 1 }]), { timeout: LOG_WAIT_MS });
     });
   },
 );

@@ -2,7 +2,7 @@
 // photo uncaptioned at once, and one that runs past the caption wait (shortened here), or exits leaving a child that
 // holds its output open, is killed with its children at the wait's end; either way the photo syncs with its body as
 // text and its metadata without a caption, the messages after it follow, and the failure's log line carries only its
-// kind, exit code and duration (TS005). A history load and a rebuild's reload caption nothing and wait for nothing,
+// kind, exit code and duration (TS005). A history load and a reset's reload caption nothing and wait for nothing,
 // while the live rows after them are captioned (TS006). The Mac is a fixture (sync-call-record's recorded setup, with
 // captioning-support's photos and fixture captioners); the cloud copy is read as an administrator.
 import { dirname } from 'node:path';
@@ -20,7 +20,7 @@ import {
   type CaptionerBehavior,
   type FixtureCaptioner,
 } from './captioning-support.js';
-import { chooseRebuildInAlert } from './history-support.js';
+import { answerResetAlert } from './history-support.js';
 import { cloudCopy, storedMatching, SYNC_BUDGET_MS, syncedWithinBudget, waitForUpToDate, type WrittenMessage } from './support.js';
 import { withRecordedLinkedApp } from './sync-call-record.js';
 
@@ -72,7 +72,7 @@ test.each(FAILURES)(
     ),
 );
 
-test('a history load and a rebuild\'s reload caption nothing, and the live photos after them are captioned @F008-TS006 @happyPath', { timeout: TEST_TIMEOUT_MS }, () => {
+test('a history load and a reset\'s reload caption nothing, and the live photos after them are captioned @F008-TS006 @happyPath', { timeout: TEST_TIMEOUT_MS }, () => {
   let captioner: FixtureCaptioner | undefined;
   const history: { photo: WrittenMessage; guid: string }[] = [];
   return withRecordedLinkedApp(
@@ -93,8 +93,8 @@ test('a history load and a rebuild\'s reload caption nothing, and the live photo
       await storedMatching(after.guid, { text: `Live\n[Attachment] ${CAPTION}` }, after.writtenAtMs);
       expect(captioner?.runs()).toHaveLength(1);
 
-      // When the owner rebuilds the cloud copy.
-      await chooseRebuildInAlert(app, alerts);
+      // When the owner resets the cloud copy.
+      await answerResetAlert(app, alerts, 'Reset');
       // Then once the reload is done, the live photo (now in the reload's backlog) is stored again with no caption, and
       // no captioner ran for the reload.
       await storedMatching(after.guid, { text: 'Live' }, Date.now(), { budgetMs: UP_TO_DATE_WAIT_MS });
@@ -102,7 +102,7 @@ test('a history load and a rebuild\'s reload caption nothing, and the live photo
       expect(captionsOf((await cloudCopy('messages')).get(after.guid), live.guid)).toEqual([undefined]);
       expect(captioner?.runs()).toHaveLength(1);
 
-      // When Jane sends a photo after the rebuild.
+      // When Jane sends a photo after the reset.
       const later = mac.messages.write(jane, { text: `Later${PLACEHOLDER}`, attachments: [photoAttachment(dir)] });
       // Then it is captioned.
       await storedMatching(later.guid, { text: `Later\n[Attachment] ${CAPTION}` }, later.writtenAtMs, { budgetMs: SYNC_BUDGET_MS });

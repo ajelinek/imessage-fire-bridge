@@ -2,10 +2,10 @@
 // only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link, refresh the bridge
 // session before each access token expires (retrying, as a restart does, while the network or the bridge is down, and
 // holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, publish the status the menu
-// shows, and while linked, sync the Mac's messages to the bridge and rebuild its copy (F005-F007). Split out: the status
-// (app-status.ts), the options (app-options.ts), the sync with its cloud-copy view, rebuild and schedule (F007) and
-// captioning choice (F008, linked-sync.ts), and its one-alert gate (alert-gate.ts), (F012) the sender of the queued texts
-// (sender.ts), and (F016) the owner's time zone kept in step with the bridge (owner-timezone.ts). The status is a
+// shows, and while linked, sync the Mac's messages to the bridge and reset its copy (F005-F007). Split out: the status
+// (app-status.ts), the options (app-options.ts), the sync with its cloud-copy view and reset (F007) and captioning choice
+// (F008, linked-sync.ts), and its one-alert gate (alert-gate.ts), (F012) the sender of the queued texts (sender.ts), and
+// (F016) the owner's time zone sent to the bridge each time the link opens (owner-timezone.ts). The status is a
 // latest-value snapshot with listeners; the link's open send requests and their changes pass through, and to the
 // sender. F017: the tray popover's panels make their bridge calls through callBridge, as the sync and the sender do.
 // F019: whether every send is paused is held by sendPause (send-pause.ts), read on becoming linked and cleared on
@@ -29,10 +29,6 @@ import { OwnerTimezoneSync } from './owner-timezone.js';
 import { PermissionCheck } from './permissions.js';
 import { SendPause } from './send-pause.js';
 import { Sender } from './sender.js';
-
-// The status and the options live in their own modules; importers keep taking them from here.
-export type { AppStatus } from './app-status.js';
-export type { AppOptions, SendRequestFields } from './app-options.js';
 
 type StatusListener = (status: AppStatus) => void;
 type OutboxListener = (change: OutboxChange) => void;
@@ -58,7 +54,7 @@ export class BridgeApp {
   // While linked only: the latest bridge access token (memory only, never logged).
   private accessToken: string | undefined;
   private link: Link | undefined;
-  // The message sync while linked, its cloud-copy view (also outside Linked) and the rebuild schedule (linked-sync.ts).
+  // The message sync while linked, with its cloud-copy view and reset (linked-sync.ts).
   private readonly messageSync: LinkedSync;
   // The sender of the queued texts while linked (F012), only with message sync's chat.db.
   private readonly sender: Sender | undefined;
@@ -66,7 +62,7 @@ export class BridgeApp {
   private readonly ownerTimezone: OwnerTimezoneSync | undefined;
   /** Whether every send is paused (F019): the app's one owner of it, read by the menu, the sender and the popover. */
   readonly sendPause: SendPause;
-  /** Whether a failed send is unseen in History (F023), acknowledged on this Mac. */
+  /** Whether a failed send is unseen (F023), cleared when History is opened. */
   readonly failedSends: FailedSends;
   /** What macOS allows the app (F024): checked from start() until stop(), and on the Permissions panel's ask. */
   readonly permissions: PermissionCheck;
@@ -88,9 +84,9 @@ export class BridgeApp {
     this.messageSync = new LinkedSync({ ...options, alerts, bridgeUrl: options.bridge.baseUrl, syncCall: (request) => this.syncCall(request) });
     const { messageSync, send, logger } = options;
     this.sendPause = new SendPause({ logger, call: (request) => this.syncCall(request) });
-    this.failedSends = new FailedSends({ userDataDir: messageSync?.userDataDir, bridgeUrl: options.bridge.baseUrl });
+    this.failedSends = new FailedSends();
     const { permissions } = options;
-    this.permissions = new PermissionCheck(permissions && { messagesDir: messageSync?.messagesDir, userDataDir: messageSync?.userDataDir, ...permissions });
+    this.permissions = new PermissionCheck(permissions && { messagesDir: messageSync?.messagesDir, ...permissions });
     if (messageSync !== undefined) {
       const { messagesDir } = messageSync;
       const pause = { paused: () => this.sendPause.paused === true, onPaused: () => this.sendPause.observe(true) };
@@ -112,14 +108,9 @@ export class BridgeApp {
     return this.link?.auth.currentUser ?? null;
   }
 
-  /** What the menu's cloud-copy line shows (F007): see LinkedSync.cloudCopy, also outside Linked (TS014). */
+  /** What the menu's cloud-copy line shows while linked (F007): see LinkedSync.cloudCopy. */
   get cloudCopy(): CloudCopyView | undefined {
     return this.messageSync.cloudCopy;
-  }
-
-  /** The rebuild schedule kept on this Mac (F007): the owner's choice, saved at once; none without message sync. */
-  get rebuildSchedule(): LinkedSync['schedule'] {
-    return this.messageSync.schedule;
   }
 
   /** The owner's captioning choice kept on this Mac (F008): saved at once; none without message sync. */
@@ -234,9 +225,9 @@ export class BridgeApp {
     }
   }
 
-  /** The owner chose "Rebuild Cloud Copy…" (F007): asks to confirm, and on Rebuild rebuilds (see LinkedSync.rebuild). */
-  rebuild(): Promise<void> {
-    return this.messageSync.rebuild();
+  /** The owner chose "Reset Cloud Copy…" (F007): asks to confirm, and on Reset resets (see LinkedSync.reset). */
+  resetCloudCopy(): Promise<void> {
+    return this.messageSync.reset();
   }
 
   /** While signing in, opens the same sign-in page once more; finishing on either page completes the sign-in. */

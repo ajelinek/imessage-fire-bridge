@@ -7,7 +7,7 @@
 // is refused (400) and leaves it as it is (TS003); a text the app first reads after it was unsent (either shape), or
 // with nothing else having happened to it, is stored as Messages now holds it (text, retractedAt, editedAt and
 // replyToGuid), and later passes leave it as it is (TS010); an edit whose new text is over the bridge's limit is stored
-// with text null and counted in the app's log by its ROWID once, with no part of the text in either log. The Mac is a fixture (sync-call-record's TSM004 setup, with
+// with text null and counted in the app's log once, with no part of the text in either log. The Mac is a fixture (sync-call-record's TSM004 setup, with
 // the safety poll lengthened beyond the scenario); the cloud copy is read, and written, as an administrator.
 import { expect, test, vi } from 'vitest';
 import { MAX_TEXT_LENGTH } from '../../function/src/api-contract.js';
@@ -26,7 +26,7 @@ import {
   syncedWithinBudget,
   type WrittenMessage,
 } from './support.js';
-import { appTestCredential, sendSyncCall, stopAndStart, tenSecondsAfterLinked, withRecordedLinkedApp } from './sync-call-record.js';
+import { appTestCredential, passCounts, sendSyncCall, stopAndStart, tenSecondsAfterLinked, withRecordedLinkedApp } from './sync-call-record.js';
 
 // Linking, the edit and the next text within their budgets, the restart and the wait after it, with room to spare.
 const TEST_TIMEOUT_MS = 60_000;
@@ -38,9 +38,6 @@ const EDIT_FIELDS = ['text', 'editedAt', 'updatedAt'];
 const FIRST_READ_BUDGET_MS = 10_000;
 // The fields a first-read text is stored with, which later passes leave as they were.
 const FIRST_READ_FIELDS = ['text', 'retractedAt', 'updatedAt'];
-
-// The app's line counting the messages stored without their text, by ROWID.
-const WITHHELD_LINE = /^message sync stored (\d+) messages? without (?:its|their) text: rows (.+)$/;
 
 // The Examples form for an edit that leaves the text column NULL and is stored only in attributedBody.
 const ATTRIBUTED_BODY_ONLY = 'stored only in the attributed body';
@@ -150,7 +147,7 @@ test.each(EDITS)(
 );
 
 test(
-  "an edit to a text over the bridge's limit is stored without its text, counted once by its ROWID, and logged with no part of it @TS002 @edgePath",
+  "an edit to a text over the bridge's limit is stored without its text, counted once, and logged with no part of it @TS002 @edgePath",
   { timeout: TEST_TIMEOUT_MS },
   async () => {
     await withRecordedLinkedApp(async ({ mac, jane, launched }) => {
@@ -159,7 +156,7 @@ test(
       const { document: sent } = await syncedWithinBudget('messages', dinner.guid, dinner.writtenAtMs);
       const logOffset = await bridgeLogSize();
       const logsBefore = launched.logs.length;
-      const withheldCounts = (): string[] => launched.logs.slice(logsBefore).flatMap((line) => WITHHELD_LINE.exec(line)?.slice(1) ?? []);
+      const withheldCounts = (): Record<string, number>[] => passCounts(launched.logs.slice(logsBefore));
 
       // When the owner edits it, from the owner's iPhone, to a text one character over the bridge's limit, made of a
       // sentinel.
@@ -169,8 +166,8 @@ test(
       // updatedAt.
       const edited = await storedWithText(dinner.guid, null, editedAtMs, { before: sent });
       expect(edited).toMatchObject({ text: null, editedAt: new Date(editedAtMs) });
-      // And the app's log holds a line counting 1 message stored without its text, with its ROWID.
-      await vi.waitFor(() => expect(withheldCounts()).toEqual(['1', String(dinner.rowid)]), { timeout: LOG_WAIT_MS });
+      // And the app's log counts 1 message stored without its text, in one pass's line.
+      await vi.waitFor(() => expect(withheldCounts()).toEqual([{ textWithheld: 1 }]), { timeout: LOG_WAIT_MS });
 
       // When "+15551234567" texts the owner "Perfect".
       const perfect = mac.messages.write(jane, { text: 'Perfect' });
@@ -179,7 +176,7 @@ test(
       await syncedWithinBudget('messages', perfect.guid, perfect.writtenAtMs);
       expect(fieldsOf((await cloudCopy('messages')).get(dinner.guid), EDIT_FIELDS)).toEqual(fieldsOf(edited, EDIT_FIELDS));
       // And the app's log still counts it exactly once.
-      expect(withheldCounts()).toEqual(['1', String(dinner.rowid)]);
+      expect(withheldCounts()).toEqual([{ textWithheld: 1 }]);
       // And neither the app's log nor the bridge's log contains any part of the edited text.
       await expectNoSecretRunsInLogs(launched.logs, logOffset, [secret]);
     });

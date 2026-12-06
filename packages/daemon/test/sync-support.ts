@@ -14,7 +14,7 @@ import { deleteApp } from 'firebase/app';
 import { collection, onSnapshot, type QuerySnapshot } from 'firebase/firestore';
 import { expect, vi } from 'vitest';
 import { collectionDocuments, deleteDocuments, EMULATOR_OWNER_TOKEN, emulatorApp, type FirestoreDocument } from '../../function/test/support.js';
-import type { AppOptions } from '../src/app.js';
+import type { AppOptions } from '../src/app-options.js';
 import { FixtureContacts } from './contacts-fixture.js';
 
 /** A chat row in the fixture chat.db, with the handles linked to it. */
@@ -289,11 +289,6 @@ export class FixtureMessages {
   delete(message: Pick<WrittenMessage, 'rowid'>): void {
     this.db.prepare('DELETE FROM chat_message_join WHERE message_id = ?').run(message.rowid);
     this.db.prepare('DELETE FROM message WHERE ROWID = ?').run(message.rowid);
-  }
-
-  /** The highest message ROWID, or 0 when there are no messages. */
-  newestRowid(): number {
-    return Number((this.db.prepare('SELECT COALESCE(MAX(ROWID), 0) AS rowid FROM message').get() as { rowid: number }).rowid);
   }
 
   /**

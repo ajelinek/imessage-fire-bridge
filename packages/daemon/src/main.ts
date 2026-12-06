@@ -1,5 +1,5 @@
-// Electron composition root: a menu-bar Tray whose menu follows the core's status, its cloud-copy view (outside Linked
-// only an unfinished rebuild) and, while linked, the rebuild schedule chosen. F008 adds the
+// Electron composition root: a menu-bar Tray whose menu follows the core's status and, while linked, its cloud-copy
+// view. F008 adds the
 // app's one window, the Captioning window (captioning-window.ts holds its controller): small, not resizable, centered
 // and brought to the front, its page (renderer/captioning.html) in a sandbox with context isolation and no Node, given
 // only its preload's two functions, kept from navigating or opening other windows; closing it never quits the app or
@@ -11,11 +11,11 @@
 // (keep-awake.ts), which holds Electron's powerSaveBlocker while the owner's setting is on and sends are pending. F019:
 // the Linked menu's "Pause All Sends" sets the core's send pause, and the menu follows every change of it. F023: the
 // menu also follows every change of the status (status-view.ts: outbox, pause, sync health, failed sends), its sections
-// built by menu.ts's menuSectionsFor; the popover gains the Status panel, and opens on the panel the menu names. F024:
-// the core checks what macOS allows it (Accessibility through systemPreferences, never prompting; the packaged app's
-// build id, to tell a rebuild), and the popover gains the Permissions panel, which opens System Settings' panes through
-// shell.openExternal. F027: the popover gains the Health Check panel, on the core's end-to-end health check
-// (health-check.ts), which runs only when the owner asks there; every state's menu opens it. The Dock icon is hidden by
+// built by menu.ts's menuSectionsFor; the popover opens on the panel the menu names. F024: the core checks what macOS
+// allows it (Accessibility through systemPreferences, never prompting), and the popover gains the Permissions panel,
+// which opens System Settings' panes through
+// shell.openExternal. F027: the popover gains the Health Check panel, on the core's health check (health-check.ts: one
+// test text followed through the bridge), which runs only when the owner asks there; every state's menu opens it. The Dock icon is hidden by
 // LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -38,7 +38,7 @@ import {
   type NativeImage,
 } from 'electron';
 import { BridgeApp } from './app.js';
-import { BRIDGE_CONFIG_FILE, BUILD_INFO_FILE, bridgeTarget, parseBridgeConfig, parseBuildId, type BridgeTarget } from './bridge.js';
+import { BRIDGE_CONFIG_FILE, bridgeTarget, parseBridgeConfig, type BridgeTarget } from './bridge.js';
 import { CaptioningWindow, type CaptioningWindowView } from './captioning-window.js';
 import { connectedAppsPanel } from './connected-apps-panel.js';
 import { KeepAwake } from './keep-awake.js';
@@ -51,7 +51,6 @@ import { permissionsPanel } from './permissions-panel.js';
 import { POPOVER_HIDE_CHANNEL, PopoverWindow, type PopoverWindowView } from './popover-window.js';
 import { sendHistoryPanel } from './send-history-panel.js';
 import { settingsPanel } from './settings-panel.js';
-import { statusPanel } from './status-panel.js';
 import { onStatusViewChange } from './status-view.js';
 import { trustedPeoplePanel } from './trusted-people-panel.js';
 
@@ -74,7 +73,7 @@ async function start(): Promise<void> {
   // F025: keep-awake, which the Settings panel turns on or off as the bridge's setting says (off until then).
   const blocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number) => powerSaveBlocker.stop(id) };
   const keepAwake = new KeepAwake({ core, blocker, logger: consoleLogger });
-  // The popover's panels, in order: one entry per panel (F017, F021, F018, F025, F023, F024, F027).
+  // The popover's panels, in order: one entry per panel (F017, F021, F018, F004, F025, F024, F027).
   const popover = new PopoverWindow({
     createWindow: popoverWindow,
     ipc: ipcMain,
@@ -84,7 +83,6 @@ async function start(): Promise<void> {
       trustedPeoplePanel(core),
       connectedAppsPanel(core),
       settingsPanel(core, keepAwake),
-      statusPanel(core),
       permissionsPanel(core.permissions, (url) => shell.openExternal(url)),
       healthCheckPanel(new HealthCheck(core)),
     ],
@@ -94,12 +92,7 @@ async function start(): Promise<void> {
     signIn: () => void core.signIn().catch(logFailure('sign in')),
     reopenSignIn: () => void core.reopenSignIn().catch(logFailure('reopening sign-in')),
     unlockKeychain: () => void core.unlockKeychain().catch(logFailure('unlocking the keychain')),
-    rebuild: () => void core.rebuild().catch(logFailure('rebuilding the cloud copy')),
-    // F007: saved at once, with no alert, and the menu shows the new choice.
-    setRebuildSchedule: (schedule) => {
-      core.rebuildSchedule?.choose(schedule);
-      show();
-    },
+    resetCloudCopy: () => void core.resetCloudCopy().catch(logFailure('resetting the cloud copy')),
     openCaptioning: () => captioning.open(),
     openPopover: (panelId) => popover.open(panelId),
     // F019: the menu is shown again either way, so the checkbox always shows the state the core holds.
@@ -136,7 +129,7 @@ function bridgeCore(): BridgeApp {
     // F016: the owner's time zone on the bridge follows the Mac's.
     ownerTimezone: {},
     // F024: Accessibility is asked without a prompt; Full Disk Access and Automation are probed in the core.
-    permissions: { accessibility: () => systemPreferences.isTrustedAccessibilityClient(false), buildId: packagedBuildId() },
+    permissions: { accessibility: () => systemPreferences.isTrustedAccessibilityClient(false) },
   });
 }
 
@@ -145,17 +138,6 @@ function bridgeCore(): BridgeApp {
 function fixedBridge(): BridgeTarget {
   if (!app.isPackaged) return bridgeTarget('emulator');
   return parseBridgeConfig(readFileSync(join(app.getAppPath(), BRIDGE_CONFIG_FILE), 'utf8'));
-}
-
-// F024: the packaged app's build id (scripts/build-app.mjs); none unpackaged (the emulator build) or when unreadable,
-// so the permissions check never says the app was rebuilt.
-function packagedBuildId(): string | undefined {
-  if (!app.isPackaged) return undefined;
-  try {
-    return parseBuildId(readFileSync(join(app.getAppPath(), BUILD_INFO_FILE), 'utf8'));
-  } catch {
-    return undefined;
-  }
 }
 
 // The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails. The
