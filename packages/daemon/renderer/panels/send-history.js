@@ -10,7 +10,8 @@
 // names, reasons) is only ever set with textContent. F023: while the owner can see a failure in the list (the window
 // visible, its tab selected, a loaded list holding one), it tells main, through its seen intent, the newest failure's
 // time, which clears the menu bar's failed-send badge; checked after each loaded list, on the window's visibility change
-// and when its tab is selected (its own section's hidden attribute). The failed mark is the shell's panel-mark-failed.
+// and when its tab is selected (its own section's hidden attribute). The failed mark is the shell's panel-mark-failed;
+// F027: the delivered dot and the cancelled dash are the shell's panel-mark-passed and panel-mark-skipped.
 (() => {
   const api = window.popover.sendHistory;
   const { el, button, recipientLabel, recipientLine, textLine, formatTime, shortTime, fullTime, timeElement } = Popover.ui;
@@ -19,9 +20,9 @@
   const STATUS = {
     ...OPEN_STATUSES,
     sent: ['Sent', 'sh-mark-sent'],
-    delivered: ['Delivered', 'sh-mark-delivered'],
+    delivered: ['Delivered', 'panel-mark-passed'],
     failed: ['Failed', 'panel-mark-failed'],
-    cancelled: ['Cancelled', 'sh-mark-cancelled'],
+    cancelled: ['Cancelled', 'panel-mark-skipped'],
   };
   // A failed or retrying row's scan cue and reason line.
   const ATTENTION = {

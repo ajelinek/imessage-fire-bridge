@@ -386,3 +386,17 @@ button {
     linear-gradient(45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%),
     linear-gradient(-45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%);
 }
+
+/* F027, on their second use (the Health Check panel's): the passed mark, a filled dot (moved from the Permissions
+   panel's allowed mark, and also Send History's delivered mark), and the skipped mark, a dash (moved from the Send
+   History panel's cancelled mark). */
+.panel-mark-passed {
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.panel-mark-skipped {
+  width: 7px;
+  height: 2px;
+  background: var(--muted);
+}

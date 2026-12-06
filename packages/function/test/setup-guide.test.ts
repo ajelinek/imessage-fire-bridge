@@ -1,6 +1,7 @@
 // F026: the owner docs (README.md and docs/SETUP.md) name only pnpm scripts that exist in the package they run in,
 // and the guide names the real signing secret, database id and connector path. F024 TS008: its setup check walks through
-// the Permissions check. Pure file reads: no emulator.
+// the Permissions check; F027 TS012: and the Health Check, which the README's Get started points to. Pure file reads: no
+// emulator.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -48,12 +49,15 @@ test('the guide names the real signing secret, database id and connector path', 
   expect(guide()).toContain(`https://<your-project-id>.web.app${mcpPath}`);
 });
 
-test('the guide\'s setup check walks through the Permissions check and keeps a place for the Health Check @F024-TS008', () => {
+test('the guide\'s setup check walks through the Permissions check and the Health Check, which the README points to @F024-TS008 @F027-TS012', () => {
   const check = guide().split('## 14. Check your setup')[1]?.split('\n## ')[0] ?? '';
   expect(check).toContain('**Permissions**');
   expect(check).toContain('**Open System Settings**');
-  expect(check).toContain('<!-- F027 Health Check menu item goes here -->');
-  expect(check).not.toContain('F024');
+  expect(check).toContain('**Run Health Check…**');
+  expect(check).not.toContain('<!--');
+  expect(check).not.toMatch(/F02[47]/);
+  const getStarted = read('README.md').split('## Get started')[1]?.split('\n## ')[0] ?? '';
+  expect(getStarted).toContain('Health Check');
 });
 
 test.each(DOCS)('%s uses placeholders, never the upstream project host, API key or app id', (doc) => {

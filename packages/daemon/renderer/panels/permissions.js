@@ -14,7 +14,7 @@
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M10 2.5 16 5v4.5c0 3.8-2.6 6.9-6 8-3.4-1.1-6-4.2-6-8V5z"/><path d="m7.5 10 1.8 1.8 3.2-3.6"/></svg>';
   // Each status's word and mark (a shape and a word, never colour alone).
   const MARKS = {
-    granted: ['Allowed', 'perm-mark-allowed'],
+    granted: ['Allowed', 'panel-mark-passed'],
     missing: ['Not allowed', 'panel-mark-failed'],
     unknown: ['Not checked yet', 'panel-mark-queued'],
   };

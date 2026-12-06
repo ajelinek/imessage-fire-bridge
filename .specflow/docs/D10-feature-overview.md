@@ -319,7 +319,7 @@ The bridge ships its own agent skills to MCP clients that support skills, so eve
 
 ---
 
-## 🔵 C006 — Mac App and Setup
+## 🟢 C006 — Mac App and Setup
 
 _Gets a new owner running in one sitting and keeps the Mac side healthy and visible._
 
@@ -377,7 +377,7 @@ A new owner follows one guide to create their Firebase project, deploy the bridg
 
 ---
 
-### 🔵 F027 — End-to-End Health Check
+### 🟢 F027 — End-to-End Health Check
 
 One check confirms the whole bridge works, from sync through search to a test send.
 

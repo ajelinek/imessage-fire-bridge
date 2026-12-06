@@ -14,8 +14,9 @@
 // failed sends), its sections built by menu.ts's menuSectionsFor; the popover gains the Status panel, and opens on the
 // panel the menu names. F024: the core checks what macOS allows it (Accessibility through systemPreferences, never
 // prompting; the packaged app's build id, to tell a rebuild), and the popover gains the Permissions panel, which opens
-// System Settings' panes through shell.openExternal. The Dock icon is hidden by LSUIElement, set when
-// scripts/build-app.mjs packages the app.
+// System Settings' panes through shell.openExternal. F027: the popover gains the Health Check panel, on the core's
+// end-to-end health check (health-check.ts), which runs only when the owner asks there; every state's menu opens it.
+// The Dock icon is hidden by LSUIElement, set when scripts/build-app.mjs packages the app.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -40,6 +41,8 @@ import { BridgeApp } from './app.js';
 import { BRIDGE_CONFIG_FILE, BUILD_INFO_FILE, bridgeTarget, parseBridgeConfig, parseBuildId, type BridgeTarget } from './bridge.js';
 import { CaptioningWindow, type CaptioningWindowView } from './captioning-window.js';
 import { KeepAwake } from './keep-awake.js';
+import { healthCheckPanel } from './health-check-panel.js';
+import { HealthCheck } from './health-check.js';
 import { consoleLogger, failureLine } from './logger.js';
 import { MENU_ICON_FILES, menuFor, menuSectionsFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
 import { pendingSendsPanel } from './pending-sends-panel.js';
@@ -70,7 +73,7 @@ async function start(): Promise<void> {
   // F025: keep-awake, which the Settings panel turns on or off as the bridge's setting says (off until then).
   const blocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number) => powerSaveBlocker.stop(id) };
   const keepAwake = new KeepAwake({ core, blocker, logger: consoleLogger });
-  // The popover's panels, in order: one entry per panel (F017, F021, F018, F025, F023, F024).
+  // The popover's panels, in order: one entry per panel (F017, F021, F018, F025, F023, F024, F027).
   const popover = new PopoverWindow({
     createWindow: popoverWindow,
     ipc: ipcMain,
@@ -81,6 +84,7 @@ async function start(): Promise<void> {
       settingsPanel(core, keepAwake),
       statusPanel(core),
       permissionsPanel(core.permissions, (url) => shell.openExternal(url)),
+      healthCheckPanel(new HealthCheck(core)),
     ],
   });
   const intents: MenuIntents = {

@@ -5,10 +5,12 @@
 // with the app's access token and API version, through the app's fetch. A refusal rejects as callBridge's do
 // (ApiVersionMismatchError for another API version, BridgeRefusalError otherwise), so BridgeApp.withRenewedSession renews
 // a 401 unchanged. The router and outbox store are imported for their types only, so none of the bridge's code reaches
-// the app. F018 adds the trusted people's list, add, update and remove, for the popover's Trusted People panel.
+// the app. F018 adds the trusted people's list, add, update and remove, for the popover's Trusted People panel. F027 adds
+// what the health check calls: a send's create and status, the messages stored since a cursor, and a message search.
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
 import { API_VERSION, API_VERSION_HEADER } from '../../function/src/api-contract.js';
-import type { Claimed, Recovered } from '../../function/src/outbox-store.js';
+import type { MessageHit, MessagesSincePage } from '../../function/src/message-reads.js';
+import type { Claimed, Created, Recovered, SendStatus } from '../../function/src/outbox-store.js';
 import type { CancelAnswer, EditAnswer, PendingSends } from '../../function/src/pending-sends.js';
 import type { SendHistory } from '../../function/src/send-history.js';
 import type { OwnerSettings, SettingsAnswer } from '../../function/src/settings.js';
@@ -120,6 +122,29 @@ export function editSend(options: BridgeCallOptions, input: EditSendInput): Prom
 /** outbox.cancel (F017): cancels a scheduled, queued or retry_wait request; resolves with cancelled, or the bridge's refusal. */
 export function cancelSend(options: BridgeCallOptions, requestId: string): Promise<CancelAnswer> {
   return mutation(undefined, () => bridgeClient(options).outbox.cancel.mutate({ requestId }));
+}
+
+/** outbox.create (F027's test send): queues this text to this recipient under this requestId; resolves with its status. */
+export function createSend(options: BridgeCallOptions, input: { requestId: string; to: string; text: string }): Promise<Created> {
+  return mutation(undefined, () => bridgeClient(options).outbox.create.mutate(input));
+}
+
+/** outbox.status (F027): where the request is (never its text); a requestId the bridge does not hold is refused (NOT_FOUND). */
+export function sendStatus(options: BridgeCallOptions, requestId: string): Promise<SendStatus> {
+  return mutation(undefined, () => bridgeClient(options).outbox.status.query({ requestId }));
+}
+
+/**
+ * read.messagesSince (F027): the messages stored after this cursor, a page at a time, and the cursor to pass next; with no
+ * cursor, a starting cursor and no messages; stale when the cursor is from before a rebuild.
+ */
+export function messagesSince(options: BridgeCallOptions, input: { cursor?: string | undefined; limit?: number }): Promise<MessagesSincePage> {
+  return mutation(undefined, () => bridgeClient(options).read.messagesSince.query(input));
+}
+
+/** read.searchMessages (F027): the stored messages with the query's words, newest first, sent at or after `after` when given. */
+export function searchMessages(options: BridgeCallOptions, input: { query: string; after?: string; limit?: number }): Promise<{ messages: MessageHit[] }> {
+  return mutation(undefined, () => bridgeClient(options).read.searchMessages.query(input));
 }
 
 /** settings.get (F025): the owner's settings, as the bridge holds them (its defaults for any it does not store). */

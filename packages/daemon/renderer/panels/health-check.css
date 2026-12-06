@@ -1,0 +1,100 @@
+/* The Health Check panel (F027, "Name It, Then Send It"): the run row (its bold title and the default button at the end,
+   aria-disabled while a run runs, as Permissions' Check Again), the summary line under it, each step's one line (its
+   chip, name and a right-aligned duration in tabular figures) with a failed step's part in bold, and the sheet's
+   preview of what will be sent (an inset block, the full message unclamped). The group boxes, rows, chips and marks,
+   muted, reason, recipient and text lines, buttons and the sheet are the shell's shared panel- rules (popover.css).
+   Uses the shell's tokens and adds none. Nothing animates. */
+.hc-run {
+  margin-bottom: 8px;
+}
+
+.hc-run .panel-actions {
+  align-self: center;
+}
+
+.hc-run-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.hc-run .panel-button[aria-disabled='true'] {
+  opacity: 0.5;
+}
+
+.hc-summary {
+  margin: 0 0 12px;
+  padding: 0 12px;
+}
+
+.hc-summary p {
+  margin: 0;
+}
+
+.hc-outcome {
+  font-weight: 600;
+}
+
+.hc-step-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.hc-step-line .panel-chip {
+  flex: none;
+  min-width: 96px;
+}
+
+.hc-step-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+}
+
+.hc-duration {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.hc-part {
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+.hc-step .panel-actions {
+  align-self: center;
+}
+
+.hc-help {
+  margin: 4px 0 0;
+}
+
+.hc-preview {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--window-bg);
+}
+
+.hc-preview p {
+  margin: 0;
+}
+
+.hc-preview-label {
+  color: var(--muted);
+}
+
+.hc-preview-to {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.hc-preview-text {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.hc-preview-text[hidden] {
+  display: none;
+}

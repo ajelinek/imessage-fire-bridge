@@ -27,6 +27,7 @@ import {
   FAILED_SEND_LINE,
   HOUR_MS,
   JANE,
+  HEALTH_CHECK_ITEM,
   LINKED_HOST,
   linkOwner,
   LIST_WAIT_MS,
@@ -73,9 +74,10 @@ test('the Linked menu shows when sync last confirmed and nothing pending, after 
     // Given the app linked with nothing pending and its first sync pass done.
     await vi.waitFor(() => expect(app.syncHealth?.lastSyncedAt).toBeDefined(), { timeout: FOLLOW_MS });
 
-    // Then the Linked menu reads "Linked", "Bridge: <host>", "Open Bridge Panel…", "Pause All Sends", a separator, the
-    // last-synced line (the time of the last confirmed pass) and the counts line, neither of which can be chosen, then the
-    // cloud-copy section and Connected Apps as before (its rows include earlier tests' Macs), and Quit last.
+    // Then the Linked menu reads "Linked", "Bridge: <host>", "Open Bridge Panel…", "Run Health Check…" (F027), "Pause
+    // All Sends", a separator, the last-synced line (the time of the last confirmed pass) and the counts line, neither of
+    // which can be chosen, then the cloud-copy section and Connected Apps as before (its rows include earlier tests'
+    // Macs), and Quit last.
     const separator = { line: '(separator)' };
     await vi.waitFor(
       () => {
@@ -84,6 +86,7 @@ test('the Linked menu shows when sync last confirmed and nothing pending, after 
           { line: 'Linked', canBeChosen: false },
           { line: `Bridge: ${LINKED_HOST}`, canBeChosen: false },
           { line: POPOVER_ITEM, canBeChosen: true },
+          { line: HEALTH_CHECK_ITEM, canBeChosen: true },
           { line: PAUSE_ITEM, canBeChosen: true, selected: false },
           separator,
           { line: `Last synced ${shortTime(app.syncHealth?.lastSyncedAt ?? Number.NaN)}`, canBeChosen: false },
