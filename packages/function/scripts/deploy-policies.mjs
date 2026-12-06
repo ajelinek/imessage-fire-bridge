@@ -11,7 +11,7 @@ export const DEPLOY_POLICIES = Object.freeze({
     { collectionGroup: 'oauthCodes', field: 'expireAt' },
     { collectionGroup: 'oauthClients', field: 'expireAt' },
   ],
-  /** Auth project config: no one can create an account; the owner's user is added by hand (spike/SETUP.md). */
+  /** Auth project config: no one can create an account; the owner's user is added by hand (docs/SETUP.md step 6). */
   authConfig: { disabledUserSignup: true },
   /** Days Artifact Registry keeps old function container images. */
   artifactCleanupDays: 1,

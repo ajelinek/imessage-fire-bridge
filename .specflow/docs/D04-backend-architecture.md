@@ -131,7 +131,7 @@ Code lives in `packages/function` (the spike's `spike/src/functions` was moved t
   - Rate limiting is off. The SDK's limiter is per-instance memory, which means nothing on a scale-to-zero function. The registration cap and TTL policies hold cost instead.
 - **Secrets and sensitive data**:
   - No service-account keys anywhere.
-  - Function secrets live in Secret Manager. The deploy grants the runtime service account access to `OAUTH_SIGNING_KEY`. The Token Creator role on itself, which lets it mint custom tokens, arrives with `/firebase-token` in F003.
+  - Function secrets live in Secret Manager. The deploy grants the runtime service account access to `OAUTH_SIGNING_KEY`. `pnpm run deploy` also grants it the Token Creator role on itself, which lets it mint custom tokens for `/firebase-token`.
   - Logs carry paths, status, latency, user agent, client ID, JSON-RPC method and protocol version. They never carry message bodies, handles, tokens or secrets.
 
 ## 5. Operations
