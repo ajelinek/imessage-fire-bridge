@@ -1,5 +1,5 @@
 // The tray popover's Status panel (F023, "Menu Lines, Footer Voice"), plain JS: it registers with the shell
-// (window.Popover.addPanel) as the last tab and uses only its own section and its own preload API
+// (window.Popover.addPanel) after Settings and uses only its own section and its own preload API
 // (window.popover.status), which has no intents. Read-only: it shows each snapshot main sends: not linked (the shell's
 // shared state), or the status in two groups: when sync last confirmed a pass, the pending and scheduled counts and
 // whether sending is on or paused; then Needs Attention, one row per active source (sync failing; a failed send not yet
@@ -8,14 +8,24 @@
 // source turning on (as an error), sync recovering, and the pause changing, joined in one announcement, paused last;
 // never the first snapshot after a page load, a time or count change, a failed send clearing, a change to or from not
 // known, or entering or leaving Linked. Text is only ever set with textContent; its frame is the shell's (Popover.ui).
+// F024: a lost permission is the first source, its Show Permissions selecting the Permissions tab (each source's action
+// names the tab it selects), announced when it turns on and when permissions are back.
 (() => {
   const api = window.popover.status;
   const { el, button, stateView, shortTime, timeElement } = Popover.ui;
   const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M2.5 10h3l2-4.5 3.5 9 2-4.5h4.5"/></svg>';
-  const HISTORY_PANEL = 'send-history';
-  const SHOW_HISTORY_KEY = 'show-history';
-  // Each source, in order: its row (mark, title, detail and any action) and what is announced when it turns on or off.
+  // Each source, in order: its row (mark, title, detail and any action, with the panel it selects) and what is announced
+  // when it turns on or off.
   const SOURCES = {
+    permissionLost: {
+      mark: 'panel-mark-failed',
+      title: 'A permission was lost',
+      detail: () => 'macOS no longer allows something the bridge needs.',
+      action: 'Show Permissions',
+      target: 'permissions',
+      on: 'Needs attention: a permission was lost.',
+      off: 'Permissions are back.',
+    },
     syncError: {
       mark: 'panel-mark-retrying',
       title: 'Messages aren’t syncing',
@@ -28,6 +38,7 @@
       title: 'A send failed',
       detail: () => 'See the reason in History. This clears once you’ve seen it there.',
       action: 'Show in History',
+      target: 'send-history',
       on: 'Needs attention: a send failed.',
     },
   };
@@ -93,19 +104,20 @@
       return none;
     }
     const list = el('ul', 'panel-list');
-    for (const { id } of snapshot.attention) if (SOURCES[id]) list.append(attentionRow(shell, SOURCES[id], snapshot));
+    for (const { id } of snapshot.attention) if (SOURCES[id]) list.append(attentionRow(shell, id, snapshot));
     return list;
   }
 
-  function attentionRow(shell, source, snapshot) {
+  function attentionRow(shell, id, snapshot) {
+    const source = SOURCES[id];
     const item = el('li', 'panel-row stat-attention');
     const details = el('div', 'panel-details');
     details.append(el('p', 'stat-attention-title', source.title), el('p', 'panel-muted', source.detail(snapshot)));
     item.append(el('span', `panel-mark ${source.mark} stat-mark`), details);
     if (source.action) {
       const actions = el('div', 'panel-actions');
-      const show = button(source.action, 'panel-button', () => shell.select(HISTORY_PANEL));
-      show.dataset.focusKey = SHOW_HISTORY_KEY;
+      const show = button(source.action, 'panel-button', () => shell.select(source.target));
+      show.dataset.focusKey = `show-${id}`;
       actions.append(show);
       item.append(actions);
     }

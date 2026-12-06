@@ -22,7 +22,8 @@ Follow [the setup guide](docs/SETUP.md). In short:
 2. Deploy the bridge with `pnpm run deploy` ([step 9](docs/SETUP.md#9-deploy-the-bridge)).
 3. Build the Mac app with `pnpm --dir packages/daemon run build:app --target prod`
    ([step 10](docs/SETUP.md#10-build-and-sign-the-mac-app)).
-4. Grant it Full Disk Access and Automation ([step 11](docs/SETUP.md#11-grant-macos-permissions)).
+4. Grant it Full Disk Access, Automation and Accessibility ([step 11](docs/SETUP.md#11-grant-macos-permissions));
+   the app's Permissions check shows which are still missing ([step 14](docs/SETUP.md#14-check-your-setup)).
 5. Sign in from the menu bar ([step 13](docs/SETUP.md#13-sign-in-the-mac-app)).
 6. Add `https://<your-project-id>.web.app/mcp` to your AI client
    ([step 16](docs/SETUP.md#16-connect-an-ai-client)).

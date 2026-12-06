@@ -1,0 +1,56 @@
+/* The Permissions panel (F024, "Settings Pane"): the rebuilt note above the group (an inset group row like Pending Sends'
+   paused notice, with the shell's warning triangle as its shape), each row's name, the allowed mark (a filled dot; not
+   allowed is the shell's cross, not checked yet its hollow ring: a shape and a word, never colour alone), and the line
+   under the group with Check Again. The group box, rows, chips, muted lines and buttons are the shell's shared panel-
+   rules (popover.css). Uses the shell's tokens and adds none. */
+.perm-note {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+}
+
+.perm-note[hidden] {
+  display: none;
+}
+
+.perm-note-mark {
+  flex: none;
+  margin-top: 4px;
+}
+
+.perm-note-title {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.perm-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.perm-mark-allowed {
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.perm-row .panel-actions {
+  align-self: center;
+}
+
+.perm-footer {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.perm-checked {
+  margin: 0;
+}
+
+.perm-footer .panel-button[aria-disabled='true'] {
+  opacity: 0.5;
+}

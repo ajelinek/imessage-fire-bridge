@@ -59,6 +59,8 @@ export const NOTHING_PENDING = countsLine(0, 0);
 export const SYNC_ERROR_LINE = 'Messages aren’t syncing; retrying on its own';
 /** The status section's line while a failed send is unseen (F023), which opens the popover on History. */
 export const FAILED_SEND_LINE = 'A send failed — Show in History…';
+/** The status section's first attention line while a permission seen allowed is lost (F024), which opens the popover on Permissions. */
+export const PERMISSION_LOST_LINE = 'A permission was lost — Check Permissions…';
 /** The status section's counts line (F023): "<n> pending · <m> scheduled". */
 export function countsLine(pending: number, scheduled: number): string {
   return `${pending} pending · ${scheduled} scheduled`;

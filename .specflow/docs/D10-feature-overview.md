@@ -336,7 +336,7 @@ The menu bar shows at a glance whether the bridge is working and flags anything 
 
 ---
 
-### 🔵 F024 — Permissions Check
+### 🟢 F024 — Permissions Check
 
 The owner checks the Mac's permissions from the menu bar and is guided to fix any that are missing.
 

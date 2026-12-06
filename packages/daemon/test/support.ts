@@ -57,10 +57,11 @@ export type LaunchedApp = {
  * version, the confirmation alert (an alertStandIn's; when omitted, any alert fails the step that shows it), the
  * runner the app's `security` calls go through (recorded either way; the real one when omitted), the fixture Mac
  * the app syncs messages from (sync-support's withMacFixture; no sync when omitted), and (F012) how it sends: without
- * a runner of its own, its osascript runner refuses every send, so no test ever runs the real osascript.
+ * a runner of its own, its osascript runner refuses every send, so no test ever runs the real osascript. F024: the
+ * permissions check's stand-in probes (permissions.test.ts); with none, the check is inert.
  */
 type LaunchOptions = Partial<
-  Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync' | 'send'>
+  Pick<AppOptions, 'signInTimeoutMs' | 'retryDelayMs' | 'connectedAppsGapMs' | 'fetch' | 'isOnline' | 'apiVersion' | 'confirm' | 'messageSync' | 'send' | 'permissions'>
 > & {
   run?: RunProcess;
 };

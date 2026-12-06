@@ -9,8 +9,8 @@
 // attempt went as a participant (or in a new conversation) and failed is sent in a new conversation (ui): unless the
 // screen is locked, open shows an imessage: or sms: URL with the text and osascript presses Return in Messages through
 // System Events (Accessibility permission). Also the script's argument check, with its forced method. F015: a one-shot
-// look in chat.db for a request's sent row (findSentRow), a clean one before an errored one, for crash recovery. Nothing
-// here logs.
+// look in chat.db for a request's sent row (findSentRow), a clean one before an errored one, for crash recovery. F024: the
+// AppleScript error number's parsing is shared with the permissions check's Automation probe. Nothing here logs.
 import { basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -185,10 +185,15 @@ async function runChecked(run: RunProcess, command: string, args: string[]): Pro
   }
 }
 
+/** The AppleScript error number osascript's stderr ends a script error with (F024's Automation probe reads it too); undefined for none. */
+export function appleScriptErrorNumber(stderr: string): string | undefined {
+  return APPLESCRIPT_ERROR_NUMBER.exec(stderr.trim())?.[1];
+}
+
 // What osascript's stderr says of a script error: its AppleScript error number, if any, and whether it is System Events
 // refusing for want of Accessibility permission. Only osascript's: another command's stderr may echo its argv (open's URL).
 function appleScriptError(stderr: string): { errorNumber?: string; noAssistiveAccess: boolean } {
-  const errorNumber = APPLESCRIPT_ERROR_NUMBER.exec(stderr.trim())?.[1];
+  const errorNumber = appleScriptErrorNumber(stderr);
   const noAssistiveAccess = (errorNumber !== undefined && NO_ASSISTIVE_ACCESS_NUMBERS.has(errorNumber)) || stderr.includes(NO_ASSISTIVE_ACCESS_MESSAGE);
   return { errorNumber, noAssistiveAccess };
 }

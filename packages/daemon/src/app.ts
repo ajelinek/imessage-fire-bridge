@@ -11,7 +11,8 @@
 // callBridge, as the sync and the sender do. F019: whether every send is paused is held by sendPause (send-pause.ts),
 // read on becoming linked and cleared on leaving; the sender holds every send while it says paused, and resumes on its
 // change to not paused. F023: the sync's health and the unseen failed sends (failed-sends.ts) pass through for the
-// menu-bar status (status-view.ts).
+// menu-bar status (status-view.ts). F024: the permissions check (permissions.ts) polls from start() until stop(), in
+// every state, and its lost permission is the status's first attention source.
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -27,6 +28,7 @@ import { ApiVersionMismatchError, openLink, type BridgeCallOptions, type Link, t
 import { LinkedSync } from './linked-sync.js';
 import { failureLine } from './logger.js';
 import { OwnerTimezoneSync } from './owner-timezone.js';
+import { PermissionCheck } from './permissions.js';
 import { SendPause } from './send-pause.js';
 import { Sender } from './sender.js';
 
@@ -69,6 +71,8 @@ export class BridgeApp {
   readonly sendPause: SendPause;
   /** Whether a failed send is unseen in History (F023), acknowledged on this Mac. */
   readonly failedSends: FailedSends;
+  /** What macOS allows the app (F024): checked from start() until stop(), and on the Permissions panel's ask. */
+  readonly permissions: PermissionCheck;
   // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
   // carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
@@ -96,6 +100,8 @@ export class BridgeApp {
     const { messageSync, send, logger } = options;
     this.sendPause = new SendPause({ logger, call: (request) => this.syncCall(request) });
     this.failedSends = new FailedSends({ userDataDir: messageSync?.userDataDir, bridgeUrl: options.bridge.baseUrl });
+    const { permissions } = options;
+    this.permissions = new PermissionCheck(permissions && { messagesDir: messageSync?.messagesDir, userDataDir: messageSync?.userDataDir, ...permissions });
     if (messageSync !== undefined) {
       const { messagesDir } = messageSync;
       const pause = { paused: () => this.sendPause.paused === true, onPaused: () => this.sendPause.observe(true) };
@@ -203,6 +209,8 @@ export class BridgeApp {
    */
   async start({ replaceStored = false, restartOnly = false }: StartOptions = {}): Promise<void> {
     this.running = true;
+    // F024: permissions are local, so they are checked whatever the link does (a start again leaves the poll running).
+    this.permissions.start();
     // Whether the Keychain holds a bridge session to retry from: from a restart's first refresh, or once a browser sign-in saved its tokens.
     let sessionStored = false;
     try {
@@ -293,7 +301,7 @@ export class BridgeApp {
     clearTimeout(this.refreshTimer);
     await this.refreshing;
     this.ownerTimezone?.stop();
-    await Promise.all([this.messageSync.stop(), this.sender?.stop()]);
+    await Promise.all([this.messageSync.stop(), this.sender?.stop(), this.permissions.stop()]);
     // Nothing fetches the connected apps once stopped (a menu opened after stop finds no token).
     this.accessToken = undefined;
     await this.closeLink();

@@ -1,11 +1,13 @@
 // The Linked menu's status section (F023), after "Pause All Sends": a separator, the disabled line saying when sync last
 // confirmed a pass ("Last synced 3:42 PM", with the day when not today and the year when not this year, as the Connected
 // Apps section writes its dates; "Not synced yet" before the first), the disabled counts line ("0 pending · 0
-// scheduled"), then one line per active attention source in order: sync failing (disabled), and a failed send not yet
-// seen, which opens the popover on the History panel. Also each active source's tooltip phrase. Pure, so each state is
+// scheduled"), then one line per active attention source in order: (F024) a permission lost, which opens the popover on
+// the Permissions panel, sync failing (disabled), and a failed send not yet seen, which opens the popover on the History
+// panel. Also each active source's tooltip phrase. Pure, so each state is
 // tested without Electron; menu.ts places them.
 import type { MenuItemConstructorOptions } from 'electron';
 import { menuDates, type MenuClock, type MenuIntents } from './menu.js';
+import { PERMISSIONS_PANEL_ID } from './permissions-panel.js';
 import { SEND_HISTORY_PANEL_ID } from './send-history-panel.js';
 import type { AttentionSource, StatusView } from './status-view.js';
 
@@ -15,6 +17,10 @@ export type StatusSection = StatusView & MenuClock;
 const NOT_SYNCED = 'Not synced yet';
 // Each attention source's line and tooltip phrase, in the menu's words.
 const SOURCE_COPY: Readonly<Record<AttentionSource['id'], { tooltip: string; item: (intents: MenuIntents) => MenuItemConstructorOptions }>> = {
+  permissionLost: {
+    tooltip: 'a permission was lost',
+    item: (intents) => ({ label: 'A permission was lost — Check Permissions…', click: () => intents.openPopover(PERMISSIONS_PANEL_ID) }),
+  },
   syncError: { tooltip: 'messages aren’t syncing', item: () => ({ label: 'Messages aren’t syncing; retrying on its own', enabled: false }) },
   failedSends: { tooltip: 'a send failed', item: (intents) => ({ label: 'A send failed — Show in History…', click: () => intents.openPopover(SEND_HISTORY_PANEL_ID) }) },
 };
