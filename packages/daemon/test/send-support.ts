@@ -5,7 +5,7 @@
 // settings, set for a test. F014: the stand-in also answers ioreg (the screen locked or not), records the new
 // conversation open would show, and sends it when the press-return script runs (or fails it, or denies Accessibility),
 // so no test runs the real ioreg, open or System Events. F016: a text may be queued with a sendAt (scheduled), and the
-// app launched with a stand-in for the Mac's time zone.
+// app launched with a stand-in for the Mac's time zone. F027: and with the permissions check's macOS stand-ins.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
@@ -14,6 +14,7 @@ import type { SendStatus } from '../../function/src/outbox-store.js';
 import { deleteOutboxDocument, requestTrpc, writeFirestoreDocument, writeSendSettings } from '../../function/test/support.js';
 import type { RunProcess } from '../src/keychain.js';
 import type { OwnerTimezoneOptions } from '../src/owner-timezone.js';
+import type { PermissionCheckOptions } from '../src/permissions.js';
 import { appTestToken } from './sync-call-record.js';
 import { clearCloudCopy, JANE, linkOwner, withLaunchedApp, withMacFixture, type FixtureChat, type LaunchedApp, type MacFixture, type TestKeychain, type WrittenMessage } from './support.js';
 
@@ -43,14 +44,15 @@ export type Queued = { requestId: string; to: string; text: string };
 /** A send Messages is asked to make: the text, its target (a chat GUID or a handle) and the service it goes on. */
 type MessagesSend = { target: string; text: string; service: string };
 /**
- * The launch options of a sending app: the fixture Mac's message sync, the Messages stand-in, and the bridge fetch and
- * (F016) the owner's time zone seam, if any.
+ * The launch options of a sending app: the fixture Mac's message sync, the Messages stand-in, and the bridge fetch,
+ * (F016) the owner's time zone seam and (F027) the permissions check's macOS stand-ins, if any.
  */
 export type SendingOptions = {
   messageSync: MacFixture['appOptions']['messageSync'];
   send: { run: RunProcess; confirmGraceMs: number; confirmPollMs: number };
   fetch?: FetchLike;
   ownerTimezone?: OwnerTimezoneOptions;
+  permissions?: PermissionCheckOptions;
 };
 export type Sending = { mac: MacFixture; jane: FixtureChat; messages: FakeMessages; launched: LaunchedApp; keychain: TestKeychain; token: string; options: SendingOptions };
 /** The bridge's send settings (D03 system/settings data), as a test sets them; F015's claim lease too, when given. */
@@ -150,9 +152,12 @@ function shownBy(url: string): MessagesSend | undefined {
 
 /**
  * Runs the body on a fixture Mac with a one-to-one iMessage chat with Jane and the app launched with the Messages
- * stand-in (and this bridge fetch, and owner's time zone seam, if any), linked as the owner.
+ * stand-in (and this bridge fetch, owner's time zone seam and permissions check stand-ins, if any), linked as the owner.
  */
-export async function withSendingApp(body: (sending: Sending) => Promise<void>, { fetch, ownerTimezone }: Pick<SendingOptions, 'fetch' | 'ownerTimezone'> = {}): Promise<void> {
+export async function withSendingApp(
+  body: (sending: Sending) => Promise<void>,
+  { fetch, ownerTimezone, permissions }: Pick<SendingOptions, 'fetch' | 'ownerTimezone' | 'permissions'> = {},
+): Promise<void> {
   await clearCloudCopy();
   await withMacFixture(async (mac) => {
     const jane = mac.messages.oneToOneChat(JANE, 'iMessage');
@@ -162,6 +167,7 @@ export async function withSendingApp(body: (sending: Sending) => Promise<void>, 
       send: { run: messages.run, confirmGraceMs: GRACE_MS, confirmPollMs: POLL_MS },
       ...(fetch && { fetch }),
       ...(ownerTimezone && { ownerTimezone }),
+      ...(permissions && { permissions }),
     };
     await withLaunchedApp(async (launched, keychain) => {
       await linkOwner(launched);

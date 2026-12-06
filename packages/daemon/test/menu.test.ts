@@ -5,7 +5,9 @@
 // after the "Bridge: <host>" line. F019: and "Pause All Sends" right after it, a checkbox checked while sending is paused,
 // which asks for the opposite state; outside Linked there is none (TS010). F023 (tagged @F023-TS###): while linked, given
 // the status, a status section after "Pause All Sends" (when it last synced, the counts, a line per attention source),
-// the attention icon while a source is active and a tooltip naming each part; outside Linked none of it.
+// the attention icon while a source is active and a tooltip naming each part; outside Linked none of it. F027 (tagged
+// @F027-TS011): every state's menu offers "Run Health Check…" (Linked: right after "Open Bridge Panel…"; elsewhere right
+// after the state's action, or its detail line), which opens the popover on the Health Check panel.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
@@ -16,20 +18,39 @@ import type { ConnectedAppsView } from '../src/connected-apps.js';
 import type { CloudCopyView } from '../src/history-state.js';
 import type { StatusSection } from '../src/status-menu.js';
 import type { AttentionSource, StatusView } from '../src/status-view.js';
-import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, PAUSE_ITEM, POPOVER_ITEM, RESUMES_WHEN_LINKED, shortDate, shortTime, UP_TO_DATE_LINES, type MenuLine } from './support.js';
+import { HEALTH_CHECK_PANEL_ID } from '../src/health-check-panel.js';
+import {
+  clickMenuItem,
+  HEALTH_CHECK_ITEM,
+  LINKED_HOST,
+  MENU_DATES,
+  menuLines,
+  PAUSE_ITEM,
+  POPOVER_ITEM,
+  RESUMES_WHEN_LINKED,
+  shortDate,
+  shortTime,
+  UP_TO_DATE_LINES,
+  type MenuLine,
+} from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
 // The template icon's canvas is 18pt: 18 px at @1x, 36 px at @2x.
 const ICON_CANVAS_PT = 18;
 // The cloud copy up to date (F007), and the lines the Linked menu then shows after "Bridge: <host>": "Open Bridge
-// Panel…" (F017), "Pause All Sends" unchecked (F019), then a separator and the cloud-copy section.
+// Panel…" (F017), "Run Health Check…" (F027), "Pause All Sends" unchecked (F019), then a separator and the cloud-copy
+// section.
 const UP_TO_DATE: CloudCopyView = { kind: 'upToDate' };
-const LINKED_LINES = [{ line: POPOVER_ITEM, canBeChosen: true }, { line: PAUSE_ITEM, canBeChosen: true, selected: false }, { line: '(separator)' }, ...UP_TO_DATE_LINES];
+const HEALTH_CHECK_LINE: MenuLine = { line: HEALTH_CHECK_ITEM, canBeChosen: true };
+const LINKED_ITEMS: MenuLine[] = [{ line: POPOVER_ITEM, canBeChosen: true }, HEALTH_CHECK_LINE, { line: PAUSE_ITEM, canBeChosen: true, selected: false }];
+const LINKED_LINES = [...LINKED_ITEMS, { line: '(separator)' }, ...UP_TO_DATE_LINES];
 // F023: the Linked status, the time now the status section's dates are read against, and both attention sources.
 const LINKED: AppStatus = { state: 'linked', host: LINKED_HOST };
 const STATUS_NOW = Date.UTC(2026, 11, 5, 18);
 const BOTH_SOURCES: AttentionSource[] = [{ id: 'syncError' }, { id: 'failedSends' }];
+// F027: "Run Health Check…", offered after the state's action (or detail line) outside Linked, opens the popover.
+const HEALTH_CHECK_OFFER = { label: HEALTH_CHECK_ITEM, intent: 'openPopover' } as const;
 
 test.each([
   {
@@ -58,13 +79,14 @@ test.each([
     // Then the first two lines read the status and the detail, and neither can be chosen.
     expect(items[0]).toMatchObject({ label: statusLine, enabled: false });
     expect(items[1]).toMatchObject({ label: detailLine, enabled: false });
-    // And the menu offers the state's action, which does what it says.
+    // And the menu offers the state's action, which does what it says, then "Run Health Check…" (F027).
     expect(items[2]?.label).toBe(action);
     clickMenuItem(items[2]);
     expect(chosen).toEqual([intent]);
+    expect(items[3]?.label).toBe(HEALTH_CHECK_ITEM);
     // And the menu ends with a separator and Quit with the shortcut ⌘Q.
-    expectSeparatorThenQuit(items.slice(3));
-    clickMenuItem(items[4]);
+    expectSeparatorThenQuit(items.slice(4));
+    clickMenuItem(items[5]);
     expect(chosen).toEqual([intent, 'quit']);
     // And the menu-bar tooltip names the status.
     expect(tooltip).toBe(`iMessage Fire Bridge: ${statusLine}`);
@@ -84,15 +106,16 @@ test('the menu for the "Linked" state names the bridge and offers no action besi
   // Then the first line reads "Linked" and the second names the bridge, and neither can be chosen.
   expect(items[0]).toMatchObject({ label: 'Linked', enabled: false });
   expect(items[1]).toMatchObject({ label: `Bridge: ${LINKED_HOST}`, enabled: false });
-  // And besides "Open Bridge Panel…" (F017), which opens the tray popover, "Pause All Sends" (F019), the cloud-copy
-  // section (F007) and the Connected Apps section (F004) the menu offers no action other than Quit with the shortcut ⌘Q,
-  // after a separator.
+  // And besides "Open Bridge Panel…" (F017), which opens the tray popover, "Run Health Check…" (F027), which opens it on
+  // the Health Check panel, "Pause All Sends" (F019), the cloud-copy section (F007) and the Connected Apps section (F004)
+  // the menu offers no action other than Quit with the shortcut ⌘Q, after a separator.
   expect(menuLines(items.slice(2, -2))).toEqual(LINKED_LINES);
   clickMenuItem(items[2]);
   clickMenuItem(items[3]);
+  clickMenuItem(items[4]);
   expectSeparatorThenQuit(items.slice(-2));
   clickMenuItem(items.at(-1));
-  expect(chosen).toEqual(['openPopover', 'setSendsPaused', 'quit']);
+  expect(chosen).toEqual(['openPopover', 'openPopover', 'setSendsPaused', 'quit']);
   // And the menu-bar tooltip reads "iMessage Fire Bridge: Linked".
   expect(tooltip).toBe('iMessage Fire Bridge: Linked');
   // And the menu-bar icon is the solid envelope.
@@ -106,7 +129,7 @@ test.each([
     status: { state: 'signedOut', reason: 'bridgeEnded' },
     statusLine: 'Signed out',
     detailLine: 'The bridge ended this sign-in.',
-    offer: [{ label: 'Sign In…', intent: 'signIn' }],
+    offer: [{ label: 'Sign In…', intent: 'signIn' }, HEALTH_CHECK_OFFER],
     icon: 'outline',
   },
   {
@@ -114,7 +137,7 @@ test.each([
     status: { state: 'bridgeUnreachable' },
     statusLine: 'Needs attention: bridge unreachable',
     detailLine: 'Retrying on its own.',
-    offer: [],
+    offer: [HEALTH_CHECK_OFFER],
     icon: 'attention',
   },
   {
@@ -122,7 +145,7 @@ test.each([
     status: { state: 'networkDown' },
     statusLine: 'Needs attention: network down',
     detailLine: 'Retrying when the network is back.',
-    offer: [],
+    offer: [HEALTH_CHECK_OFFER],
     icon: 'attention',
   },
   {
@@ -130,7 +153,7 @@ test.each([
     status: { state: 'apiMismatch', appVersion: 1, bridgeVersion: 2 },
     statusLine: 'Needs attention: update the app',
     detailLine: 'App API v1, bridge API v2.',
-    offer: [],
+    offer: [HEALTH_CHECK_OFFER],
     icon: 'attention',
   },
   {
@@ -138,7 +161,7 @@ test.each([
     status: { state: 'apiMismatch', appVersion: 2, bridgeVersion: 1 },
     statusLine: 'Needs attention: redeploy the bridge',
     detailLine: 'App API v2, bridge API v1.',
-    offer: [],
+    offer: [HEALTH_CHECK_OFFER],
     icon: 'attention',
   },
   {
@@ -146,7 +169,7 @@ test.each([
     status: { state: 'keychainLocked' },
     statusLine: 'Needs attention: keychain locked',
     detailLine: 'Enter the keychain password when macOS asks.',
-    offer: [{ label: 'Unlock Keychain…', intent: 'unlockKeychain' }],
+    offer: [{ label: 'Unlock Keychain…', intent: 'unlockKeychain' }, HEALTH_CHECK_OFFER],
     icon: 'attention',
   },
 ] satisfies {
@@ -170,7 +193,8 @@ test.each([
   // Then the first two lines read the status and the detail, and neither can be chosen.
   expect(items[0]).toMatchObject({ label: statusLine, enabled: false });
   expect(items[1]).toMatchObject({ label: detailLine, enabled: false });
-  // And between them and the separator the menu offers the state's action, which does what it says, or none.
+  // And between them and the separator the menu offers the state's action, which does what it says, if any, then "Run
+  // Health Check…" (F027).
   const offered = items.slice(2, -2);
   expect(offered.map(({ label }) => label)).toEqual(offer.map(({ label }) => label));
   for (const item of offered) clickMenuItem(item);
@@ -261,6 +285,7 @@ test.each([
       { line: 'Signed out', canBeChosen: false },
       { line: 'The bridge ended this sign-in.', canBeChosen: false },
       { line: 'Sign In…', canBeChosen: true },
+      HEALTH_CHECK_LINE,
     ],
     icon: 'outline',
   },
@@ -270,6 +295,7 @@ test.each([
     linesBefore: [
       { line: 'Needs attention: redeploy the bridge', canBeChosen: false },
       { line: 'App API v4, bridge API v3.', canBeChosen: false },
+      HEALTH_CHECK_LINE,
     ],
     icon: 'attention',
   },
@@ -280,9 +306,9 @@ test.each([
     const view: ConnectedAppsView = { kind: 'loaded', apps: [] };
     const menu = menuFor(status, recordingIntents().intents, { connectedApps: { view, nowMs: Date.now(), ...MENU_DATES }, cloudCopy: { kind: 'unfinished' } });
 
-    // Then the line right after the state's action (or its detail line) reads "Rebuild unfinished: resumes when
-    // linked" and cannot be chosen, and a separator follows it; no other cloud-copy line, no "Rebuild Cloud Copy…" and
-    // no "Rebuild Schedule".
+    // Then the line right after the state's action (or its detail line) and "Run Health Check…" (F027) reads "Rebuild
+    // unfinished: resumes when linked" and cannot be chosen, and a separator follows it; no other cloud-copy line, no
+    // "Rebuild Cloud Copy…" and no "Rebuild Schedule".
     expect(menuLines(menu.items)).toEqual([
       ...linesBefore,
       { line: RESUMES_WHEN_LINKED, canBeChosen: false },
@@ -298,16 +324,17 @@ test.each([
   { state: 'not paused (or not known)', sendsPaused: undefined, checked: false, asks: true },
   { state: 'not paused', sendsPaused: false, checked: false, asks: true },
   { state: 'paused', sendsPaused: true, checked: true, asks: false },
-])('while linked and $state, "Pause All Sends" follows "Open Bridge Panel…", checked $checked, and asks for the opposite @TS010', ({ sendsPaused, checked, asks }) => {
+])('while linked and $state, "Pause All Sends" follows "Open Bridge Panel…" and "Run Health Check…", checked $checked, and asks for the opposite @TS010', ({ sendsPaused, checked, asks }) => {
   // Given the app is linked; when the owner opens the menu.
   const { intents, pauses } = recordingIntents();
   const { items } = menuFor({ state: 'linked', host: LINKED_HOST }, intents, { cloudCopy: UP_TO_DATE, sendsPaused });
 
-  // Then right after "Open Bridge Panel…" comes the "Pause All Sends" checkbox, checked only while paused.
-  expect(items[2]?.label).toBe(POPOVER_ITEM);
-  expect(items[3]).toMatchObject({ label: PAUSE_ITEM, type: 'checkbox', checked });
+  // Then right after "Open Bridge Panel…" and "Run Health Check…" (F027) comes the "Pause All Sends" checkbox, checked
+  // only while paused.
+  expect(items.slice(2, 4).map(({ label }) => label)).toEqual([POPOVER_ITEM, HEALTH_CHECK_ITEM]);
+  expect(items[4]).toMatchObject({ label: PAUSE_ITEM, type: 'checkbox', checked });
   // And choosing it asks for the opposite of the state shown.
-  clickMenuItem(items[3]);
+  clickMenuItem(items[4]);
   expect(pauses).toEqual([asks]);
 });
 
@@ -343,11 +370,11 @@ test.each([
   // Then right after "Pause All Sends" a separator, then the last-synced line and the counts line, neither of which can
   // be chosen, then the cloud-copy section as before.
   expect(menuLines(items).slice(2)).toEqual([
-    ...LINKED_LINES.slice(0, 2),
+    ...LINKED_ITEMS,
     { line: '(separator)' },
     { line, canBeChosen: false },
     { line: '2 pending · 1 scheduled', canBeChosen: false },
-    ...LINKED_LINES.slice(2),
+    ...LINKED_LINES.slice(LINKED_ITEMS.length),
     { line: '(separator)' },
     { line: 'Quit iMessage Fire Bridge', canBeChosen: true, shortcut: 'Command+Q' },
   ]);
@@ -414,6 +441,31 @@ test('while linked and paused with no attention source, the tooltip says sending
   const { tooltip, icon } = menuFor(LINKED, recordingIntents().intents, { cloudCopy: UP_TO_DATE, sendsPaused: true, status: statusSection({ paused: true }) });
 
   expect([tooltip, icon]).toEqual(['iMessage Fire Bridge: Linked, sending paused', 'solid']);
+});
+
+test.each([
+  { status: LINKED, after: POPOVER_ITEM },
+  { status: { state: 'signedOut' }, after: 'Sign In…' },
+  { status: { state: 'signedOut', reason: 'bridgeEnded' }, after: 'Sign In…' },
+  { status: { state: 'signingIn' }, after: 'Open Sign-In Page Again…' },
+  { status: { state: 'bridgeUnreachable' }, after: 'Retrying on its own.' },
+  { status: { state: 'networkDown' }, after: 'Retrying when the network is back.' },
+  { status: { state: 'keychainLocked' }, after: 'Unlock Keychain…' },
+  { status: { state: 'apiMismatch', appVersion: 1, bridgeVersion: 2 }, after: 'App API v1, bridge API v2.' },
+] satisfies { status: AppStatus; after: string }[])('the $status.state menu offers "Run Health Check…" right after "$after", which opens the popover on the Health Check panel @F027-TS011', ({ status, after }) => {
+  // Given the app in the state, whatever its sections; when the owner opens the menu.
+  const { intents, chosen, popovers } = recordingIntents();
+  const { items } = menuFor(status, intents, { cloudCopy: UP_TO_DATE, status: statusSection() });
+  const labels = items.map(({ label }) => label);
+
+  // Then "Run Health Check…" comes once, right after the line named, and can be chosen.
+  expect(labels.filter((label) => label === HEALTH_CHECK_ITEM)).toHaveLength(1);
+  const at = labels.indexOf(HEALTH_CHECK_ITEM);
+  expect(labels[at - 1]).toBe(after);
+  expect(menuLines([items[at] ?? {}])).toEqual([HEALTH_CHECK_LINE]);
+  // And choosing it opens the popover on the Health Check panel.
+  clickMenuItem(items[at]);
+  expect([chosen, popovers]).toEqual([['openPopover'], [HEALTH_CHECK_PANEL_ID]]);
 });
 
 /** The Linked menu's status section (F023): healthy and not paused, nothing pending, last synced just now, unless given. */

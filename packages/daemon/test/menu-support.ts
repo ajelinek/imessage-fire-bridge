@@ -7,8 +7,9 @@
 // section; (F017) its "Open Bridge Panel…" item, right after the "Bridge: <host>" line; and (F019) its "Pause All
 // Sends" checkbox right after that, checked while the app holds sending as paused, wired to the app's send pause; and
 // (F023) the Linked menu's status section right after it (its last-synced and counts lines and a line per attention
-// source), the menu built with main.ts's own section builder (menuSectionsFor). support.ts re-exports this module, so
-// tests import these from there.
+// source), the menu built with main.ts's own section builder (menuSectionsFor); and (F027) the "Run Health Check…" item
+// every state's menu offers (Linked: right after "Open Bridge Panel…"; elsewhere right after the state's action, or its
+// detail line). support.ts re-exports this module, so tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
 import type { BridgeApp } from '../src/app.js';
@@ -20,7 +21,8 @@ import { menuFor, menuSectionsFor, type MenuIcon, type MenuIntents, type MenuVie
  * whether it is selected (radio and checkbox items only), its shortcut and its submenu.
  */
 export type MenuLine = { line: string; canBeChosen?: boolean; selected?: boolean; shortcut?: string; submenu?: MenuLine[] };
-const NO_INTENTS: MenuIntents = {
+/** Intents that do nothing, for reading a menu (F027: and for a test to override the one it chooses). */
+export const NO_INTENTS: MenuIntents = {
   quit: () => {},
   signIn: () => {},
   reopenSignIn: () => {},
@@ -51,6 +53,8 @@ export const CAPTIONING_ITEM = 'Attachment Captioning…';
 export const POPOVER_ITEM = 'Open Bridge Panel…';
 /** The Linked menu's checkbox that pauses and resumes all sends (F019), right after "Open Bridge Panel…". */
 export const PAUSE_ITEM = 'Pause All Sends';
+/** The item every state's menu offers that opens the tray popover on the Health Check panel (F027). */
+export const HEALTH_CHECK_ITEM = 'Run Health Check…';
 /** The status section's last-synced line (F023): "Last synced <time>", or "Not synced yet" before the first pass. */
 export const LAST_SYNCED_LINE = /^(?:Last synced .+|Not synced yet)$/;
 /** The status section's counts line with nothing pending or scheduled (F023). */
@@ -120,10 +124,14 @@ export function menuIconShown(app: BridgeApp): MenuIcon {
   return currentMenu(app, NO_INTENTS).icon;
 }
 
-/** The labels of the actions the menu offers for the app's current status, between the detail line and the first separator. */
+/**
+ * The labels of the actions the menu offers for the app's current status, between the detail line and the first
+ * separator, but for "Run Health Check…", which every state's menu offers (F027).
+ */
 export function menuActionsShown(app: BridgeApp): string[] {
   const { items } = currentMenu(app, NO_INTENTS);
-  return items.slice(2, items.findIndex((item) => item.type === 'separator')).map((item) => item.label ?? '');
+  const labels = items.slice(2, items.findIndex((item) => item.type === 'separator')).map((item) => item.label ?? '');
+  return labels.filter((label) => label !== HEALTH_CHECK_ITEM);
 }
 
 /** Every line of the menu for the app's current status, in order, with each submenu (MenuLine). */
@@ -223,17 +231,17 @@ export function statusSectionShown(app: BridgeApp): MenuLine[] {
 }
 
 /**
- * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", "Open Bridge Panel…" (F017), "Pause
- * All Sends" (F019), a separator, the status section with nothing pending or scheduled and no attention line (F023; its
- * last-synced line by pattern), a separator, the cloud-copy section while the cloud copy is up to date (F007), a
- * separator, "Connected Apps", these section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can
- * be chosen; fails after `timeoutMs`.
+ * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", "Open Bridge Panel…" (F017), "Run
+ * Health Check…" (F027), "Pause All Sends" (F019), a separator, the status section with nothing pending or scheduled
+ * and no attention line (F023; its last-synced line by pattern), a separator, the cloud-copy section while the cloud
+ * copy is up to date (F007), a separator, "Connected Apps", these section rows, a separator and "Quit iMessage Fire
+ * Bridge", each with whether it can be chosen; fails after `timeoutMs`.
  */
 export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
   const separator = ['(separator)', undefined];
   const cloudCopy = UP_TO_DATE_LINES.map(({ line, canBeChosen }) => [line, canBeChosen]);
   const status = [[expect.stringMatching(LAST_SYNCED_LINE), false], [NOTHING_PENDING, false]];
-  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], [POPOVER_ITEM, true], [PAUSE_ITEM, true], separator, ...status, separator, ...cloudCopy, separator, ['Connected Apps', false]];
+  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], [POPOVER_ITEM, true], [HEALTH_CHECK_ITEM, true], [PAUSE_ITEM, true], separator, ...status, separator, ...cloudCopy, separator, ['Connected Apps', false]];
   const lines = [...header, ...sectionRows, separator, ['Quit iMessage Fire Bridge', true]];
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }

@@ -28,7 +28,8 @@ Follow [the setup guide](docs/SETUP.md). In short:
 6. Add `https://<your-project-id>.web.app/mcp` to your AI client
    ([step 16](docs/SETUP.md#16-connect-an-ai-client)).
 
-To check a finished setup, see [Check your setup](docs/SETUP.md#14-check-your-setup).
+To check a finished setup, see [Check your setup](docs/SETUP.md#14-check-your-setup): choose **Run Health Check…**
+from the menu bar to test the whole bridge end to end with one test text to you.
 
 ## What an agent can do
 

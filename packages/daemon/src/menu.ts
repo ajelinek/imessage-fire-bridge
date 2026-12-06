@@ -7,13 +7,15 @@
 // menu's "Pause All Sends" checkbox, checked while every send is paused, asks for the opposite state (not known counts
 // as not paused). F023: right after it, the Linked menu's status section (status-menu.ts), given the status; the
 // attention icon while an attention source is active, and a tooltip naming each source, a recommended rebuild and the
-// pause; menuSectionsFor builds every section from the core, for main.ts and the tests alike. Pure, so each state is
-// tested without Electron.
+// pause; menuSectionsFor builds every section from the core, for main.ts and the tests alike. F027: every state's menu
+// offers "Run Health Check…" (Linked: right after "Open Bridge Panel…"; elsewhere right after the state's action, or its
+// detail line), which opens the tray popover on the Health Check panel. Pure, so each state is tested without Electron.
 import type { MenuItemConstructorOptions } from 'electron';
 import { compareApiVersions } from '../../function/src/api-contract.js';
 import type { AppStatus, BridgeApp } from './app.js';
 import { cloudCopyItems, unlinkedCloudCopyItems, type CloudCopySection } from './cloud-copy-menu.js';
 import type { ConnectedApp, ConnectedAppsView } from './connected-apps.js';
+import { HEALTH_CHECK_PANEL_ID } from './health-check-panel.js';
 import type { RebuildSchedule } from './rebuild-schedule.js';
 import { attentionPhrases, statusItems, type StatusSection } from './status-menu.js';
 import { statusView, type StatusCore } from './status-view.js';
@@ -85,6 +87,8 @@ type MenuCopy = { statusLine: string; detailLine: string; icon: MenuIcon; action
 const APP_TITLE = 'iMessage Fire Bridge';
 // The Linked menu's item that opens the tray popover (F017).
 const POPOVER_LABEL = 'Open Bridge Panel…';
+// Every state's item that opens the tray popover on the Health Check panel (F027).
+const HEALTH_CHECK_LABEL = 'Run Health Check…';
 // The Linked menu's checkbox that pauses and resumes every send (F019).
 const PAUSE_LABEL = 'Pause All Sends';
 // The Linked tooltip's parts for a recommended rebuild (F007) and (F023) a pause.
@@ -147,9 +151,10 @@ const BRIDGE_ENDED_DETAIL_LINE = 'The bridge ended this sign-in.';
  * The menu for this status; while linked, with the cloud-copy section for this view and schedule (none when undefined),
  * and while a rebuild is recommended (F007 TS007), the attention icon and a tooltip that says so; outside Linked, with
  * an unfinished rebuild's line after the state's action (or detail line), keeping the state's icon and tooltip (TS014);
- * while linked, "Pause All Sends" checked when sendsPaused is true (F019); and while linked (F023), the status section
+ * while linked, "Pause All Sends" checked when sendsPaused is true (F019); while linked (F023), the status section
  * after it, the attention icon while a source is active, and the tooltip naming each source, then a recommended rebuild,
- * then the pause.
+ * then the pause; and in every state (F027), "Run Health Check…" after "Open Bridge Panel…" or the state's action (or
+ * detail line).
  */
 export function menuFor(status: AppStatus, intents: MenuIntents, sections: MenuSections = {}): MenuView {
   const { connectedApps, cloudCopy, sendsPaused } = sections;
@@ -164,12 +169,13 @@ export function menuFor(status: AppStatus, intents: MenuIntents, sections: MenuS
       ...(linked
         ? [
             { label: POPOVER_LABEL, click: () => intents.openPopover() },
+            healthCheckItem(intents),
             pauseItem(sendsPaused === true, intents),
             ...statusItems(sections.status, intents),
             ...cloudCopyItems(cloudCopy, intents),
             ...sectionItems(connectedApps, intents),
           ]
-        : unlinkedCloudCopyItems(cloudCopy)),
+        : [healthCheckItem(intents), ...unlinkedCloudCopyItems(cloudCopy)]),
       { type: 'separator' },
       // Quit exits 0, so the LaunchAgent's KeepAlive leaves the app quit until the next login.
       { label: `Quit ${APP_TITLE}`, accelerator: 'Command+Q', click: () => intents.quit() },
@@ -272,6 +278,11 @@ function menuCopy(status: AppStatus): MenuCopy {
 function apiMismatchCopy({ appVersion, bridgeVersion }: Extract<AppStatus, { state: 'apiMismatch' }>): MenuCopy {
   const fix = compareApiVersions(appVersion, bridgeVersion) === 'update-app' ? 'update the app' : 'redeploy the bridge';
   return { statusLine: `Needs attention: ${fix}`, detailLine: `App API v${appVersion}, bridge API v${bridgeVersion}.`, icon: 'attention' };
+}
+
+/** "Run Health Check…" (F027): opens the tray popover on the Health Check panel, in every state; it runs nothing. */
+function healthCheckItem(intents: MenuIntents): MenuItemConstructorOptions {
+  return { label: HEALTH_CHECK_LABEL, click: () => intents.openPopover(HEALTH_CHECK_PANEL_ID) };
 }
 
 /** The "Pause All Sends" checkbox (F019): checked while paused; choosing it asks for the opposite. */

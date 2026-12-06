@@ -5,10 +5,11 @@
 // sandboxed preload names the Pending Sends panel's channels itself, as the panel module exports them; F025 TS014 (tagged
 // @F025-TS014): and the Settings panel's. F023 TS009 (tagged @F023-TS009): the popover opens on a requested panel, its
 // page told once, when ready, by a select message that is never replayed; the preload names that channel too. F024: the
-// preload names the Permissions panel's channels.
+// preload names the Permissions panel's channels; F027: and the Health Check panel's.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
+import { HEALTH_CHECK_CHANNELS } from '../src/health-check-panel.js';
 import { PENDING_SENDS_CHANNELS } from '../src/pending-sends-panel.js';
 import { PERMISSIONS_CHANNELS } from '../src/permissions-panel.js';
 import { POPOVER_SELECT_CHANNEL, type PopoverPanel } from '../src/popover-window.js';
@@ -135,6 +136,7 @@ test.each([
   { panel: 'Pending Sends', channels: PENDING_SENDS_CHANNELS },
   { panel: 'Settings', channels: SETTINGS_CHANNELS },
   { panel: 'Permissions', channels: PERMISSIONS_CHANNELS },
+  { panel: 'Health Check', channels: HEALTH_CHECK_CHANNELS },
 ])('the popover\'s preload names the $panel panel\'s channels @TS009 @F025-TS014', ({ channels }) => {
   const preload = readFileSync(PRELOAD, 'utf8');
   expect(Object.values(channels).filter((channel) => !preload.includes(`'${channel}'`))).toEqual([]);

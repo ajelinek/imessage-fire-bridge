@@ -21,6 +21,7 @@ import {
   bridgeLogSize,
   cloudCopy,
   cloudCopyLineShown,
+  HEALTH_CHECK_ITEM,
   menuIconShown,
   menuLinesShown,
   menuShown,
@@ -79,7 +80,7 @@ const UNLINKED_STATES: UnlinkedState[] = [
     cause: async ({ keychain }) => deleteClientRecord(await registeredClientId(keychain)),
     statusLine: 'Signed out',
     detailLine: BRIDGE_ENDED_DETAIL,
-    lineBefore: 'Sign In…',
+    lineBefore: HEALTH_CHECK_ITEM,
     icon: 'outline',
     recover: signInAgain,
   },
@@ -89,7 +90,7 @@ const UNLINKED_STATES: UnlinkedState[] = [
     cause: ({ bridge }) => bridge.answerAsApiVersion(BEHIND_VERSION, LINK_PATH),
     statusLine: 'Needs attention: redeploy the bridge',
     detailLine: `App API v${API_VERSION}, bridge API v${BEHIND_VERSION}.`,
-    lineBefore: `App API v${API_VERSION}, bridge API v${BEHIND_VERSION}.`,
+    lineBefore: HEALTH_CHECK_ITEM,
     icon: 'attention',
     recover: backOnTheAppsVersion,
   },
@@ -178,9 +179,10 @@ test.each(UNLINKED_STATES)(
 );
 
 /**
- * The menu as the owner opens it: the line right after <line before> reads "Rebuild unfinished: resumes when linked"
- * and cannot be chosen, and a separator follows it; it shows no other cloud-copy line, no "Rebuild Cloud Copy…" and no
- * "Rebuild Schedule"; and the tooltip and icon are the state's own.
+ * The menu as the owner opens it: the line right after <line before> (F027: "Run Health Check…", which follows the
+ * state's action, or its detail line) reads "Rebuild unfinished: resumes when linked" and cannot be chosen, and a
+ * separator follows it; it shows no other cloud-copy line, no "Rebuild Cloud Copy…" and no "Rebuild Schedule"; and the
+ * tooltip and icon are the state's own.
  */
 function expectResumesWhenLinked(app: BridgeApp, { statusLine, lineBefore, icon }: UnlinkedState): void {
   const lines = menuLinesShown(app);

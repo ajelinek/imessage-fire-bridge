@@ -281,7 +281,12 @@ After a rebuild, the tab says the app was rebuilt and which permissions to allow
 permission while the app runs, the menu-bar icon shows its attention badge and the menu says **A permission was
 lost**.
 
-<!-- F027 Health Check menu item goes here -->
+Then check the whole bridge end to end. Choose **Run Health Check…** from the bridge's menu (it's there whatever the
+menu shows, signed in or not), then **Run Check…**. Enter a phone number or email you control: the check sends it one
+test text, and the sheet shows the exact text before anything is sent. It checks sign-in, the live link, the
+permissions, the test send, the message reaching the cloud copy, search finding it, and its delivery, and marks each
+step **Passed**, **Failed** or **Skipped**. A failed step says which part of the system to look at and how to fix it.
+Leave the field empty to run without the test send: the steps that need it are skipped, and nothing is sent.
 
 The menu shows **Linked**. After step 16, ask your AI client to send you a test text.
 
