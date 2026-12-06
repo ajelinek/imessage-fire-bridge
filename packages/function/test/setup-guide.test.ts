@@ -57,7 +57,7 @@ test('the guide\'s setup check walks through the Permissions check and keeps a p
   expect(check).not.toContain('F024');
 });
 
-test.each(DOCS)('%s uses placeholders, never the upstream project host, API key or app id', (doc) => {
+test.each(DOCS)('%s uses placeholders, never the upstream project host or auth domain', (doc) => {
   const text = read(doc);
   for (const upstream of UPSTREAM_VALUES) expect(text).not.toContain(upstream);
 });

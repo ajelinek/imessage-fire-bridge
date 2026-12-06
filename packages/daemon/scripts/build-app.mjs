@@ -1,16 +1,15 @@
 // Builds the Mac menu-bar app and installs the LaunchAgent that keeps it running (F003 TSM005), in one command:
 //   pnpm --dir packages/daemon run build:app [--target emulator|prod] [--project <id>] [--no-install]
-// It compiles the daemon, stages it with production dependencies only (`pnpm deploy --prod`, hoisted, so the
-// .app holds real directories rather than pnpm's workspace symlinks), and for a production build writes the owner's
-// project and web config into the staged web-config module (from the deployed site's /__/firebase/init.json, for the
-// project the deploy resolves: --project, else .firebaserc's default). It fixes the bridge address into the stage
+// It compiles the daemon, stages it with production dependencies only (`pnpm deploy --prod`, hoisted, so the .app holds
+// real directories rather than pnpm's workspace symlinks), and for a production build writes the owner's project and
+// web config into the staged web-config module (from the deployed site's /__/firebase/init.json, for the project the
+// deploy resolves: --project, else .firebaserc's default). It fixes the bridge address into the stage
 // (bridge-config.json, read by main.ts) with a fresh build id beside it (F024, build-info.json), strips the bridge's
-// code the compile pulled in for its types (only the two
-// dependency-free leaf modules the app runs stay), and packages and signs the .app with @electron/packager: ad hoc by
-// default, with a named identity only when BRIDGE_SIGN_IDENTITY is set. Then it writes the per-user LaunchAgent
-// and loads it for the owner's session, booting out the previous job first on a rebuild. --no-install writes the
-// LaunchAgent definition next to the app instead and runs no launchctl step. Output goes to packages/daemon/out
-// (gitignored, rebuilt every run).
+// code the compile pulled in for its types (only the two dependency-free leaf modules the app runs stay), and packages
+// and signs the .app with @electron/packager: ad hoc by default, with a named identity only when BRIDGE_SIGN_IDENTITY
+// is set. Then it writes the per-user LaunchAgent and loads it for the owner's session, booting out the previous job
+// first on a rebuild. --no-install writes the LaunchAgent definition next to the app instead and runs no launchctl
+// step. Output goes to packages/daemon/out (gitignored, rebuilt every run).
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

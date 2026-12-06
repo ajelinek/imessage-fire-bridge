@@ -1,8 +1,7 @@
 // The Captioning window's preload (F008), CommonJS (.cts) because a sandboxed preload cannot be an ES module. It
-// exposes only two typed functions to the page (contextBridge, with context isolation): one
-// that gets each snapshot of the saved choice main sends, and one that sends the owner's Save and resolves with main's
-// answer. A sandboxed preload can require no module of the app's, so the channels are named again here, as
-// captioning-window.ts names them.
+// exposes only two typed functions to the page (contextBridge, with context isolation): one that gets each snapshot of
+// the saved choice main sends, and one that sends the owner's Save and resolves with main's answer. A sandboxed preload
+// can require no module of the app's, so the channels are named again here, as captioning-window.ts names them.
 import electron = require('electron');
 
 const { contextBridge, ipcRenderer } = electron;

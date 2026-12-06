@@ -1,8 +1,8 @@
-// Signing the app in to the bridge (D05 native-app OAuth) with the v2 OAuth client: discovery, DCR as a public
-// client, PKCE, the browser sign-in and an RFC 8252 loopback redirect on an OS-assigned port; a restart refreshes the stored tokens instead, with no browser. No MCP
-// connection: the app asks for the bridge's base-URL audience, the one /firebase-token accepts. The
-// registration and tokens live only in the Keychain; discovery state stays in memory (it is public metadata,
-// and keeping it out leaves the item well inside security's line bound).
+// Signing the app in to the bridge (D05 native-app OAuth) with the v2 OAuth client: discovery, DCR as a public client,
+// PKCE, the browser sign-in and an RFC 8252 loopback redirect on an OS-assigned port; a restart refreshes the stored
+// tokens instead, with no browser. No MCP connection: the app asks for the bridge's base-URL audience, the one
+// /firebase-token accepts. The registration and tokens live only in the Keychain; discovery state stays in memory (it
+// is public metadata, and keeping it out leaves the item well inside security's line bound).
 import { createServer } from 'node:http';
 import {
   auth,
