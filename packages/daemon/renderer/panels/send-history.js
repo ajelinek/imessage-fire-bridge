@@ -14,7 +14,7 @@
 // F027: the delivered dot and the cancelled dash are the shell's panel-mark-passed and panel-mark-skipped.
 (() => {
   const api = window.popover.sendHistory;
-  const { el, button, recipientLabel, recipientLine, textLine, formatTime, shortTime, fullTime, timeElement } = Popover.ui;
+  const { el, button, recipientLabel, recipientLine, appLabel, textLine, formatTime, shortTime, fullTime, timeElement } = Popover.ui;
   const { OPEN_STATUSES, chip, listView } = Popover.ui;
   // Every status's word and mark: the open ones (the shell's) and the finished ones.
   const STATUS = {
@@ -131,12 +131,6 @@
     const iso = scheduled ? send.sendAt : send.createdAt;
     if (!iso) return '—';
     return timeElement(iso, scheduled ? `for ${formatTime(iso, send.timezone)}` : shortTime(iso, { weekday: true }));
-  }
-
-  /** How the requesting app reads: its name, or "Unknown app" and its id's first characters; "(revoked)" once revoked. */
-  function appLabel({ id, name, revoked }) {
-    const label = name ?? `Unknown app · ${id.slice(0, 6)}`;
-    return revoked ? `${label} (revoked)` : label;
   }
 
   /** The Details button: it shows or hides the row's trace, kept open across snapshots, and names its row. */

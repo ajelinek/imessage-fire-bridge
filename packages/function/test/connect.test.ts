@@ -30,8 +30,8 @@ import {
 const CLIENT_NAME = 'Claude <Desktop> & "Co"';
 const ESCAPED_CLIENT_NAME = 'Claude &lt;Desktop&gt; &amp; &quot;Co&quot;';
 const RETURN_HOST = '127.0.0.1:7777';
-// Served by the Hosting emulator from hosting/emulator-test/client.json. Prod also publishes that file but
-// refuses it: it is http, and the http allowance exists only under the Functions emulator.
+// Served by the Hosting emulator from hosting/emulator-test/client.json, which a deploy never publishes (firebase.json's
+// hosting.ignore); prod would refuse it anyway: it is http, and the http allowance exists only under the Functions emulator.
 const IDENTITY_URL = emulatorFixture('client.json');
 const IDENTITY_NAME = 'Fire Bridge emulator test client';
 

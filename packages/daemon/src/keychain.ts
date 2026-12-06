@@ -1,4 +1,4 @@
-// The app's one Keychain item, through macOS's /usr/bin/security (adapted from the spike's oauth-daemon).
+// The app's one Keychain item, through macOS's /usr/bin/security.
 // `security -i` reads its command line from stdin and the value goes in hex (-X), so no secret is ever on a
 // process argv. The item's ACL trusts /usr/bin/security, which created it (accepted risk, F003 overview).
 // Interactive mode reads stdin in 4096-byte lines: a command of up to 4095 bytes arrives whole, a longer one

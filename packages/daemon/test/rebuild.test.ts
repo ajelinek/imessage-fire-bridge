@@ -22,7 +22,6 @@ import {
   writeOtherRecords,
   writeStrayDocuments,
   type LoadedHistory,
-  type StrayDocuments,
 } from './history-support.js';
 import {
   bridgeLogSize,
@@ -41,7 +40,7 @@ import {
   waitForUpToDate,
   type LaunchedApp,
 } from './support.js';
-import { answeredCounts, holdNthAnswer, isWipeCall, PUSH_PROCEDURE, stopAndStart, WIPE_PROCEDURE, type SyncCall, type SyncCallRecord } from './sync-call-record.js';
+import { answeredCounts, holdNthAnswer, isWipeCall, PUSH_PROCEDURE, stopAndStart, WIPE_PROCEDURE, type SyncCall } from './sync-call-record.js';
 
 // From choosing Rebuild, the menu shows the cloud copy up to date within this long.
 const REBUILD_BUDGET_MS = 90_000;

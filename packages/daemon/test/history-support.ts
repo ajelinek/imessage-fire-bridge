@@ -99,7 +99,7 @@ export type LoadedHistory = RecordedLinkedApp & { history: HistoryWriter; fixtur
  * "The cloud copy's stray documents", by Messages ID or chat GUID: the forged message, the message whose row was then
  * deleted from chat.db, the "Hiking Crew" chat whose displayName was changed, and the text whose reactions were emptied.
  */
-export type StrayDocuments = { forged: string; deletedFromChatDb: string; staleChat: string; emptied: string };
+type StrayDocuments = { forged: string; deletedFromChatDb: string; staleChat: string; emptied: string };
 /** "The Mac's clock": the time the app reads as now (its message sync's `now`), which a step moves forward. */
 export type TestClock = { now(): number; moveForward(ms: number): void };
 /** "The bridge's other records" as read just after the test wrote them: each document as listed, by its path. */

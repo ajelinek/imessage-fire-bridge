@@ -21,6 +21,8 @@
 // F023: the shell's API also selects a panel's tab by its id (shell.select), which main asks for, once, when it opens the
 // popover on a panel (window.popover.onSelect); an unknown id is ignored. Popover.ui's time wording grows (moved here from
 // the Send History panel on the Status panel's second use) a short time, a full date and a <time> element built from them.
+// It also labels a send's requesting app (appLabel, moved here from the Send History panel on the Pending Sends panel's
+// second use).
 (() => {
   const tabs = document.getElementById('tabs');
   const panels = document.getElementById('panels');
@@ -170,6 +172,12 @@
     const line = el('p', 'panel-recipient', recipientLabel(to));
     line.title = to;
     return line;
+  }
+
+  /** How a send's requesting app reads: its name, or "Unknown app" and its id's first characters; "(revoked)" once revoked. */
+  function appLabel({ id, name, revoked }) {
+    const label = name ?? `Unknown app · ${id.slice(0, 6)}`;
+    return revoked ? `${label} (revoked)` : label;
   }
 
   /** A row's message line: the message's first TEXT_PREVIEW characters, each run of whitespace one space. */
@@ -376,7 +384,7 @@
   }
 
   const ui = Object.freeze({
-    el, button, recipientLabel, recipientLine, textLine, OPEN_STATUSES, chip, stateView, listView, returnFocus,
+    el, button, recipientLabel, recipientLine, appLabel, textLine, OPEN_STATUSES, chip, stateView, listView, returnFocus,
     dialogLines, field, showBlocked, alert, sheet, ...timeWords(),
   });
 

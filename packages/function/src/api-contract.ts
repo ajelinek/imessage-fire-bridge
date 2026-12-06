@@ -21,7 +21,9 @@
 // handleMatchKey (a phone number's last 10 digits, an email case-folded).
 // F019 (API 15): pause all sends: settings.sendsPaused reads whether every send is paused, settings.setSendsPaused (the
 // Mac app's only) pauses or resumes, and a claim of a due request answers { claimed: false, paused: true } while paused.
-export const API_VERSION = 15;
+// Hardening (API 16): outbox.listPending and outbox.edit answer each request's requesting app (requestedBy, as
+// outbox.history does) instead of its raw client_id.
+export const API_VERSION = 16;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /connected-apps, /connected-apps/revoke, /trpc) whose API

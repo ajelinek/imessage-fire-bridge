@@ -1,5 +1,5 @@
 // F003 TSM002: once linked, the app keeps the bridge's open send requests current in realtime (ported from the
-// spike's realtime test). The test writes the outbox as the bridge would, through the Firestore emulator, and
+// F000 spike's realtime test). The test writes the outbox as the bridge would, through the Firestore emulator, and
 // watches the app's own outbox change feed.
 import { expect, test, vi } from 'vitest';
 import {

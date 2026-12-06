@@ -203,9 +203,10 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
       description:
         "Lists the owner's send requests that are not finished yet (scheduled, queued, claimed, sending, retry_wait), the " +
         "one going out soonest first (by sendAt, nextAttemptAt, or else when it was created): each one's requestId, `to`, " +
-        'text, status, who created it, attempts count, last reason, nextAttemptAt, its schedule (sendAt in UTC, localSendAt ' +
-        'and timezone; all null to send now), and whether edit_send (canEdit) and cancel_send (canCancel) may change it ' +
-        `now. Gives at most \`limit\` (1-100, default 50); hasMore is true when more are pending. ${WHILE_PAUSED}`,
+        'text, status, requestedBy (the app that created it: id, the same id as in the Connected apps list, its name, and ' +
+        'whether it is revoked), attempts count, last reason, nextAttemptAt, its schedule (sendAt in UTC, localSendAt and ' +
+        'timezone; all null to send now), and whether edit_send (canEdit) and cancel_send (canCancel) may change it now. ' +
+        `Gives at most \`limit\` (1-100, default 50); hasMore is true when more are pending. ${WHILE_PAUSED}`,
       inputSchema: listPendingInput,
     },
     (caller, input) => caller.outbox.listPending(input),
