@@ -7,7 +7,8 @@
 // construction; one from any sender but the popover's own page is refused with a fixed answer and never reaches the
 // panel, as is one whose handler fails. One window at a time: opening it again shows it, and each open tells every panel
 // (which may refresh); closed, it is forgotten. A later panel adds one entry to main.ts's panels array, one to the
-// preload's PANELS table and one script line to renderer/popover.html. Nothing here logs.
+// preload's PANELS table and one script line to renderer/popover.html. Nothing here logs. F023: opened on a panel, it
+// sends the page one select message naming it once the page is ready (at once when it is), never replayed on a reload.
 
 /** A popover panel, as the controller hosts it. */
 export type PopoverPanel = {
@@ -38,6 +39,8 @@ export type PopoverWindowOptions = { createWindow: () => PopoverWindowView; ipc:
 
 /** The shell's own channel: the page asks main to hide the popover (Escape with no dialog open); popover-preload.cts names it again. */
 export const POPOVER_HIDE_CHANNEL = 'popover:hide';
+/** The shell's own channel (F023): main tells the page, once, to select the panel with this id; popover-preload.cts names it again. */
+export const POPOVER_SELECT_CHANNEL = 'popover:select';
 /** What the page is told when main refuses an intent, or its panel failed: never why. */
 export const INTENT_REFUSED: IntentRefusal = { ok: false, message: 'That didn’t work. Close the panel and try again.' };
 
@@ -47,6 +50,8 @@ export class PopoverWindow {
   private ready = false;
   // The latest snapshot of each panel's channel.
   private readonly snapshots = new Map<string, unknown>();
+  // The panel the open window's page is to select once it is ready (F023), sent once.
+  private pendingSelect: string | undefined;
 
   constructor(private readonly options: PopoverWindowOptions) {
     for (const panel of options.panels) {
@@ -55,10 +60,11 @@ export class PopoverWindow {
     }
   }
 
-  /** Opens the popover, or shows the one open; either way each panel is told. */
-  open(): void {
+  /** Opens the popover, or shows the one open, on the panel with this id when given (F023); either way each panel is told. */
+  open(panelId?: string): void {
     if (this.view === undefined) this.create();
     else this.view.show();
+    if (panelId !== undefined) this.select(panelId);
     for (const panel of this.options.panels) panel.opened?.();
   }
 
@@ -66,16 +72,24 @@ export class PopoverWindow {
     const view = this.options.createWindow();
     this.view = view;
     this.ready = false;
+    this.pendingSelect = undefined;
     view.onReady(() => {
       if (this.view !== view) return;
       this.ready = true;
       for (const [channel, snapshot] of this.snapshots) view.send(channel, snapshot);
+      if (this.pendingSelect !== undefined) this.select(this.pendingSelect);
     });
     view.onClosed(() => {
       if (this.view !== view) return;
       this.view = undefined;
       this.ready = false;
     });
+  }
+
+  // Tells the page to select this panel: at once while it is ready, else once when it next is.
+  private select(panelId: string): void {
+    this.pendingSelect = this.ready ? undefined : panelId;
+    if (this.ready) this.view?.send(POPOVER_SELECT_CHANNEL, panelId);
   }
 
   private publish(channel: string, snapshot: unknown): void {

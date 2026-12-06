@@ -5,13 +5,15 @@
 // with its selected choice, the cloud-copy section's lines, whether the rebuild prompt line shows, and the line outside
 // Linked while a rebuild is unfinished; (F008) the Linked menu's "Attachment Captioning…" item, last in the cloud-copy
 // section; (F017) its "Open Bridge Panel…" item, right after the "Bridge: <host>" line; and (F019) its "Pause All
-// Sends" checkbox right after that, checked while the app holds sending as paused, wired to the app's send pause.
-// support.ts re-exports this module, so tests import these from there.
+// Sends" checkbox right after that, checked while the app holds sending as paused, wired to the app's send pause; and
+// (F023) the Linked menu's status section right after it (its last-synced and counts lines and a line per attention
+// source), the menu built with main.ts's own section builder (menuSectionsFor). support.ts re-exports this module, so
+// tests import these from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
 import type { BridgeApp } from '../src/app.js';
 import { bridgeTarget } from '../src/bridge.js';
-import { menuFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
+import { menuFor, menuSectionsFor, type MenuIcon, type MenuIntents, type MenuView } from '../src/menu.js';
 
 /**
  * One line of the menu as the owner reads it: its text ("(separator)" for a separator), whether it can be chosen,
@@ -49,6 +51,18 @@ export const CAPTIONING_ITEM = 'Attachment Captioning…';
 export const POPOVER_ITEM = 'Open Bridge Panel…';
 /** The Linked menu's checkbox that pauses and resumes all sends (F019), right after "Open Bridge Panel…". */
 export const PAUSE_ITEM = 'Pause All Sends';
+/** The status section's last-synced line (F023): "Last synced <time>", or "Not synced yet" before the first pass. */
+export const LAST_SYNCED_LINE = /^(?:Last synced .+|Not synced yet)$/;
+/** The status section's counts line with nothing pending or scheduled (F023). */
+export const NOTHING_PENDING = countsLine(0, 0);
+/** The status section's line while sync fails persistently (F023), which cannot be chosen. */
+export const SYNC_ERROR_LINE = 'Messages aren’t syncing; retrying on its own';
+/** The status section's line while a failed send is unseen (F023), which opens the popover on History. */
+export const FAILED_SEND_LINE = 'A send failed — Show in History…';
+/** The status section's counts line (F023): "<n> pending · <m> scheduled". */
+export function countsLine(pending: number, scheduled: number): string {
+  return `${pending} pending · ${scheduled} scheduled`;
+}
 /** The cloud-copy line once the cloud copy is up to date (F007). */
 export const UP_TO_DATE = 'Cloud copy up to date';
 /** The cloud-copy line while a rebuild removes the old copy (F007); a count of documents removed may follow. */
@@ -137,9 +151,10 @@ export function clickMenuItem(item: MenuItemConstructorOptions | undefined): voi
 /**
  * Clicks the enabled menu item with this label (given `submenuItem`, that item in its submenu), as the owner would;
  * resolves once the app has acted on it. "Attachment Captioning…" (F008) and "Open Bridge Panel…" (F017) open the window
- * the test gives, if any; "Pause All Sends" (F019) sets the app's send pause, as main.ts does.
+ * the test gives, if any (F023: "A send failed — Show in History…" opens it on the panel it names); "Pause All Sends"
+ * (F019) sets the app's send pause, as main.ts does.
  */
-export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string, window?: { open(): void }): Promise<void> {
+export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string, window?: { open(panelId?: string): void }): Promise<void> {
   const actions: Promise<void>[] = [];
   const { items } = currentMenu(app, {
     ...NO_INTENTS,
@@ -151,7 +166,7 @@ export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?
     rebuild: () => actions.push(app.rebuild()),
     setRebuildSchedule: (schedule) => app.rebuildSchedule?.choose(schedule),
     openCaptioning: () => window?.open(),
-    openPopover: () => window?.open(),
+    openPopover: (panelId) => window?.open(panelId),
     setSendsPaused: (paused) => actions.push(app.sendPause.set(paused)),
   });
   const item = enabledItem(items, label);
@@ -178,6 +193,11 @@ export function shortDate(epochMs: number, now: number): string {
   return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric', ...withYear }).format(epochMs);
 }
 
+/** A menu time (F023): the short time, in the menu's pinned locale and time zone. */
+export function shortTime(epochMs: number): string {
+  return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, timeStyle: 'short' }).format(epochMs);
+}
+
 /** Resolves once the Connected Apps section's rows read `rows`, in order, failing after `timeoutMs`. */
 export function waitForAppRows(app: BridgeApp, rows: string[], timeoutMs: number): Promise<void> {
   return vi.waitFor(() => expect(appRowsShown(app).map(({ line }) => line)).toEqual(rows), { timeout: timeoutMs, interval: 50 });
@@ -189,15 +209,29 @@ export function pauseItemShown(app: BridgeApp): MenuLine | undefined {
 }
 
 /**
+ * The Linked menu's status section (F023): its lines after "Pause All Sends" and the separator below it, up to the next
+ * separator ("Last synced <time>", the counts line, then a line per attention source); none outside Linked.
+ */
+export function statusSectionShown(app: BridgeApp): MenuLine[] {
+  const lines = menuLinesShown(app);
+  const pause = lines.findIndex(({ line }) => line === PAUSE_ITEM);
+  if (pause < 0 || lines[pause + 1]?.line !== '(separator)') return [];
+  const section = lines.slice(pause + 2);
+  return section.slice(0, section.findIndex(({ line }) => line === '(separator)'));
+}
+
+/**
  * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", "Open Bridge Panel…" (F017), "Pause
- * All Sends" (F019), a
- * separator, the cloud-copy section while the cloud copy is up to date (F007), a separator, "Connected Apps", these
- * section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails after `timeoutMs`.
+ * All Sends" (F019), a separator, the status section with nothing pending or scheduled and no attention line (F023; its
+ * last-synced line by pattern), a separator, the cloud-copy section while the cloud copy is up to date (F007), a
+ * separator, "Connected Apps", these section rows, a separator and "Quit iMessage Fire Bridge", each with whether it can
+ * be chosen; fails after `timeoutMs`.
  */
 export function waitForLinkedMenu(app: BridgeApp, sectionRows: [string, boolean][], timeoutMs: number): Promise<void> {
   const separator = ['(separator)', undefined];
   const cloudCopy = UP_TO_DATE_LINES.map(({ line, canBeChosen }) => [line, canBeChosen]);
-  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], [POPOVER_ITEM, true], [PAUSE_ITEM, true], separator, ...cloudCopy, separator, ['Connected Apps', false]];
+  const status = [[expect.stringMatching(LAST_SYNCED_LINE), false], [NOTHING_PENDING, false]];
+  const header = [['Linked', false], [`Bridge: ${LINKED_HOST}`, false], [POPOVER_ITEM, true], [PAUSE_ITEM, true], separator, ...status, separator, ...cloudCopy, separator, ['Connected Apps', false]];
   const lines = [...header, ...sectionRows, separator, ['Quit iMessage Fire Bridge', true]];
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }
@@ -227,10 +261,12 @@ export function rebuildPromptShown(app: BridgeApp): boolean {
   return menuLinesShown(app).some(({ line }) => line === REBUILD_PROMPT);
 }
 
-/** The menu's lines after its first separator, up to the next one (while linked: the cloud-copy section, F007). */
+/** The Linked menu's cloud-copy section (F007): from its cloud-copy line up to the next separator; none when it shows none. */
 export function cloudCopySectionShown(app: BridgeApp): MenuLine[] {
   const lines = menuLinesShown(app);
-  const section = lines.slice(lines.findIndex(({ line }) => line === '(separator)') + 1);
+  const start = lines.findIndex(({ line }) => CLOUD_COPY_LINE.test(line));
+  if (start < 0) return [];
+  const section = lines.slice(start);
   return section.slice(0, section.findIndex(({ line }) => line === '(separator)'));
 }
 
@@ -265,7 +301,5 @@ function enabledItem(items: MenuItemConstructorOptions[], label: string): MenuIt
 
 function currentMenu(app: BridgeApp, intents: MenuIntents): MenuView {
   if (app.status === undefined) throw new Error('the app has published no status yet');
-  const cloudCopy = app.cloudCopy && { ...app.cloudCopy, schedule: app.rebuildSchedule?.choice };
-  const connectedApps = { view: app.connectedApps, revoking: app.revoking, nowMs: Date.now(), ...MENU_DATES };
-  return menuFor(app.status, intents, { connectedApps, cloudCopy, sendsPaused: app.sendPause.paused });
+  return menuFor(app.status, intents, menuSectionsFor(app, { nowMs: Date.now(), ...MENU_DATES }));
 }

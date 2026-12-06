@@ -3,7 +3,9 @@
 // section and (F007, Q-S1 A) the cloud-copy section, with the cloud copy up to date, are in each Linked menu; outside
 // Linked, only an unfinished rebuild adds a line (F007 TS014). F017: each Linked menu offers "Open Bridge Panel…" right
 // after the "Bridge: <host>" line. F019: and "Pause All Sends" right after it, a checkbox checked while sending is paused,
-// which asks for the opposite state; outside Linked there is none (TS010).
+// which asks for the opposite state; outside Linked there is none (TS010). F023 (tagged @F023-TS###): while linked, given
+// the status, a status section after "Pause All Sends" (when it last synced, the counts, a line per attention source),
+// the attention icon while a source is active and a tooltip naming each part; outside Linked none of it.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MenuItemConstructorOptions } from 'electron';
@@ -12,7 +14,9 @@ import type { AppStatus } from '../src/app.js';
 import { MENU_ICON_FILES, menuFor, type MenuIcon, type MenuIntents } from '../src/menu.js';
 import type { ConnectedAppsView } from '../src/connected-apps.js';
 import type { CloudCopyView } from '../src/history-state.js';
-import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, PAUSE_ITEM, POPOVER_ITEM, RESUMES_WHEN_LINKED, UP_TO_DATE_LINES, type MenuLine } from './support.js';
+import type { StatusSection } from '../src/status-menu.js';
+import type { AttentionSource, StatusView } from '../src/status-view.js';
+import { clickMenuItem, LINKED_HOST, MENU_DATES, menuLines, PAUSE_ITEM, POPOVER_ITEM, RESUMES_WHEN_LINKED, shortDate, shortTime, UP_TO_DATE_LINES, type MenuLine } from './support.js';
 
 // Where main.ts loads the icons from: the package's assets folder (Electron's app path).
 const ASSETS_DIR = join(import.meta.dirname, '..', 'assets');
@@ -22,6 +26,10 @@ const ICON_CANVAS_PT = 18;
 // Panel…" (F017), "Pause All Sends" unchecked (F019), then a separator and the cloud-copy section.
 const UP_TO_DATE: CloudCopyView = { kind: 'upToDate' };
 const LINKED_LINES = [{ line: POPOVER_ITEM, canBeChosen: true }, { line: PAUSE_ITEM, canBeChosen: true, selected: false }, { line: '(separator)' }, ...UP_TO_DATE_LINES];
+// F023: the Linked status, the time now the status section's dates are read against, and both attention sources.
+const LINKED: AppStatus = { state: 'linked', host: LINKED_HOST };
+const STATUS_NOW = Date.UTC(2026, 11, 5, 18);
+const BOTH_SOURCES: AttentionSource[] = [{ id: 'syncError' }, { id: 'failedSends' }];
 
 test.each([
   {
@@ -315,10 +323,109 @@ test.each([
   expect(items.map(({ label }) => label)).not.toContain(PAUSE_ITEM);
 });
 
-/** Intents that record which one the owner chose, by name, and each pause asked for (F019). */
-function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)[]; pauses: boolean[] } {
+test.each([
+  { when: 'before the first sync pass', lastSyncAt: undefined, line: 'Not synced yet' },
+  { when: 'it last synced today', lastSyncAt: Date.UTC(2026, 11, 5, 15, 42), line: `Last synced ${shortTime(Date.UTC(2026, 11, 5, 15, 42))}` },
+  {
+    when: 'it last synced another day',
+    lastSyncAt: Date.UTC(2026, 11, 4, 15, 42),
+    line: `Last synced ${shortDate(Date.UTC(2026, 11, 4), STATUS_NOW)}, ${shortTime(Date.UTC(2026, 11, 4, 15, 42))}`,
+  },
+  {
+    when: 'it last synced another year',
+    lastSyncAt: Date.UTC(2025, 11, 4, 15, 42),
+    line: `Last synced ${shortDate(Date.UTC(2025, 11, 4), STATUS_NOW)}, ${shortTime(Date.UTC(2025, 11, 4, 15, 42))}`,
+  },
+])('the Linked menu\'s status section says when it last synced ($when), and the counts @F023-TS003', ({ lastSyncAt, line }) => {
+  // Given the app is linked with two sends pending and one scheduled; when the owner opens the menu.
+  const { items, tooltip, icon } = menuFor(LINKED, recordingIntents().intents, { cloudCopy: UP_TO_DATE, status: statusSection({ lastSyncAt, pending: 2, scheduled: 1 }) });
+
+  // Then right after "Pause All Sends" a separator, then the last-synced line and the counts line, neither of which can
+  // be chosen, then the cloud-copy section as before.
+  expect(menuLines(items).slice(2)).toEqual([
+    ...LINKED_LINES.slice(0, 2),
+    { line: '(separator)' },
+    { line, canBeChosen: false },
+    { line: '2 pending · 1 scheduled', canBeChosen: false },
+    ...LINKED_LINES.slice(2),
+    { line: '(separator)' },
+    { line: 'Quit iMessage Fire Bridge', canBeChosen: true, shortcut: 'Command+Q' },
+  ]);
+  // And with no attention source and not paused, the icon and tooltip are as before.
+  expect([tooltip, icon]).toEqual(['iMessage Fire Bridge: Linked', 'solid']);
+});
+
+test.each([
+  { status: { state: 'signedOut' } },
+  { status: { state: 'signingIn' } },
+  { status: { state: 'bridgeUnreachable' } },
+  { status: { state: 'networkDown' } },
+  { status: { state: 'keychainLocked' } },
+  { status: { state: 'apiMismatch', appVersion: 1, bridgeVersion: 2 } },
+] satisfies { status: AppStatus }[])('outside Linked ($status.state) nothing of the status shows, even with attention sources @F023-TS008', ({ status }) => {
+  // Given the app is not linked, whatever status, attention sources and pause it last held; when the owner opens the menu.
+  const { intents } = recordingIntents();
+  const withStatus = menuFor(status, intents, { cloudCopy: UP_TO_DATE, sendsPaused: true, status: statusSection({ attention: BOTH_SOURCES, paused: true }) });
+  const before = menuFor(status, intents, { cloudCopy: UP_TO_DATE });
+
+  // Then its lines, tooltip and icon are exactly as before.
+  expect(menuLines(withStatus.items)).toEqual(menuLines(before.items));
+  expect([withStatus.tooltip, withStatus.icon]).toEqual([before.tooltip, before.icon]);
+});
+
+test.each([
+  { with: 'both sources', cloudCopy: UP_TO_DATE, sendsPaused: false, tooltip: 'iMessage Fire Bridge: Linked, messages aren’t syncing, a send failed' },
+  {
+    with: 'both sources and a rebuild recommended',
+    cloudCopy: { kind: 'upToDate', rebuildRecommended: true },
+    sendsPaused: false,
+    tooltip: 'iMessage Fire Bridge: Linked, messages aren’t syncing, a send failed, rebuild recommended',
+  },
+  {
+    with: 'both sources and sending paused',
+    cloudCopy: UP_TO_DATE,
+    sendsPaused: true,
+    tooltip: 'iMessage Fire Bridge: Linked, messages aren’t syncing, a send failed, sending paused',
+  },
+] satisfies { with: string; cloudCopy: CloudCopyView; sendsPaused: boolean; tooltip: string }[])(
+  'while linked with $with, the menu shows a line per source in order, the attention icon and a tooltip naming each @F023-TS008',
+  ({ cloudCopy, sendsPaused, tooltip: expectedTooltip }) => {
+    // Given the app is linked, sync failing and a failed send unseen; when the owner opens the menu.
+    const { intents, chosen, popovers } = recordingIntents();
+    const { items, tooltip, icon } = menuFor(LINKED, intents, { cloudCopy, sendsPaused, status: statusSection({ attention: BOTH_SOURCES }) });
+
+    // Then after the counts line come the sync line, which cannot be chosen, then the failed-send line, which can.
+    const lines = menuLines(items);
+    const counts = lines.findIndex(({ line }) => line === '0 pending · 0 scheduled');
+    expect(lines.slice(counts + 1, counts + 4)).toEqual([
+      { line: 'Messages aren’t syncing; retrying on its own', canBeChosen: false },
+      { line: 'A send failed — Show in History…', canBeChosen: true },
+      { line: '(separator)' },
+    ]);
+    // And the icon is the attention envelope, and the tooltip names each part in order.
+    expect([tooltip, icon]).toEqual([expectedTooltip, 'attention']);
+    // And choosing the failed-send line opens the popover on the History panel.
+    clickMenuItem(items.find(({ label }) => label === 'A send failed — Show in History…'));
+    expect([chosen, popovers]).toEqual([['openPopover'], ['send-history']]);
+  },
+);
+
+test('while linked and paused with no attention source, the tooltip says sending is paused and the icon stays solid @F023-TS008', () => {
+  const { tooltip, icon } = menuFor(LINKED, recordingIntents().intents, { cloudCopy: UP_TO_DATE, sendsPaused: true, status: statusSection({ paused: true }) });
+
+  expect([tooltip, icon]).toEqual(['iMessage Fire Bridge: Linked, sending paused', 'solid']);
+});
+
+/** The Linked menu's status section (F023): healthy and not paused, nothing pending, last synced just now, unless given. */
+function statusSection(view: Partial<StatusView> = {}): StatusSection {
+  return { lastSyncAt: STATUS_NOW, pending: 0, scheduled: 0, paused: false, attention: [], ...view, nowMs: STATUS_NOW, ...MENU_DATES };
+}
+
+/** Intents that record which one the owner chose, by name, each pause asked for (F019) and each popover panel asked for (F023). */
+function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)[]; pauses: boolean[]; popovers: (string | undefined)[] } {
   const chosen: (keyof MenuIntents)[] = [];
   const pauses: boolean[] = [];
+  const popovers: (string | undefined)[] = [];
   const intents: MenuIntents = {
     quit: () => chosen.push('quit'),
     signIn: () => chosen.push('signIn'),
@@ -328,13 +435,16 @@ function recordingIntents(): { intents: MenuIntents; chosen: (keyof MenuIntents)
     rebuild: () => chosen.push('rebuild'),
     setRebuildSchedule: () => chosen.push('setRebuildSchedule'),
     openCaptioning: () => chosen.push('openCaptioning'),
-    openPopover: () => chosen.push('openPopover'),
+    openPopover: (panelId) => {
+      chosen.push('openPopover');
+      popovers.push(panelId);
+    },
     setSendsPaused: (paused) => {
       chosen.push('setSendsPaused');
       pauses.push(paused);
     },
   };
-  return { intents, chosen, pauses };
+  return { intents, chosen, pauses, popovers };
 }
 
 /** The menu's tail is exactly a separator, then Quit with the shortcut ⌘Q. */

@@ -7,6 +7,8 @@
 // owner's rebuild, confirmed in an alert through the app's one-alert gate, and the rebuild schedule kept on this Mac,
 // which each sync checks on its passes, so only while Linked, starting a rebuild that falls due with no alert (F007);
 // and (F008) the owner's captioning choice kept on this Mac, which each sync reads as it checks a message to caption.
+// F023: the running sync's health (its last confirmed pass, and whether it fails persistently; none while none runs),
+// with a listener for each change of the sync running, and one more when a stop drops it.
 import type { AlertGate } from './alert-gate.js';
 import type { AppOptions } from './app-options.js';
 import { savedHistory, type CloudCopyView } from './history-state.js';
@@ -14,6 +16,7 @@ import { CAPTIONING_OFF, CaptioningSetting } from './captioning-setting.js';
 import type { BridgeCallOptions } from './link.js';
 import { rebuildAlert, REBUILD_CHOSEN } from './menu.js';
 import { RebuildScheduleSetting } from './rebuild-schedule.js';
+import type { SyncHealthView } from './sync-health.js';
 import { MessageSync, type MessageSyncOptions } from './sync.js';
 import { pushMessages, wipeCloudCopy } from './trpc.js';
 
@@ -35,6 +38,7 @@ export class LinkedSync {
   /** The owner's captioning choice (F008; only with options.messageSync), read once from this Mac's file. */
   readonly captioning: CaptioningSetting | undefined;
   private readonly listeners = new Set<CloudCopyListener>();
+  private readonly healthListeners = new Set<() => void>();
   // The sync running (only with options.messageSync), and the stop of every earlier one.
   private sync: MessageSync | undefined;
   private stopped: Promise<unknown> = Promise.resolve();
@@ -66,6 +70,17 @@ export class LinkedSync {
     return () => this.listeners.delete(listener);
   }
 
+  /** The running sync's health (F023); undefined while none runs. */
+  get health(): SyncHealthView | undefined {
+    return this.sync?.health;
+  }
+
+  /** Each change to the running sync's health, and its sync stopping (F023). */
+  onHealth(listener: () => void): () => void {
+    this.healthListeners.add(listener);
+    return () => this.healthListeners.delete(listener);
+  }
+
   /** Starts a sync, once every earlier one has stopped (unless it is stopped meanwhile); nothing while one runs. */
   start(): void {
     const { messageSync, logger, bridgeUrl, syncCall } = this.options;
@@ -80,6 +95,9 @@ export class LinkedSync {
       wipe: (signal) => syncCall((call) => wipeCloudCopy(call, signal)),
       onCloudCopy: (view) => {
         if (this.sync === sync) for (const listener of this.listeners) listener(view);
+      },
+      onHealth: () => {
+        if (this.sync === sync) this.healthChanged();
       },
     });
     this.sync = sync;
@@ -99,7 +117,7 @@ export class LinkedSync {
 
   /**
    * Stops the sync running, if any, reading again whether a rebuild is unfinished (before the status that stopped it
-   * publishes), and waits for every one started to stop.
+   * publishes) and telling the health listeners it has none now (F023), and waits for every one started to stop.
    */
   async stop(): Promise<void> {
     const sync = this.sync;
@@ -107,8 +125,13 @@ export class LinkedSync {
     if (sync !== undefined) {
       this.rebuildUnfinished = this.readRebuildUnfinished();
       this.stopped = Promise.all([this.stopped, sync.stop()]);
+      this.healthChanged();
     }
     await this.stopped;
+  }
+
+  private healthChanged(): void {
+    for (const listener of this.healthListeners) listener();
   }
 
   // Whether the saved file holds a rebuild's phase for this bridge; never without message sync.

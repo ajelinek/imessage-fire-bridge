@@ -377,3 +377,12 @@ button {
   justify-content: flex-end;
   margin-top: 14px;
 }
+
+/* The failed mark, a cross (F023: moved from the Send History panel on its second use, the Status panel's). */
+.panel-mark-failed {
+  width: 7px;
+  height: 7px;
+  background:
+    linear-gradient(45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%),
+    linear-gradient(-45deg, transparent 40%, var(--error) 40%, var(--error) 60%, transparent 60%);
+}

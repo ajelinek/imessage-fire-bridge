@@ -6,12 +6,12 @@
 // restarted app reads it when it links. The Pending Sends panel's snapshot says whether sending is paused. Each test
 // resumes at the bridge when it ends, so no other test starts paused.
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, onTestFinished, test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { localOfInstant } from '../../function/src/local-time.js';
 import { requestTrpc, writeFirestoreDocument } from '../../function/test/support.js';
 import { PENDING_SENDS_CHANNELS, pendingSendsPanel } from '../src/pending-sends-panel.js';
 import { latestSnapshot, openedPopover } from './popover-support.js';
-import { osascriptCalls, queueSend, sendArgs, sendStatus, statusReaches, STATUS_WAIT_MS, useSendSettings, withSendingApp } from './send-support.js';
+import { osascriptCalls, queueSend, resumeWhenFinished, sendArgs, sendStatus, statusReaches, STATUS_WAIT_MS, useSendSettings, withSendingApp } from './send-support.js';
 import { chooseFromMenu, JANE, PAUSE_ITEM, pauseItemShown, withRestartedApp } from './support.js';
 
 const UTC = 'UTC';
@@ -171,9 +171,4 @@ async function bridgePause(token: string): Promise<unknown> {
 /** Pauses sending at the bridge as an administrator, as no app did: system/settings' data is only sendsPaused. */
 function pauseAtBridge(): Promise<void> {
   return writeFirestoreDocument('system/settings', { data: { mapValue: { fields: { sendsPaused: { booleanValue: true } } } } });
-}
-
-/** At the end of the test, removes the pause from system/settings, its other fields kept. */
-function resumeWhenFinished(): void {
-  onTestFinished(() => writeFirestoreDocument('system/settings', {}, ['data.sendsPaused', 'data.sendsPausedAt']));
 }

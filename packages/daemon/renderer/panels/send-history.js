@@ -7,17 +7,20 @@
 // (with its full id, as the menu names it) and each attempt (number, time, service, method, outcome; never a body). The
 // heading counts the sends and sums up the failures. The list's frame, states, rows and open-status chips are the
 // shell's shared parts (Popover.ui); this adds only what is history's own. Untrusted text (recipients, messages, app
-// names, reasons) is only ever set with textContent.
+// names, reasons) is only ever set with textContent. F023: while the owner can see a failure in the list (the window
+// visible, its tab selected, a loaded list holding one), it tells main, through its seen intent, the newest failure's
+// time, which clears the menu bar's failed-send badge; checked after each loaded list, on the window's visibility change
+// and when its tab is selected (its own section's hidden attribute). The failed mark is the shell's panel-mark-failed.
 (() => {
   const api = window.popover.sendHistory;
-  const { el, button, recipientLabel, recipientLine, textLine, formatTime, OPEN_STATUSES, chip, listView } = Popover.ui;
-  const WEEK_MS = 6 * 24 * 60 * 60 * 1000;
+  const { el, button, recipientLabel, recipientLine, textLine, formatTime, shortTime, fullTime, timeElement } = Popover.ui;
+  const { OPEN_STATUSES, chip, listView } = Popover.ui;
   // Every status's word and mark: the open ones (the shell's) and the finished ones.
   const STATUS = {
     ...OPEN_STATUSES,
     sent: ['Sent', 'sh-mark-sent'],
     delivered: ['Delivered', 'sh-mark-delivered'],
-    failed: ['Failed', 'sh-mark-failed'],
+    failed: ['Failed', 'panel-mark-failed'],
     cancelled: ['Cancelled', 'sh-mark-cancelled'],
   };
   // A failed or retrying row's scan cue and reason line.
@@ -44,17 +47,38 @@
       emptyDetail: 'Sends from your connected apps appear here.',
       retry: () => api.refresh(),
     });
-    // The requestIds whose trace is open, kept across snapshots.
-    const panel = { view, expanded: new Set() };
+    // The requestIds whose trace is open, kept across snapshots; and (F023) the newest failure the list shows.
+    const panel = { section, view, expanded: new Set(), newestFailed: undefined };
     api.onSnapshot((snapshot) => showSnapshot(panel, snapshot));
+    // F023: the owner may see the list once the window shows or this panel's tab is selected (its section shown).
+    document.addEventListener('visibilitychange', () => reportSeen(panel));
+    new MutationObserver(() => reportSeen(panel)).observe(section, { attributes: true, attributeFilter: ['hidden'] });
   }
 
   function showSnapshot(panel, snapshot) {
+    panel.newestFailed = undefined;
     if (!panel.view.show(snapshot)) return;
     const { sends, hasMore } = snapshot;
     panel.view.count.textContent += failureSummary(sends);
     panel.view.rows(sends.map((send) => row(panel, send)));
     if (hasMore) panel.view.body.append(el('p', 'panel-muted sh-more', `Showing the ${sends.length} most recent sends.`));
+    panel.newestFailed = newestFailure(sends);
+    reportSeen(panel);
+  }
+
+  /** The newest failure's time as the bridge wrote it (its updatedAt, else its createdAt); undefined with none. */
+  function newestFailure(sends) {
+    const times = sends.filter(({ status }) => status === 'failed').map((send) => send.updatedAt ?? send.createdAt).filter(Boolean);
+    return times.reduce((newest, at) => (newest === undefined || Date.parse(at) > Date.parse(newest) ? at : newest), undefined);
+  }
+
+  /**
+   * F023: while the owner can see a failure in the list (the window shown, this panel's tab selected, a loaded list
+   * holding one), tells main the failures up to the newest have been seen, which clears the menu bar's badge.
+   */
+  function reportSeen(panel) {
+    if (panel.newestFailed === undefined || panel.section.hidden || document.visibilityState !== 'visible') return;
+    void api.seen({ through: panel.newestFailed });
   }
 
   /** The heading's failure summary, e.g. " · 2 failed, 1 retrying"; '' with neither. */
@@ -105,28 +129,7 @@
     const scheduled = send.status === 'scheduled' && send.sendAt;
     const iso = scheduled ? send.sendAt : send.createdAt;
     if (!iso) return '—';
-    const time = el('time', undefined, scheduled ? `for ${formatTime(iso, send.timezone)}` : shortTime(iso));
-    time.dateTime = iso;
-    time.title = fullTime(iso);
-    return time;
-  }
-
-  /** A time in the system's zone: "3:42 PM" today, "Tue 3:42 PM" this week, else "Dec 1, 3:42 PM". */
-  function shortTime(iso) {
-    const date = new Date(iso);
-    const now = new Date();
-    const clock = { hour: 'numeric', minute: '2-digit' };
-    if (date.toDateString() === now.toDateString()) return format(date, clock);
-    if (now - date < WEEK_MS) return format(date, { weekday: 'short', ...clock });
-    return format(date, { month: 'short', day: 'numeric', ...clock });
-  }
-
-  function fullTime(iso) {
-    return format(new Date(iso), { dateStyle: 'full', timeStyle: 'long' });
-  }
-
-  function format(date, options) {
-    return new Intl.DateTimeFormat(undefined, options).format(date);
+    return timeElement(iso, scheduled ? `for ${formatTime(iso, send.timezone)}` : shortTime(iso, { weekday: true }));
   }
 
   /** How the requesting app reads: its name, or "Unknown app" and its id's first characters; "(revoked)" once revoked. */
@@ -185,7 +188,7 @@
 
   /** "#2 · 3:41:07 PM · SMS · participant · Error: send_error". */
   function attemptLine({ n, at, service, method, result, error }) {
-    const when = at ? format(new Date(at), { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '—';
+    const when = at ? new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }) : '—';
     const outcome = result === 'sent' ? 'Sent' : `Error: ${error ?? result}`;
     return `#${n} · ${when} · ${service} · ${method} · ${outcome}`;
   }
