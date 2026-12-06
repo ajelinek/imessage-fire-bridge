@@ -25,7 +25,7 @@ export type Refusal = {
 export const BRIDGE_VERSION = String(API_VERSION);
 export const NOT_SIGNED_IN = 'not signed in (401)';
 // Not "not the Mac app" (F009), which the revoked app's base-URL token would also be refused as once the app linked.
-export const SIGNED_OUT = 'not signed in (401), saying the owner signed the app out';
+const SIGNED_OUT = 'not signed in (401), saying the owner signed the app out';
 export const API_MISMATCH = "an API mismatch (409 incompatible_api_version) naming the bridge's version";
 
 export const notSignedIn = async (response: Response): Promise<void> => expectNotSignedIn(response);

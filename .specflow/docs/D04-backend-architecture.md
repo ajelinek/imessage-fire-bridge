@@ -10,7 +10,7 @@
 
 The Express app is built on the first request and cached for the instance's lifetime, because function params and secrets only resolve at request time.
 
-Code lives in `packages/function` (F002 absorbed the spike's function code; the spike itself is in git history). Shared types will go in `packages/shared` when a feature needs them (F005/F012, D02). Until then the API version constant and version-check helper live in a leaf module in `packages/function` (`src/api-contract.ts`).
+Code lives in `packages/function` (F002 absorbed the spike's function code; the spike itself is in git history). `packages/shared` was not created (D02): the daemon compiles the bridge's leaf modules (`api-contract.ts`, `web-config.ts`, `local-time.ts`) through `packages/daemon/tsconfig.build.json`, and imports the router's types from `packages/function/src`. The API version constant and version-check helper live in `src/api-contract.ts`.
 
 ### Entry and routing (`index.ts`)
 

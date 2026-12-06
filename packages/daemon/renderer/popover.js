@@ -288,14 +288,22 @@
         return false;
       },
       rows(items) {
-        const focused = document.activeElement?.dataset?.focusKey;
         const list = el('ul', 'panel-list');
         list.append(...items);
-        body.replaceChildren(list);
-        const again = focused && list.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
-        if (again) again.focus();
+        keepFocus(body, () => body.replaceChildren(list));
       },
     };
+  }
+
+  /**
+   * Runs render (which redraws part of container), then puts focus back on the element in container with the
+   * data-focus-key the focused element had before, when one is still there.
+   */
+  function keepFocus(container, render) {
+    const focused = document.activeElement?.dataset?.focusKey;
+    render();
+    const again = focused && container.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`);
+    if (again) again.focus();
   }
 
   /** Focus goes back to the button that opened a dialog (found in root by its data-focus-key), or to the heading when it is gone. */
@@ -384,8 +392,8 @@
   }
 
   const ui = Object.freeze({
-    el, button, recipientLabel, recipientLine, appLabel, textLine, OPEN_STATUSES, chip, stateView, listView, returnFocus,
-    dialogLines, field, showBlocked, alert, sheet, ...timeWords(),
+    el, button, recipientLabel, recipientLine, appLabel, textLine, OPEN_STATUSES, chip, stateView, listView, keepFocus,
+    returnFocus, field, showBlocked, alert, sheet, ...timeWords(),
   });
 
   window.Popover = Object.freeze({ addPanel, ui });

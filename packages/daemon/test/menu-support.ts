@@ -56,7 +56,7 @@ export const PAUSE_ITEM = 'Pause All Sends';
 /** The item every state's menu offers that opens the tray popover on the Health Check panel (F027). */
 export const HEALTH_CHECK_ITEM = 'Run Health Check…';
 /** The status section's last-synced line (F023): "Last synced <time>", or "Not synced yet" before the first pass. */
-export const LAST_SYNCED_LINE = /^(?:Last synced .+|Not synced yet)$/;
+const LAST_SYNCED_LINE = /^(?:Last synced .+|Not synced yet)$/;
 /** The status section's counts line with nothing pending or scheduled (F023). */
 export const NOTHING_PENDING = countsLine(0, 0);
 /** The status section's line while sync fails persistently (F023), which cannot be chosen. */

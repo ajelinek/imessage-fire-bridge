@@ -6,7 +6,7 @@
 
 ## 1. Frontend Structure & Rendering
 
-**Governing conventions**: D02 (Electron, built from source; TypeScript; the `pnpm` monorepo with `packages/daemon` and `packages/function`; `packages/shared` is deferred to F005/F012) and D04 (backend contracts and security). There's no `AGENTS.md` yet, and no conflicts were found.
+**Governing conventions**: D02 (Electron, built from source; TypeScript; the `pnpm` monorepo with `packages/daemon` and `packages/function`; `packages/shared` was not created: the daemon compiles the bridge's leaf modules `api-contract.ts`, `web-config.ts` and `local-time.ts` through `packages/daemon/tsconfig.build.json`, and imports the router's types from `packages/function/src`) and D04 (backend contracts and security). There's no `AGENTS.md` yet, and no conflicts were found.
 
 - **Menu-bar app (Electron)**:
   - The main process is the daemon (D02). It does all network, Firebase, Keychain, `chat.db` and AppleScript work.
@@ -30,38 +30,40 @@
 
 ### Project Folder Structure
 
-Proposed. Paths follow D02's monorepo.
+As built. Paths follow D02's monorepo.
 
 ```text
 packages/
   daemon/                    Electron menu-bar app
-    src/main/                main process = the daemon
-      auth/                  OAuth client (DCR/CIMD, PKCE, loopback), token store, /firebase-token exchange
-      api/                   tRPC client (all reads and writes)
-      outbox/                onSnapshot listener and the local scheduler
-      apple/                 chat.db reader and AppleScript sender (narrow adapters, D02)
-      ipc.ts                 the only place that sends state to the renderer
-    src/preload/             contextBridge API (CommonJS, because sandboxed preloads can't be ESM)
-    src/renderer/            tray UI: display state, emit intents, no Node or Firebase access
+    src/*.ts                 main process = the daemon, one flat folder: main.ts wires the modules (e.g. bridge-auth.ts
+                             OAuth client, trpc.ts tRPC client, link.ts live link, chat-db.ts and sync.ts, sender.ts,
+                             menu.ts, popover-window.ts and one <panel>-panel.ts per popover panel)
+    src/*-preload.cts        contextBridge APIs (CommonJS, because sandboxed preloads can't be ESM):
+                             popover-preload.cts, captioning-preload.cts
+    renderer/                popover.{html,css,js} (the tray popover shell) and captioning.{html,css,js} (the
+                             Captioning window): display state, emit intents, no Node or Firebase access
+      panels/                each popover panel's script and stylesheet (e.g. status.js, status.css)
+    assets/                  the tray icon templates (envelope*Template.png)
+    scripts/                 build-app.mjs (build, sign, install the LaunchAgent) and send-for-real.mjs (the owner-run
+                             real-send check, the daemon's `send:real` script)
     test/
   function/
-    src/oauth/               authorize page template and its inline script (D04 owns the endpoint)
-  shared/                    deferred to F005/F012: types and zod schemas shared by daemon and function (until then the API contract is a leaf module in function/src)
+    src/oauth.ts, src/oauth/ OAuth endpoints, the /authorize consent page and the client registry (D04 owns the endpoints)
 ```
 
 ## 2. Component Boundaries & Core Rules
 
-### Main process (`daemon/src/main`)
+### Main process (`daemon/src/*.ts`)
 
 - **Responsibility**: Every external call (function, Firestore, Keychain, Apple) and all daemon state. It publishes snapshots to the renderer over named IPC channels, and replays the latest snapshot per channel when the window reloads. **Proven** in the echo app.
 - **Boundary**: Never trusts renderer input as authority. An intent like "pause sends" becomes a tRPC call, and the function enforces it.
 
-### Preload (`daemon/src/preload`)
+### Preloads (`daemon/src/*-preload.cts`)
 
 - **Responsibility**: A small, typed bridge: `on<Channel>(callback)` for state and one function per user intent. The popover's preload (F017) exposes `window.popover.<panel>.onSnapshot(callback)` and one function per intent per panel (Pending Sends: `edit`, `cancel`, `refresh`; F021 Send History: `refresh`; F025 Settings: `save`, `refresh`; F018 Trusted People: `add`, `update`, `remove`, `refresh`), plus the shell's `window.popover.hide()`. A sandboxed preload can require no app module, so it names each panel's channels again; `test/popover-window.test.ts` checks they match the panel module's (F018: `test/trusted-people-panel.test.ts` checks Trusted People's entry).
 - **Boundary**: Exposes no `ipcRenderer`, Node API or secrets to the page.
 
-### Renderer (`daemon/src/renderer`)
+### Renderer (`daemon/renderer`)
 
 - **Responsibility**: Display state (status, pending and scheduled sends, sign-in, pause, trusted list, doctor) and badges (D02).
 - **Boundary**: No network calls, no Firebase SDK, no tokens. The CSP allows nothing remote (`default-src 'none'`, as in the echo app).
@@ -69,20 +71,20 @@ packages/
 ### Core Rules
 
 - **Imports and dependencies**:
-  - The renderer imports only from `shared` types and its own folder.
-  - The main process imports `shared` and its adapters.
+  - The renderer loads only scripts from its own folder.
+  - The main process imports its own modules, and the bridge's leaf modules and router types from `packages/function/src`.
   - The function never imports from `daemon`.
   - Message bodies and handles are never logged (D03).
 - **Reuse and ownership**:
-  - Request and response shapes come from `shared` and tRPC inference. They are never redeclared in the app.
-  - Phone normalization lives in one function (D03 rule 5: `api-contract.ts`'s `normalizeRecipient` and `PHONE_REGIONS` until `shared` exists, F025).
+  - Request and response shapes come from the router's types in `packages/function/src` and tRPC inference. They are never redeclared in the app.
+  - Phone normalization lives in one function (D03 rule 5: `api-contract.ts`'s `normalizeRecipient` and `PHONE_REGIONS`, F025).
 
 ## 3. State Ownership
 
 ### Auth session
 
 - **Owner & mechanism**:
-  - The main process runs the OAuth native-app flow. It registers through DCR, or through CIMD with a hosted metadata document, then uses PKCE and an RFC 8252 loopback redirect on a port the OS assigns.
+  - The main process runs the OAuth native-app flow. It registers through DCR, then uses PKCE and an RFC 8252 loopback redirect on a port the OS assigns.
   - It stores the client registration and tokens in the macOS Keychain through `/usr/bin/security -i`, with the command and the hex-encoded value (`-X`) on stdin (D02).
   - Putting the command and value on stdin keeps them off the process list, which the spike CLI's argv use did not. The item's ACL trusts `/usr/bin/security`, so a same-user process can read it through that tool without a prompt: an accepted risk for a single-owner Mac.
 - **Lifetime**:
@@ -172,5 +174,5 @@ packages/
 
 - [x] **Renderer framework** (F017, 2026-12-05): plain HTML and plain JS with no build step, as F008's Captioning window. Each popover panel is one classic deferred script (an IIFE) that registers on the one shared registry the shell defines (`window.Popover.addPanel`), with panel-prefixed CSS classes and no other globals. No new dependency and no second browser tsconfig; main re-checks every intent, so typed renderer code would buy little.
 - [x] **Keychain library** (F003, 2026-11-30): The built-in `/usr/bin/security` tool through stdin, with a hex-encoded value. No new dependency, and it adapts the spike code. Accepted risk: the item's ACL trusts `/usr/bin/security`, so any same-user process can read it through that tool without a prompt. Narrowing it with `-T <app path>` would bring back a prompt after every rebuild.
-- [ ] **Daemon registration**: DCR, the default, or a CIMD document hosted on the owner's Hosting site. DCR is proven for the daemon. The function's CIMD path is proven with Claude.ai, but the daemon's `--cimd` run hasn't happened yet. CIMD avoids a DCR record per install, but ties the client to the deployed site.
+- [ ] **Daemon registration**: DCR, the default, or a CIMD document hosted on the owner's Hosting site. DCR is proven for the daemon. The function's CIMD path is proven with Claude.ai, but the daemon registers by DCR only; it has no CIMD option. CIMD avoids a DCR record per install, but ties the client to the deployed site.
 - [ ] **Custom claim across refresh**: Confirm with a run longer than an hour that the `owner` claim survives the Firebase ID-token refresh (F000 check).

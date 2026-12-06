@@ -9,13 +9,11 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { agent, claimWhenDue, failAttempt, mac, outboxFields, queue, recordFailure, servicesClaimed } from './outbox-calls.js';
 import {
-  clearCloudCopy,
-  clearOutbox,
+  clearSendState,
   collectionDocuments,
   connectAsOwner,
   connectMcp,
   type Connection,
-  deleteDocuments,
   freshAccessToken,
   readToolAs,
   seedCloudCopy,
@@ -38,8 +36,8 @@ let owner: Connection;
 beforeAll(async () => {
   owner = await connectAsOwner();
 });
-beforeEach(clearAll);
-afterAll(clearAll);
+beforeEach(clearSendState);
+afterAll(clearSendState);
 
 test('the owner reads the settings: the defaults when none are stored, else the stored ones and the defaults for the rest @TS001 @happyPath', async () => {
   // Given the bridge speaks at least API 13, and no settings are stored, the owner reads the defaults.
@@ -243,10 +241,4 @@ function storeSettings(settings: Record<string, unknown>): Promise<void> {
 async function storedData(): Promise<unknown> {
   const fields = (await collectionDocuments('system')).find(({ name }) => name.endsWith('/system/settings'))?.fields;
   return (fields?.['data'] as { mapValue?: { fields?: unknown } } | undefined)?.mapValue?.fields;
-}
-
-async function clearAll(): Promise<void> {
-  await clearOutbox();
-  await clearCloudCopy();
-  await deleteDocuments(await collectionDocuments('system'));
 }

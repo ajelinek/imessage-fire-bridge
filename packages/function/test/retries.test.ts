@@ -12,7 +12,7 @@ import { afterAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
 import { retryDelayMs } from '../src/outbox-store.js';
 import { agent, claimWhenDue, failAttempt, mac, outboxFields, queue, recordFailure, servicesClaimed } from './outbox-calls.js';
-import { clearCloudCopy, clearOutbox, collectionDocuments, deleteDocuments, seedCloudCopy, writeSendSettings } from './support.js';
+import { clearSendState, seedCloudCopy, writeSendSettings } from './support.js';
 
 const PHONE = '+15551234567';
 const EMAIL = 'bob@example.com';
@@ -20,8 +20,8 @@ const GROUP = 'iMessage;+;chat-soccer';
 const SENT_AT = Date.UTC(2026, 11, 3, 16, 30);
 // The small limits these tests run with: 1 s doubling to 2 s, 4 attempts, 2 of them as iMessage.
 const SMALL = { backoffBaseSeconds: 1, backoffMaxSeconds: 2, maxAttempts: 4, imessageAttemptsBeforeSms: 2 };
-beforeEach(clearAll);
-afterAll(clearAll);
+beforeEach(clearSendState);
+afterAll(clearSendState);
 
 test('a failed attempt waits the base delay, doubling per failure up to the cap, and the default backoff is 30 s doubling to 1 h @TS002', () => {
   expect([1, 2, 3].map((n) => retryDelayMs(n, { backoffBaseSeconds: 1, backoffMaxSeconds: 2 }))).toEqual([1_000, 2_000, 2_000]);
@@ -184,9 +184,3 @@ test('a claim answers the previous attempt\'s method, none on the first, and a u
   const { attempts } = await agent.outbox.status({ requestId });
   expect(attempts.map(({ method }) => method)).toEqual(['participant', 'ui', 'ui']);
 });
-
-async function clearAll(): Promise<void> {
-  await clearOutbox();
-  await clearCloudCopy();
-  await deleteDocuments(await collectionDocuments('system'));
-}

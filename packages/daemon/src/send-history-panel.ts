@@ -22,9 +22,6 @@ export type SendHistorySnapshot = BridgeListSnapshot<SendHistory>;
 /** The core the panel reads its status from and makes its bridge calls through, and (F023) its failed sends. */
 export type SendHistoryCore = BridgeListCore & Pick<BridgeApp, 'failedSends'>;
 
-/** The failed snapshot's fixed message (bridge-list-feed.ts's, shared by every panel): it never quotes the failure. */
-export { LOAD_FAILED };
-
 // The seen intent's one answer, whatever its input: the page learns nothing from it.
 const SEEN = { ok: true } as const;
 

@@ -16,8 +16,8 @@ Project imessage_fire_bridge {
   - Table = top-level collection. [pk] = document ID.
   - json = an embedded map or array of maps. Its shape is given in the column note.
   - ref = a logical reference the app checks. Firestore has no foreign keys.
-  - Names are camelCase, to match the TypeScript types in packages/shared.
-  - Every document carries schemaVersion, from packages/shared.
+  - Names are camelCase, to match the TypeScript types in packages/function/src.
+  - Message and chat documents carry schemaVersion (SCHEMA_VERSION in packages/function/src/message-store.ts).
 
   Access:
   - Every write goes through the function's tRPC API (Admin SDK, owner check in code). There is no owner column.
@@ -318,7 +318,7 @@ Note business_rules {
      backwards (restore or a new Mac), the owner runs a rebuild.
   5. Normalization. Phone numbers are converted to E.164 using defaultPhoneRegion, by one function every component uses:
      normalizeRecipient(to, region = 'US') in api-contract.ts, with the PHONE_REGIONS table (F025: ISO code, calling code,
-     trunk prefix; packages/shared stays deferred). A "+" number is kept; "00" reads as "+"; US and CA keep F012's rule
+     trunk prefix; there is no packages/shared). A "+" number is kept; "00" reads as "+"; US and CA keep F012's rule
      (10 digits -> +1, 11 starting with 1 -> +); other regions drop one trunk prefix and add their calling code; 8-15
      digits. outbox.create and outbox.edit read the region from settings; list_chats' and search_messages' person forms
      use it too. A request keeps the recipient it was stored with when the region changes.

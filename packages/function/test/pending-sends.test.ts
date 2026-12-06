@@ -14,8 +14,7 @@ import { localOfInstant } from '../src/local-time.js';
 import { UNTRUSTED_NOTICE } from '../src/mcp.js';
 import { AGENT_CLIENT_ID, agent as agentCaller, mac, queue as queueTo, queueRetryWait, type Schedule } from './outbox-calls.js';
 import {
-  clearCloudCopy,
-  clearOutbox,
+  clearSendState,
   clientRecordId,
   collectionDocuments,
   connectAsOwner,
@@ -342,8 +341,6 @@ async function storedFields(requestId: string): Promise<FirestoreFields | undefi
 }
 
 async function clearAll(): Promise<void> {
-  await clearOutbox();
-  await clearCloudCopy();
-  await deleteDocuments(await collectionDocuments('system'));
+  await clearSendState();
   await deleteClientRecord(CREATOR);
 }

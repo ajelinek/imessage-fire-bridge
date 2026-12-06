@@ -315,7 +315,7 @@ export async function callTool(accessToken: string, name: string, era: McpEra = 
 }
 
 /** Calls an MCP tool with these arguments over Streamable HTTP with a bearer token, on a fresh client of that era: its whole result. */
-export async function callToolResult(accessToken: string, name: string, args: Record<string, unknown> = {}, era: McpEra = 'legacy'): Promise<ToolResult> {
+async function callToolResult(accessToken: string, name: string, args: Record<string, unknown> = {}, era: McpEra = 'legacy'): Promise<ToolResult> {
   const client = await connectMcp(accessToken, { era });
   try {
     return await client.callTool({ name, arguments: args });

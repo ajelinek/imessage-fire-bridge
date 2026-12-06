@@ -191,6 +191,13 @@ export async function clearCloudCopy(): Promise<void> {
   await deleteDocuments([...(await collectionDocuments('messages')), ...(await collectionDocuments('chats'))]);
 }
 
+/** Deletes what a send test leaves behind: the outbox, the cloud copy and every system document. */
+export async function clearSendState(): Promise<void> {
+  await clearOutbox();
+  await clearCloudCopy();
+  await deleteDocuments(await collectionDocuments('system'));
+}
+
 /**
  * Makes system/settings' data these send settings (and only these), which a text queued from then on copies (F012,
  * F013): its limits and backoff. Null removes the data, so texts queue with the defaults again.

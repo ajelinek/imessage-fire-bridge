@@ -23,7 +23,7 @@ const LOCALTIME = '/etc/localtime';
 const ZONEINFO = 'zoneinfo/';
 
 /** The Mac's time zone now: the IANA zone /etc/localtime links to, else the one Intl resolves. */
-export function systemTimezone(): string {
+function systemTimezone(): string {
   try {
     const target = readlinkSync(LOCALTIME);
     const at = target.indexOf(ZONEINFO);

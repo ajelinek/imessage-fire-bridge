@@ -4,9 +4,9 @@
 // app. The production build reads the owner's web config from a stand-in for their deployed site's
 // /__/firebase/init.json, so it needs no network.
 import { execFile } from 'node:child_process';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, test } from 'vitest';
@@ -53,6 +53,9 @@ test(
       const emulator = bridgeTarget('emulator');
       expect(bridge.baseUrl.href).toBe(emulator.baseUrl.href);
       expect(bridge.emulators).toEqual(emulator.emulators);
+      // And every module the app's compiled code imports at run time ships in the app, so it starts without a missing
+      // module (type-only imports compile away; the build strips every other bridge module).
+      expect(await unresolvedImports(join(dirs.outDir, 'stage'))).toEqual([]);
       // And a per-user LaunchAgent definition starts it at login and restarts it only when it did not exit successfully.
       expect(built.plistPath).toBe(join(dirs.launchAgentsDir, `${built.label}.plist`));
       expect(await plistJson(built.plistPath)).toEqual({
@@ -127,6 +130,21 @@ function recordingLaunchctl(): { run: (args: string[]) => Promise<void>; calls: 
 /** The build id a built app holds (F024), as the packaged app reads it. */
 async function builtId({ buildInfoPath }: { buildInfoPath: string }): Promise<string | undefined> {
   return parseBuildId(await readFile(buildInfoPath, 'utf8'));
+}
+
+// Every relative import (static, re-export or dynamic) of a compiled module under the app's lib/ that names no file in
+// the app, as `importer -> specifier`.
+async function unresolvedImports(appDir: string): Promise<string[]> {
+  const libDir = join(appDir, 'lib');
+  const modules = (await readdir(libDir, { recursive: true })).filter((path) => path.endsWith('.js')).map((path) => join(libDir, path));
+  const missing: string[] = [];
+  for (const module of modules) {
+    for (const [, specifier] of (await readFile(module, 'utf8')).matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const target = resolve(dirname(module), specifier!);
+      if (!(await access(target).then(() => true, () => false))) missing.push(`${relative(appDir, module)} -> ${specifier}`);
+    }
+  }
+  return missing;
 }
 
 async function plistJson(path: string): Promise<Record<string, unknown>> {
