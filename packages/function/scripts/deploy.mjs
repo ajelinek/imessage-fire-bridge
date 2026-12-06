@@ -1,4 +1,4 @@
-// One-command deploy (root `pnpm run deploy [--project <id>]`; the default project is .firebaserc's).
+// One-command deploy (root `pnpm run deploy [--project <id>]`; the default project is the owner's .firebaserc's).
 // Publishes the function, Firestore rules and Hosting (firebase.json's predeploy builds and packages
 // dist/function), grants the runtime service account the Token Creator role on itself, then applies the
 // policies in deploy-policies.mjs: Firestore TTL, the Auth sign-up lock and the container-image cleanup.
@@ -50,6 +50,18 @@ export function authConfigRequest(projectId) {
   return { method: 'PATCH', url, body: { client: { permissions: authConfig } } };
 }
 
+/**
+ * The Firebase project a command acts on: `project` (its --project) when given, else the default project the owner
+ * set with `firebase use --add` (.firebaserc, gitignored). The Mac app's production build resolves it the same way.
+ */
+export function resolveProjectId(project) {
+  if (project) return project;
+  const rcPath = join(REPO_ROOT, '.firebaserc');
+  const fallback = existsSync(rcPath) ? readRepoJson('.firebaserc').projects?.default : undefined;
+  if (fallback) return fallback;
+  throw new Error('No Firebase project: pass --project <your-project-id>, or run `firebase use --add <your-project-id>` once (docs/SETUP.md step 5).');
+}
+
 if (isCliEntry(import.meta.url)) await deploy(projectFromArgs());
 
 async function deploy(projectId) {
@@ -88,8 +100,7 @@ function projectFromArgs() {
   // pnpm may pass a `--` separator through to the script.
   const args = process.argv.slice(2).filter((arg) => arg !== '--');
   const { values } = parseArgs({ args, options: { project: { type: 'string' } } });
-  if (values.project) return values.project;
-  return readRepoJson('.firebaserc').projects.default;
+  return resolveProjectId(values.project);
 }
 
 function readRepoJson(name) {

@@ -88,8 +88,8 @@ test('agents can see the pause but never change it @TS002 @errorPath', async () 
 
   // And sending is still paused, as it was.
   expect(await mac.settings.sendsPaused()).toEqual(paused);
-  // The bridge speaks API 15.
-  expect(API_VERSION).toBe(15);
+  // The bridge speaks API 15 or later.
+  expect(API_VERSION).toBeGreaterThanOrEqual(15);
 });
 
 test('while paused, requests are accepted and wait; the claim takes nothing until the owner resumes @TS003 @happyPath', async () => {

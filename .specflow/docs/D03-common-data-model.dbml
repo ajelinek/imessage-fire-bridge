@@ -132,7 +132,8 @@ Note sending_overview {
   Pending sends (F017, API 11; pending-sends.ts): any signed-in client (MCP agents, the Mac app's tray popover) lists the
   open requests with their text (outbox.listPending / list_pending_sends: status in scheduled, queued, claimed, sending,
   retry_wait; oldest due first by sendAt, nextAttemptAt or createdAt; limit 1-100, default 50, with hasMore; a
-  single-field status-in query sorted in memory, no composite index), edits a
+  single-field status-in query sorted in memory, no composite index; each names its app as requestedBy, as the send
+  history below does, never the raw createdBy), edits a
   request (outbox.edit / edit_send: to, text and sendAt, each only when given; sendAt null sends it now; a local sendAt
   is read in the edit's timezone, else the request's own, else settings.ownerTimezone, and makes it scheduled while
   ahead, else queued), and cancels one (outbox.cancel / cancel_send). Edits are allowed only while scheduled or queued;
@@ -154,7 +155,8 @@ Note sending_overview {
   method, at, result and error only: no bodies) plus its own text (decision Q1: the only text in history, never a synced
   message's) and requestedBy { id, name, revoked }: the oauthClients record of createdBy, read in one getAll per page
   (id = the record id the Connected Apps list and revoke use; name = clientName or null; revoked = revokedAt set; no
-  record: that id, null, false). The raw client_id (createdBy) never leaves the bridge in history.
+  record: that id, null, false). The raw client_id (createdBy) never leaves the bridge in history, nor in the
+  pending-sends list or an edit's answer, which name the app the same way.
   '''
 }
 
@@ -355,7 +357,7 @@ Table oauthMeta {
 
 Note open_questions {
   '''
-  - (resolved, F004) oauthClients revocation: tokenVersion in every code and token, checked on every bearer call; the spike's
+  - (resolved, F004) oauthClients revocation: tokenVersion in every code and token, checked on every bearer call; the F001 spike's
     revoked flag is retired. Docs stay keyed by sha256(clientId) so CIMD URLs work as IDs (D04 §6).
   '''
 }

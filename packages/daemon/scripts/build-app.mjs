@@ -1,7 +1,9 @@
 // Builds the Mac menu-bar app and installs the LaunchAgent that keeps it running (F003 TSM005), in one command:
-//   pnpm --dir packages/daemon run build:app [--target emulator|prod] [--no-install]
+//   pnpm --dir packages/daemon run build:app [--target emulator|prod] [--project <id>] [--no-install]
 // It compiles the daemon, stages it with production dependencies only (`pnpm deploy --prod`, hoisted, so the
-// .app holds real directories rather than pnpm's workspace symlinks), fixes the bridge address into the stage
+// .app holds real directories rather than pnpm's workspace symlinks), and for a production build writes the owner's
+// project and web config into the staged web-config module (from the deployed site's /__/firebase/init.json, for the
+// project the deploy resolves: --project, else .firebaserc's default). It fixes the bridge address into the stage
 // (bridge-config.json, read by main.ts), strips the bridge's code the compile pulled in for its types (only the two
 // dependency-free leaf modules the app runs stay), and packages and signs the .app with @electron/packager: ad hoc by
 // default, with a named identity only when BRIDGE_SIGN_IDENTITY is set. Then it writes the per-user LaunchAgent
@@ -12,10 +14,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { packager } from '@electron/packager';
 import { isCliEntry } from '../../function/scripts/cli-entry.mjs';
+import { resolveProjectId } from '../../function/scripts/deploy.mjs';
 import { REPO_ROOT } from '../../function/scripts/package.mjs';
 
 const PACKAGE_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -31,6 +34,10 @@ const TARGETS = ['emulator', 'prod'];
 // The bridge modules the app runs (lib/function/src): every other compiled bridge file is there only because the app
 // imports the router's type (F005), and must not ship.
 const BRIDGE_LEAF_MODULES = ['api-contract.js', 'web-config.js'];
+// The leaf module holding the project and web config (the emulator suite's demo values until a production build
+// writes the owner's), and the module the app reads its bridge address from, under the compiled output and the stage.
+const WEB_CONFIG_MODULE = join('lib', 'function', 'src', 'web-config.js');
+const BRIDGE_MODULE = join('lib', 'daemon', 'src', 'bridge.js');
 // What the stage holds that is not part of the app: pnpm's install bookkeeping (.bin holds symlinks the app never
 // runs), and TypeScript, which pnpm installs as @trpc/client's peer but only type-checking uses (F005).
 const STAGE_IGNORE = [
@@ -48,15 +55,17 @@ const STAGE_IGNORE = [
  */
 
 /**
- * Builds the app for `target` into `outDir` and, unless `install` is false, installs its LaunchAgent.
- * @param {{ target: BuildTarget; outDir: string; launchAgentsDir?: string; launchctl?: Launchctl; install?: boolean }} options
+ * Builds the app for `target` into `outDir` and, unless `install` is false, installs its LaunchAgent. A production
+ * build reads the web config of `project` (resolved as the deploy does) from its deployed site through `fetch`.
+ * @param {{ target: BuildTarget; outDir: string; launchAgentsDir?: string; launchctl?: Launchctl; install?: boolean; project?: string; fetch?: typeof fetch }} options
  * @returns {Promise<BuiltApp>}
  */
-export async function buildApp({ target, outDir, launchAgentsDir = LAUNCH_AGENTS_DIR, launchctl = runLaunchctl, install = true }) {
+export async function buildApp({ target, outDir, launchAgentsDir = LAUNCH_AGENTS_DIR, launchctl = runLaunchctl, install = true, project, fetch: siteFetch = fetch }) {
+  const webConfig = target === 'prod' ? await deployedWebConfig(resolveProjectId(project), siteFetch) : undefined;
   const plistPath = join(install ? launchAgentsDir : outDir, `${BUNDLE_ID}.plist`);
   const session = `gui/${process.getuid?.()}`;
   if (install && existsSync(plistPath)) await unloadPrevious(launchctl, session);
-  const { stageDir, configFile } = await stageApp(target, outDir);
+  const { stageDir, configFile } = await stageApp(target, outDir, webConfig);
   const { appPath, executablePath } = await packageApp({ stageDir, outDir, configFile });
   writeLaunchAgent(plistPath, executablePath);
   if (install) await launchctl(['bootstrap', session, plistPath]);
@@ -67,9 +76,11 @@ export async function buildApp({ target, outDir, launchAgentsDir = LAUNCH_AGENTS
 if (isCliEntry(import.meta.url)) await main();
 
 async function main() {
-  const { values } = parseArgs({ options: { target: { type: 'string', default: 'emulator' }, 'no-install': { type: 'boolean', default: false } } });
+  const options = { target: { type: 'string', default: 'emulator' }, project: { type: 'string' }, 'no-install': { type: 'boolean', default: false } };
+  const { values } = parseArgs({ options });
   if (!TARGETS.includes(values.target)) throw new Error(`build-app: --target must be one of ${TARGETS.join(', ')}`);
-  const built = await buildApp({ target: /** @type {BuildTarget} */ (values.target), outDir: DEFAULT_OUT_DIR, install: !values['no-install'] });
+  const target = /** @type {BuildTarget} */ (values.target);
+  const built = await buildApp({ target, outDir: DEFAULT_OUT_DIR, install: !values['no-install'], project: values.project });
   console.log(`build-app: ${built.appPath}\nbuild-app: LaunchAgent ${built.plistPath}${values['no-install'] ? ' (not installed)' : ''}`);
 }
 
@@ -82,18 +93,44 @@ async function unloadPrevious(launchctl, session) {
   }
 }
 
-// The compiled daemon with its production dependencies, plus the bridge the build fixes for `target`.
-async function stageApp(target, outDir) {
+/** The owner's web config, as their deployed Hosting site serves it (the /__/firebase/init.json the consent page reads). */
+async function deployedWebConfig(projectId, siteFetch) {
+  const url = `https://${projectId}.web.app/__/firebase/init.json`;
+  const response = await siteFetch(url).catch(() => undefined);
+  if (!response?.ok) {
+    throw new Error(`build-app: no web config at ${url} (${response ? `HTTP ${response.status}` : 'unreachable'}). Deploy the bridge first (docs/SETUP.md step 9).`);
+  }
+  const webConfig = await response.json().catch(() => undefined);
+  // Not JSON, not an object (a JSON array or primitive has no such fields) or missing either string field.
+  if (typeof webConfig?.apiKey !== 'string' || typeof webConfig.authDomain !== 'string') {
+    throw new Error(`build-app: ${url} does not serve a web config (a JSON object with string apiKey, authDomain and projectId)`);
+  }
+  if (webConfig.projectId !== projectId) throw new Error(`build-app: ${url} serves project ${webConfig.projectId}, not ${projectId}`);
+  return webConfig;
+}
+
+// The compiled daemon with its production dependencies, plus the bridge the build fixes for `target`: a production
+// build's `webConfig` replaces the staged demo project and web config.
+async function stageApp(target, outDir, webConfig) {
   const stageDir = join(outDir, 'stage');
   execFileSync('pnpm', ['run', 'build'], { cwd: PACKAGE_DIR, stdio: 'inherit' });
   rmSync(stageDir, { recursive: true, force: true });
   const deploy = ['--filter', '@imessage-fire-bridge/daemon', 'deploy', '--prod', '--config.node-linker=hoisted', stageDir];
   execFileSync('pnpm', deploy, { cwd: REPO_ROOT, stdio: 'inherit' });
-  // The compiled module, so the build resolves the address exactly as the app's own code does.
-  const { BRIDGE_CONFIG_FILE, bridgeConfigJson, bridgeTarget } = await import('../lib/daemon/src/bridge.js');
+  if (webConfig) await writeWebConfig(stageDir, webConfig);
+  // The staged module, so the build resolves the address exactly as the app's own code does.
+  const { BRIDGE_CONFIG_FILE, bridgeConfigJson, bridgeTarget } = await import(pathToFileURL(join(stageDir, BRIDGE_MODULE)).href);
   writeFileSync(join(stageDir, BRIDGE_CONFIG_FILE), bridgeConfigJson(bridgeTarget(target)));
   stripBridgeCode(stageDir);
   return { stageDir, configFile: BRIDGE_CONFIG_FILE };
+}
+
+// Rewrites the staged web-config module with the owner's project and web config, keeping its other exports.
+async function writeWebConfig(stageDir, webConfig) {
+  const compiled = await import(pathToFileURL(join(PACKAGE_DIR, WEB_CONFIG_MODULE)).href);
+  const values = { ...compiled, PROJECT_ID: webConfig.projectId, WEB_CONFIG: webConfig };
+  const source = Object.entries(values).map(([name, value]) => `export const ${name} = ${JSON.stringify(value)};\n`);
+  writeFileSync(join(stageDir, WEB_CONFIG_MODULE), source.join(''));
 }
 
 // Leaves only the leaf modules under the stage's lib/function, and fails the build if any other bridge file remains.

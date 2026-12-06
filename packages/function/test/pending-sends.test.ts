@@ -3,7 +3,9 @@
 // recipient or time only while it is scheduled or queued (edit_send); and cancels one while it is scheduled, queued or
 // in retry_wait, never once the Mac is sending it (cancel_send). Every other change is refused as a normal answer
 // (changed:false, its reason and a message that quotes no input), and changes nothing. The Mac app's calls are made here
-// as it makes them (createCaller), as are its claims of an edited or cancelled request. TS001-TS008.
+// as it makes them (createCaller), as are its claims of an edited or cancelled request. Each request names the app that
+// created it as the send history does (requestedBy: its Connected Apps id, name and whether it is revoked; never its raw
+// client_id). TS001-TS008.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
@@ -14,9 +16,11 @@ import { AGENT_CLIENT_ID, agent as agentCaller, mac, queue as queueTo, queueRetr
 import {
   clearCloudCopy,
   clearOutbox,
+  clientRecordId,
   collectionDocuments,
   connectAsOwner,
   type Connection,
+  deleteClientRecord,
   deleteDocuments,
   type FirestoreFields,
   outboxDocuments,
@@ -24,6 +28,7 @@ import {
   seedCloudCopy,
   toolResultAs,
   toolText,
+  writeClientRecord,
   writeFirestoreDocument,
 } from './support.js';
 
@@ -47,6 +52,8 @@ type Pending = Record<string, unknown>;
 
 // The client that queues each test's texts (outbox-calls.ts's agent), and what it queues.
 const CREATOR = AGENT_CLIENT_ID;
+// The app as each of the creator's requests names it while it has no oauthClients record (TS001 writes one).
+const CREATOR_APP = { id: clientRecordId(CREATOR), name: null, revoked: false };
 
 let agent: Connection;
 
@@ -60,7 +67,9 @@ afterAll(clearAll);
 test('an agent lists the pending and scheduled sends, oldest due first, with their text and what may be changed @TS001 @happyPath', async () => {
   // Given one waiting to retry (created first, so only its next attempt puts it after the others), a queued send, a
   // claimed one, two scheduled (different zones, one later), and finished ones (sent, failed, cancelled).
+  // And the creator's app record names it.
   await writeOwnerTimezone(CHICAGO);
+  await writeClientRecord(CREATOR, { clientName: { stringValue: 'Kitchen Agent' } });
   const waiting = await retryWait();
   const queued = await queue();
   const claimed = await inStatus('claimed');
@@ -76,9 +85,14 @@ test('an agent lists the pending and scheduled sends, oldest due first, with the
   const sends = listed['sends'] as Pending[];
   expect(sends.map(({ requestId }) => requestId)).toEqual([queued, claimed, waiting, sooner, later]);
   expect(listed).toMatchObject({ notice: UNTRUSTED_NOTICE, hasMore: false });
-  // And each carries its recipient, text, status, creator, attempt count and schedule, and what may be done to it.
+  // And each carries its recipient, text, status, the app that created it, attempt count and schedule, and what may be
+  // done to it; never the creator's raw client_id.
   const [queuedSend, claimedSend, waitingSend, soonerSend, laterSend] = sends;
-  const common = { to: PHONE, text: TEXT, createdBy: CREATOR, createdAt: expect.any(String), updatedAt: expect.any(String) };
+  const requestedBy = { ...CREATOR_APP, name: 'Kitchen Agent' };
+  const common = { to: PHONE, text: TEXT, requestedBy, createdAt: expect.any(String), updatedAt: expect.any(String) };
+  expect(JSON.stringify(sends)).not.toContain(CREATOR);
+  // The bridge speaks API 16 or later (requestedBy).
+  expect(API_VERSION).toBeGreaterThanOrEqual(16);
   expect(queuedSend).toEqual({
     ...common,
     requestId: queued,
@@ -117,6 +131,9 @@ test('an agent edits a scheduled send\'s text, recipient and time, read in the r
     changed: true,
     send: { requestId, to: OTHER_PHONE, text: NEW_TEXT, status: 'scheduled', sendAt: `${AHEAD}T10:30:00.000Z`, localSendAt: `${AHEAD}T10:30:00`, timezone: LONDON, canEdit: true },
   });
+  // And it still names the app that created it (with no record), never its raw client_id.
+  expect((edited['send'] as Pending)['requestedBy']).toEqual(CREATOR_APP);
+  expect(JSON.stringify(edited)).not.toContain(CREATOR);
   // And the stored request has the new hash, and who edited it and when.
   expect(await storedFields(requestId)).toMatchObject({
     to: { stringValue: OTHER_PHONE },
@@ -328,4 +345,5 @@ async function clearAll(): Promise<void> {
   await clearOutbox();
   await clearCloudCopy();
   await deleteDocuments(await collectionDocuments('system'));
+  await deleteClientRecord(CREATOR);
 }

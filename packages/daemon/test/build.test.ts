@@ -1,21 +1,33 @@
-// F003 TSM005: the app's build command, run for real for the emulator build into a temp output directory. A
-// recording launchctl stands in for /bin/launchctl and a temp directory for ~/Library/LaunchAgents, so the
-// test never installs a LaunchAgent or touches launchd.
+// F003 TSM005: the app's build command, run for real for the emulator and production builds into temp output
+// directories. A recording launchctl stands in for /bin/launchctl and a temp directory for ~/Library/LaunchAgents, so the
+// test never installs a LaunchAgent or touches launchd. The production build reads the owner's web config from a
+// stand-in for their deployed site's /__/firebase/init.json, so it needs no network.
 import { execFile } from 'node:child_process';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, test } from 'vitest';
 import { buildApp } from '../scripts/build-app.mjs';
+import * as webConfigModule from '../../function/src/web-config.js';
 import { bridgeTarget, parseBridgeConfig } from '../src/bridge.js';
 
 const run = promisify(execFile);
 const CODESIGN = '/usr/bin/codesign';
 const PLUTIL = '/usr/bin/plutil';
-// Two full builds (compile, stage production dependencies, package and sign Electron from its download cache):
-// about 30 s here, with headroom for a cold Electron download.
+// Each full build (compile, stage production dependencies, package and sign Electron from its download cache):
+// about 15 s here, with headroom for a cold Electron download.
 const BUILD_TIMEOUT_MS = 600_000;
+// An owner's project, and the web config its deployed Hosting site serves at /__/firebase/init.json.
+const OWNER_PROJECT = 'owner-bridge-1234';
+const OWNER_WEB_CONFIG = {
+  apiKey: 'owner-api-key',
+  authDomain: `${OWNER_PROJECT}.firebaseapp.com`,
+  projectId: OWNER_PROJECT,
+  appId: '1:1234:web:abcd',
+  messagingSenderId: '1234',
+};
 
 test(
   'one build command makes a signed menu-bar-only app and installs its KeepAlive LaunchAgent, reloading it on a rebuild @TS009 @happyPath',
@@ -64,6 +76,37 @@ test(
       ]);
     } finally {
       await Promise.all(Object.values(dirs).map((dir) => rm(dir, { recursive: true, force: true })));
+    }
+  },
+  BUILD_TIMEOUT_MS,
+);
+
+test(
+  "a production build points the app at the owner's project with the web config their deployed site serves",
+  async () => {
+    const outDir = await mkdtemp(join(tmpdir(), 'daemon-app-prod-'));
+    try {
+      // Given the owner's bridge is not deployed yet, the build stops before compiling anything, saying so.
+      const missing = buildApp({ target: 'prod', outDir, install: false, project: OWNER_PROJECT, fetch: async () => new Response('', { status: 404 }) });
+      await expect(missing).rejects.toThrow('Deploy the bridge first (docs/SETUP.md step 9).');
+      // And a site that answers with something other than a web config stops it too, naming the URL it read.
+      const notConfig = buildApp({ target: 'prod', outDir, install: false, project: OWNER_PROJECT, fetch: async () => new Response('<html>') });
+      await expect(notConfig).rejects.toThrow(`https://${OWNER_PROJECT}.web.app/__/firebase/init.json does not serve a web config`);
+
+      // When the bridge is deployed and the owner builds for production.
+      const requested: string[] = [];
+      const deployedSite = async (url: string | URL | Request) => (requested.push(String(url)), Response.json(OWNER_WEB_CONFIG));
+      const built = await buildApp({ target: 'prod', outDir, install: false, project: OWNER_PROJECT, fetch: deployedSite });
+
+      // Then it read the web config from the owner's deployed Hosting site.
+      expect(requested).toEqual([`https://${OWNER_PROJECT}.web.app/__/firebase/init.json`]);
+      // And the app's bridge address is the owner's Hosting domain.
+      expect(parseBridgeConfig(await readFile(built.configPath, 'utf8')).baseUrl.href).toBe(`https://${OWNER_PROJECT}.web.app/`);
+      // And the web-config module the app was packaged from carries the owner's project and web config, the rest as is.
+      const packaged: unknown = await import(pathToFileURL(join(outDir, 'stage', 'lib', 'function', 'src', 'web-config.js')).href);
+      expect({ ...(packaged as object) }).toEqual({ ...webConfigModule, PROJECT_ID: OWNER_PROJECT, WEB_CONFIG: OWNER_WEB_CONFIG });
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
     }
   },
   BUILD_TIMEOUT_MS,

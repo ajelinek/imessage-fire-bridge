@@ -1,5 +1,0 @@
-lib/
-node_modules/
-*.log
-.env.imessage-fire-bridge
-.secret.local

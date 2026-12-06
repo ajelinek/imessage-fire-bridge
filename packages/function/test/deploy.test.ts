@@ -4,13 +4,15 @@
 // F003 TSM005: the same configuration serves the Mac app's /firebase-token and its outbox read, and the deploy
 // grants the runtime service account the Token Creator role it signs those sign-ins with.
 // The deploy itself, real TTL deletion, the real Auth setting and the real grant are manual prod checks (docs/SETUP.md step 9).
+// Hardening (D02 section 5): a deploy publishes none of the emulator suite's Hosting fixtures (firebase.json's
+// hosting.ignore, which only the deploy applies), while the Hosting emulator still serves them.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, matchesGlob, relative } from 'node:path';
 import { doc, getDoc } from 'firebase/firestore';
 import { assert, expect, onTestFinished, test } from 'vitest';
 import { DEPLOY_POLICIES } from '../scripts/deploy-policies.mjs';
-import { authConfigRequest, deployCommands } from '../scripts/deploy.mjs';
+import { authConfigRequest, deployCommands, resolveProjectId } from '../scripts/deploy.mjs';
 import { DEPLOY_DIR, REPO_ROOT } from '../scripts/package.mjs';
 import { PROJECT_ID } from '../src/web-config.js';
 import {
@@ -19,6 +21,7 @@ import {
   codeMarker,
   connectWith,
   deleteOutboxDocument,
+  emulatorFixture,
   exchangeCode,
   jwtPayload,
   ownerClaimSession,
@@ -39,8 +42,10 @@ const PROJECT_NUMBER = '123456789012';
 
 type FirebaseConfig = {
   functions: { source: string }[];
-  hosting: { rewrites: { source: string; function: { functionId: string } }[] };
+  hosting: { public: string; ignore: string[]; rewrites: { source: string; function: { functionId: string } }[] };
 };
+// Where the emulator suite's Hosting fixtures sit in the public directory.
+const FIXTURE_DIR = 'emulator-test/';
 
 test(
   'the emulator suite runs the bridge from the same configuration the one-command deploy publishes, and sign-in leaves only expiring records @TS006 @happyPath',
@@ -140,16 +145,41 @@ test(
   },
 );
 
+test('a deploy publishes none of the emulator suite\'s Hosting fixtures, which the Hosting emulator still serves', async () => {
+  // Given the Hosting public directory holds the emulator suite's fixtures.
+  const { hosting } = firebaseConfig();
+  const files = readdirSync(join(REPO_ROOT, hosting.public), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  const all = files.map((entry) => relative(join(REPO_ROOT, hosting.public), join(entry.parentPath, entry.name)));
+  expect(all.filter((file) => file.startsWith(FIXTURE_DIR)).length).toBeGreaterThan(0);
+
+  // When the files a deploy uploads are listed as the firebase CLI lists them: every file in `public` but those `ignore`
+  // matches.
+  const published = all.filter((file) => !hosting.ignore.some((pattern) => matchesGlob(file, pattern)));
+
+  // Then none of them is a fixture.
+  expect(published.filter((file) => file.startsWith(FIXTURE_DIR))).toEqual([]);
+  // And the Hosting emulator, which serves every file in `public`, still serves one.
+  expect((await fetch(emulatorFixture('client.json'))).status).toBe(200);
+});
+
+test('a deploy targets the project passed to it, whatever the default project is', () => {
+  expect(resolveProjectId('owner-bridge-1234')).toBe('owner-bridge-1234');
+});
+
 // The emulator suite runs the bridge from the deploy configuration: one firebase.json, whose functions source
 // is the generated (built) directory and whose Hosting sends the domain root to the api function.
 function expectEmulatorsRunDeployConfiguration(): void {
   expect(existsSync(join(DEPLOY_DIR, 'lib', 'index.js'))).toBe(true);
   expect(existsSync(join(DEPLOY_DIR, 'pnpm-lock.yaml'))).toBe(true);
-  const firebase = JSON.parse(readFileSync(join(REPO_ROOT, 'firebase.json'), 'utf8')) as FirebaseConfig;
+  const firebase = firebaseConfig();
   expect(firebase.functions.map(({ source }) => source)).toEqual([relative(REPO_ROOT, DEPLOY_DIR)]);
   expect(firebase.hosting.rewrites.map((rewrite) => [rewrite.source, rewrite.function.functionId])).toEqual([
     ['/.well-known/**', 'api'],
     ['**', 'api'],
   ]);
   expect(deployCommands(PROJECT_ID, PROJECT_NUMBER)).toContainEqual(['firebase', 'deploy', '--only', 'functions,firestore:rules,hosting', '--project', PROJECT_ID]);
+}
+
+function firebaseConfig(): FirebaseConfig {
+  return JSON.parse(readFileSync(join(REPO_ROOT, 'firebase.json'), 'utf8')) as FirebaseConfig;
 }

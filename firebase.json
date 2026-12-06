@@ -46,7 +46,8 @@
   "hosting": {
     "public": "hosting",
     "ignore": [
-      "**/.*"
+      "**/.*",
+      "emulator-test/**"
     ],
     "redirects": [
       {

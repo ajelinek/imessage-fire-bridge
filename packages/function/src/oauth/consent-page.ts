@@ -2,8 +2,9 @@
 // before the owner signs in with Google (D04 section 4, D05). Client name and host are rendered
 // HTML-escaped; the script's data is JSON with '<' escaped, so neither can inject markup. F009: a sign-in for the
 // bridge's base URL makes the app the owner's Mac app, so its page warns what that allows and that it signs any other
-// Mac app out.
-import { FIREBASE_CDN_VERSION, WEB_CONFIG } from '../web-config.js';
+// Mac app out. The page takes its web config from its Hosting site's /__/firebase/init.json (a reserved URL Hosting
+// serves ahead of the bridge's rewrites, for whichever project it is deployed to), so no project's config is embedded.
+import { FIREBASE_CDN_VERSION } from '../web-config.js';
 import { isFunctionsEmulator } from './clients.js';
 
 /** `macApp`: the sign-in is for the bridge's base URL, so the app becomes the owner's Mac app. */
@@ -69,7 +70,7 @@ ${input.macApp ? MAC_APP_WARNING : ''}
 
 function pageData(pending: string): string {
   const authEmulator = isFunctionsEmulator() ? process.env['FIREBASE_AUTH_EMULATOR_HOST'] : undefined;
-  return JSON.stringify({ pending, config: WEB_CONFIG, authEmulator: authEmulator ? `http://${authEmulator}` : null, refused: SIGN_IN_REFUSED, disabled: ACCOUNT_DISABLED }).replace(/</g, '\\u003c');
+  return JSON.stringify({ pending, authEmulator: authEmulator ? `http://${authEmulator}` : null, refused: SIGN_IN_REFUSED, disabled: ACCOUNT_DISABLED }).replace(/</g, '\\u003c');
 }
 
 function escapeHtml(value: string): string {
@@ -78,7 +79,7 @@ function escapeHtml(value: string): string {
 
 const CDN = `https://www.gstatic.com/firebasejs/${FIREBASE_CDN_VERSION}`;
 
-// The page's one module script; it runs after `const data = {pending, config, authEmulator, refused, disabled}`. setState(state, prefix, message, buttonLabel):
+// The page's one module script; it runs after `const data = {pending, authEmulator, refused, disabled}`. setState(state, prefix, message, buttonLabel):
 // a null buttonLabel hides the button and moves focus to the status (terminal states). The button uses
 // aria-disabled while busy so it keeps focus.
 const SCRIPT = `
@@ -87,8 +88,7 @@ import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithPopup } fro
 const button = document.getElementById('go');
 const status = document.getElementById('status');
 const host = document.getElementById('host').textContent;
-const auth = getAuth(initializeApp(data.config));
-if (data.authEmulator) connectAuthEmulator(auth, data.authEmulator, { disableWarnings: true });
+const auth = await signInAuth();
 const provider = new GoogleAuthProvider();
 const NOT_OWNER = 'auth/admin-restricted-operation';
 const DISABLED = 'auth/user-disabled';
@@ -102,6 +102,20 @@ const FAILURES = {
   [DISABLED]: [disabled.state, disabled.prefix, disabled.message, disabled.terminal],
 };
 let busy = false;
+
+// Firebase Auth for the project this site's web config names; null, with the page showing why, when it cannot load.
+async function signInAuth() {
+  try {
+    const response = await fetch('/__/firebase/init.json');
+    if (!response.ok) throw new Error('http-' + response.status);
+    const auth = getAuth(initializeApp(await response.json()));
+    if (data.authEmulator) connectAuthEmulator(auth, data.authEmulator, { disableWarnings: true });
+    return auth;
+  } catch {
+    setState('err', 'Something went wrong.', "This page couldn't load its sign-in settings. Reload it to try again.", null);
+    return null;
+  }
+}
 
 function setState(state, prefix, message, buttonLabel) {
   status.dataset.state = state;

@@ -6,7 +6,6 @@ in angle brackets with your own value:
 
 - `<your-project-id>`: the Firebase project id you choose in step 1
 - `<billing-account-id>`: your Google Cloud billing account
-- `<app-id>`: the web app id from step 5
 - `<project-number>`: your project's number (`gcloud projects describe <your-project-id> --format='value(projectNumber)'`)
 
 ## 0. Before you start
@@ -101,33 +100,24 @@ This creates the indexes listed in `firestore.indexes.json`:
 Run this once. Once the search indexes exist, running it again fails with an HTTP 409, because the CLI tries to
 recreate them. Index changes after that are made with `gcloud firestore indexes`.
 
-## 5. Register a web app and point the code at your project
+## 5. Register a web app and choose your project
 
-The bridge's sign-in page and the Mac app both use your project's web config. The web config is public by design
-(it ships in every Firebase web page), so it is not a secret.
+The bridge's sign-in page and the Mac app both use your project's web config. You don't copy it anywhere: once the
+bridge is deployed, your Hosting site serves it at `https://<your-project-id>.web.app/__/firebase/init.json`, and the
+sign-in page and the Mac app build read it from there. The web config is public by design (it ships in every Firebase
+web page), so it is not a secret.
 
 ```sh
 firebase apps:create web "iMessage Fire Bridge" --project <your-project-id>
-firebase apps:sdkconfig WEB <app-id> --project <your-project-id>
+firebase use --add <your-project-id>
 ```
 
-`apps:create` prints the new app's id. Then edit `packages/function/src/web-config.ts`:
+`apps:create` registers the web app whose config your site serves. `firebase use --add` asks for an alias: enter
+`default`. It saves your project in `.firebaserc`, which git ignores. The deploy (step 9) and the Mac app build
+(step 10) use it when you don't pass `--project`. To skip this, pass `--project <your-project-id>` to both.
 
-- Set `PROJECT_ID` to `<your-project-id>`.
-- In `WEB_CONFIG`, replace `apiKey`, `authDomain`, `appId` and `messagingSenderId` with the values `apps:sdkconfig`
-  printed. Leave `projectId: PROJECT_ID` as it is.
-- Leave `BRIDGE_DATABASE_ID` as `bridge`.
-
-Then set your project as the default in `.firebaserc`:
-
-```json
-{ "projects": { "default": "<your-project-id>" } }
-```
-
-The deploy uses this default when you don't pass `--project`.
-
-These edits are only for your own deploy and Mac app. The repo's emulator tests (`pnpm test`) are pinned to the
-original values; see [Developers](../README.md#developers).
+You edit no code: the repo's emulator tests (`pnpm test`) run on their own demo project whatever project you deploy
+to; see [Developers](../README.md#developers).
 
 ## 6. Set up owner-only sign-in
 
@@ -210,13 +200,16 @@ first deploy takes longer while Cloud Build sets up, and the Firebase CLI may as
 pnpm --dir packages/daemon run build:app --target prod
 ```
 
-Don't add a `--` before `--target`; the build script rejects it.
+Run it after the deploy in step 9: the build reads your web config from the deployed site. If you skipped
+`firebase use --add` in step 5, add `--project <your-project-id>`. Don't add a `--` before `--target`; the build
+script rejects it.
 
 The build:
 
 - Compiles the app and packages it into `packages/daemon/out`. It prints the app's full path when it finishes, for
   example `packages/daemon/out/iMessage Fire Bridge-darwin-arm64/iMessage Fire Bridge.app`.
-- Points the app at `https://<your-project-id>.web.app` (from `PROJECT_ID` in step 5).
+- Points the app at `https://<your-project-id>.web.app`, with the web config that site serves at
+  `/__/firebase/init.json`. If the bridge isn't deployed yet, the build stops and says so.
 - Signs the app ad hoc. To sign with your own certificate instead, set `BRIDGE_SIGN_IDENTITY` to an identity from
   `security find-identity -v -p codesigning`:
 

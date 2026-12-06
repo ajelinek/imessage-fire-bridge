@@ -3,6 +3,7 @@
 // Discovery and the happy-path code exchange are covered by connect.test.ts (@TS001); misused codes and
 // tokens by misuse.test.ts (@TS008).
 import { expect, test } from 'vitest';
+import { WEB_CONFIG } from '../src/web-config.js';
 import {
   callTool,
   completeAuthorization,
@@ -32,6 +33,18 @@ test('rejects an invalid ID token at authorize-complete, and the consent page sh
   const { refused } = consentPageData(html);
   expect(refused?.statuses).toContain(response.status);
   expect(refused).toMatchObject(NOT_APPROVED);
+});
+
+test('the consent page signs in with the web config its Hosting site serves at /__/firebase/init.json, embedding none', async () => {
+  const { html } = await startAuthorization(await registerClient());
+
+  expect(html).toContain("fetch('/__/firebase/init.json')");
+  expect(consentPageData(html)).not.toHaveProperty('config');
+  expect(html).not.toContain(WEB_CONFIG.apiKey);
+  // The Hosting emulator serves the demo project's web config there, before the bridge's catch-all rewrite.
+  const served = await fetch(new URL('/__/firebase/init.json', PUBLIC_BASE_URL));
+  expect(served.status).toBe(200);
+  expect(await served.json()).toMatchObject(WEB_CONFIG);
 });
 
 test('refreshes into a new working access token (2025-11-25 client)', async () => {

@@ -94,7 +94,7 @@ Layout:
 - `packages/function`: the bridge (OAuth server, MCP endpoint and the Mac app's API), deployed as one Cloud Function
   behind Firebase Hosting.
 - `packages/daemon`: the Electron menu-bar app.
-- `spike/`: the original spikes, kept as evidence ([SETUP](spike/SETUP.md), [FINDINGS](spike/FINDINGS.md)).
+- The F000/F001 spikes' designs are in `.specflow/features/`; their code is in git history.
 
 Commands, from the repo root:
 
@@ -105,6 +105,5 @@ Commands, from the repo root:
   lockfile, as Cloud Build will.
 - `pnpm run emulators`: starts the emulators with the Emulator UI, for manual runs.
 
-The emulator suite is pinned to the original project id, in the root `package.json` (`--project`) and in
-`packages/function/src/web-config.ts`. Run it on the unmodified values, not on a copy you have pointed at your own
-project in [setup step 5](docs/SETUP.md#5-register-a-web-app-and-point-the-code-at-your-project).
+`pnpm test` runs on the fixed `demo-imessage-fire-bridge` project id, offline, with no Firebase login, whatever
+project you deploy to.
