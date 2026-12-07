@@ -50,8 +50,8 @@ export type MessageSyncOptions = MessageSyncPaths & {
 };
 /** One chunk of rows read; its counts join the pass's only once its call is confirmed. */
 type Chunk = RowRange & { more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; counts: SyncCounts };
-/** timedOut: abandoned at the sync call timeout. */
-type Outcome = 'confirmed' | 'failed' | 'timedOut';
+/** timedOut: abandoned at the sync call timeout; slept: a reset's wipe cut short by sleep, resumed on waking. */
+type Outcome = 'confirmed' | 'failed' | 'timedOut' | 'slept';
 type Called<T> = { outcome: 'confirmed'; answer: T } | { outcome: Exclude<Outcome, 'confirmed'> };
 
 const CHAT_DB = 'chat.db';
@@ -166,8 +166,8 @@ export class MessageSync {
     this.passing = this.runPasses().finally(() => (this.passing = undefined));
   }
 
-  // A failed pass retries after the backoff delay; a timed-out one reruns at once on a trigger queued meanwhile, so a
-  // hung call cannot hold up sync. The delay doubles either way.
+  // A failed pass retries after the backoff delay; a timed-out or slept one reruns at once on a trigger queued meanwhile,
+  // so a hung call cannot hold up sync. The delay doubles either way.
   private async runPasses(): Promise<void> {
     do {
       this.queued = false;
@@ -252,13 +252,18 @@ export class MessageSync {
   }
 
   // Wipe until empty, then reload from ROWID 0. chat.db is read first, so a failed read leaves the reset asked; rows
-  // written during the wipe are above the target and follow as live rows.
+  // written during the wipe are above the target and follow as live rows. A wipe cut short by sleep stays asked and
+  // showing, and runs again on waking.
   private async resetCopy(): Promise<Outcome> {
     this.currentWatermark();
     const target = this.withChatDb((chatDb) => chatDb.maxRowid());
     this.resetAsked = false;
     this.history.resetStarted();
     const wiped = await this.wipeCopy();
+    if (wiped === 'slept') {
+      this.resetAsked = true;
+      return wiped;
+    }
     this.history.resetEnded(wiped === 'done' ? target : undefined);
     if (wiped !== 'done') return wiped;
     this.changes.forgetConfirmed();
@@ -267,14 +272,14 @@ export class MessageSync {
     return 'confirmed';
   }
 
-  // 'done' once the cloud copy is empty; 'confirmed' when sync stopped or the Mac slept first.
+  // 'done' once the cloud copy is empty; 'confirmed' when sync stopped first, 'slept' when the Mac slept first.
   private async wipeCopy(): Promise<Outcome | 'done'> {
     while (!this.stopped && !this.suspended) {
       const call = await this.callBridge((signal) => this.options.wipe(signal), 'message sync wipe call', wipedLine);
       if (call.outcome !== 'confirmed') return call.outcome;
       if (call.answer.done) return 'done';
     }
-    return 'confirmed';
+    return this.stopped ? 'confirmed' : 'slept';
   }
 
   // A confirmed call resets the retry delay.
