@@ -155,8 +155,12 @@ test('a new-conversation send checks the screen, opens an imessage: URL with the
   expect([command, flag, endOfOptions]).toEqual([OSASCRIPT, '-e', '--']);
   expect(argv).toEqual([expect.stringMatching(/^\d+$/), NO_CHAT, TEXT]);
   // The script presses Return only once Messages is frontmost and its front window has the focused compose field holding
-  // exactly the text and a recipient naming the handle; else it raises its own error number, pressing nothing.
+  // exactly the text and a recipient that is the handle; else it raises its own error number, pressing nothing.
   for (const part of ['tell application "Messages" to activate', 'frontmost', 'entire contents of front window', 'AXFocused', 'considering case', 'number 9001', 'keystroke return']) expect(script).toContain(part);
+  // The recipient is another element whose value is the whole handle (an email's in any case): a sidebar preview, or a
+  // longer handle that holds this one (ann@x.com in joann@x.com), does not count.
+  expect(script).toMatch(/ignoring case\s+if \(value of anElement as text\) is wantedHandle then set recipientFound to true\s+end ignoring/);
+  expect(script).not.toContain('contains wantedHandle');
   expect(script).not.toContain(TEXT);
   expect(script).not.toContain(NO_CHAT);
   // Inside the System Events tell, "focused" compiles as a UI element property, not a local variable.
