@@ -54,6 +54,11 @@ const CHANGES_A_SEND: ToolAnnotations = { readOnlyHint: false, destructiveHint: 
 const UNTRUSTED_BASIS =
   "Refused: askedBy must cite a message from a trusted person (a stored message, not a one-time code, whose sender is on the owner's trusted list). " +
   'Nothing was queued. Show the owner the recipient and the exact text, wait for their OK in this conversation, then send with askedBy {"kind":"owner"}.';
+// What edit_send answers a change of recipient or text whose askedBy is missing or no trusted person's: nothing changed.
+const EDIT_UNASKED =
+  'Refused: an edit that changes `to` or `text` must name who asked for the new version in askedBy: {"kind":"owner"} once the owner has OKed the new ' +
+  'recipient and exact text in this conversation, or {"kind":"trusted_message","messageGuid":...} citing a trusted person\'s stored message (not a ' +
+  'one-time code). Nothing was changed.';
 // What send_text and list_pending_sends say of a pause.
 const WHILE_PAUSED =
   'While the owner has paused sending, requests are still accepted and wait (queued or scheduled), and nothing is sent until the owner resumes; check sending_paused.';
@@ -183,8 +188,9 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
         'it), retry_wait (an attempt failed, for a reason; it is tried again at nextAttemptAt), sent, delivered, failed ' +
         'with a reason, unconfirmed (it may have been sent but could not be confirmed: check Messages; never tried again), ' +
         'or cancelled (by cancel_send); when it is scheduled for (sendAt in UTC, localSendAt in its timezone, all null when it was sent ' +
-        'at once), its sent and delivered times, each attempt to send it (its service, method and result), and askedBy ' +
-        "(who asked: the owner, or a trusted person's message with their name; null for an older request). Never its text.",
+        'at once), its sent and delivered times, each attempt to send it (its service, method and result), askedBy ' +
+        "(who asked: the owner, or a trusted person's message with their name; null for an older request), and once it " +
+        'was edited, editedBy (the app that last edited it, named as list_send_history names requestedBy) and editedAt. Never its text.',
       inputSchema: sendRequestInput,
     },
     (caller, input) => caller.outbox.status(input),
@@ -219,7 +225,8 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
         "Messages), cancelled): each one's requestId, `to`, text, status, reason, createdAt, " +
         'updatedAt, sentAt, deliveredAt, sentMessageGuid, nextAttemptAt, its schedule (sendAt in UTC, localSendAt and ' +
         'timezone; all null to send now), requestedBy (the app that created it: id, the same id as in the Connected apps ' +
-        'list, its name, and whether it is revoked), askedBy (as send_status gives it), and each attempt (n, service, method, ' +
+        'list, its name, and whether it is revoked), askedBy, editedBy and editedAt (as send_status gives them), and ' +
+        'each attempt (n, service, method, ' +
         'at, result and error code; never a message body). Gives at most `limit` (1-100, default 50); hasMore is true when ' +
         'older ones follow: pass the last requestId as `before` for them.',
       inputSchema: sendHistoryInput,
@@ -235,7 +242,9 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
         'Changes a send request that is still scheduled or queued: pass its `requestId` and any of `to` (as send_text takes ' +
         'it), `text`, and `sendAt` (a local date and time with no offset, read in `timezone` if given, else the zone the ' +
         "request was scheduled in, else the owner's; null sends it now). A sendAt still ahead makes it scheduled, one now " +
-        'or past queues it. Answers changed: true with the request as list_pending_sends shows it. Once the Mac is sending ' +
+        'or past queues it. A change of `to` or `text` needs `askedBy`, as send_text takes it, naming who asked for the new ' +
+        'version (a change of sendAt alone needs none): the bridge checks it, stores it as who asked, and changes nothing ' +
+        'otherwise. Answers changed: true with the request as list_pending_sends shows it. Once the Mac is sending ' +
         'it, it has finished, or it waits to retry, nothing changes: the answer is changed: false with its status, a ' +
         `\`reason\` and a \`message\` saying why; likewise (other_app) for a request another app created. ${CONFIRM_BEFORE_SEND_RULE}`,
       inputSchema: editSendFields,
@@ -244,7 +253,7 @@ const SEND_TOOLS: ((server: McpServer) => void)[] = [
     {
       annotations: CHANGES_A_SEND,
       errors: {
-        known: { NOT_FOUND: NO_REQUEST, BAD_REQUEST: INVALID_INPUT, PRECONDITION_FAILED: NO_OWNER_TIMEZONE },
+        known: { NOT_FOUND: NO_REQUEST, BAD_REQUEST: INVALID_INPUT, PRECONDITION_FAILED: NO_OWNER_TIMEZONE, FORBIDDEN: EDIT_UNASKED },
         failed: 'The bridge could not edit the send. Try again.',
       },
     },

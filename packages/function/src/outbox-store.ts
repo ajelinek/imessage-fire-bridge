@@ -2,6 +2,7 @@
 // state first, so a status only moves along a legal transition. A status read never carries the text, and nothing here logs.
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { DEFAULT_CLAIM_LEASE_SECONDS, normalizeRecipient, textHash, type OutboxStatus, type Recipient, type SendService } from './api-contract.js';
+import { requestingApps, type RequestingApp } from './connected-apps.js';
 import { db } from './firebase.js';
 import { canonicalTimeZone, instantOfLocal, localOfInstant } from './local-time.js';
 import { isoOf } from './message-reads.js';
@@ -36,8 +37,11 @@ export type SendStatus = {
   sentMessageGuid: string | null;
   nextAttemptAt: string | null;
   attempts: Attempt[];
-  /** Who asked for it; null for a request stored before askedBy existed. */
+  /** Who asked for it (or for its edited recipient or text); null for a request stored before askedBy existed. */
   askedBy: AskedBy | null;
+  /** The app that last edited it, as requestedBy names an app, and when; both left out until it is edited. */
+  editedBy?: RequestingApp;
+  editedAt?: string | null;
 } & { [Field in keyof ScheduleView]: ScheduleView[Field] | null };
 export type Recovered = { recovered: true; status: OutboxStatus } | { recovered: false; reason: 'not_expired' | 'not_recoverable' | 'status_changed' };
 type StoredAttempt = Omit<Attempt, 'at'> & { at: Timestamp };
@@ -90,11 +94,19 @@ export async function setOwnerTimezone(timezone: string): Promise<string> {
 
 export async function sendStatus(requestId: string): Promise<SendStatus | undefined> {
   const snapshot = await outboxDocument(requestId).get();
-  return snapshot.exists ? sendStatusOf(snapshot) : undefined;
+  return snapshot.exists ? sendStatusOf(snapshot, await requestingApps(db, editorsOf([snapshot]))) : undefined;
 }
 
-/** Never includes the text. */
-export function sendStatusOf(snapshot: DocumentSnapshot): SendStatus {
+/** The client_ids that last edited these requests, for requestingApps; none for a request never edited. */
+export function editorsOf(page: readonly DocumentSnapshot[]): string[] {
+  return page.flatMap((stored) => {
+    const editor: unknown = stored.get('editedBy');
+    return typeof editor === 'string' ? [editor] : [];
+  });
+}
+
+/** Never includes the text. `apps` names the request's editor, keyed by client_id as requestingApps answers. */
+export function sendStatusOf(snapshot: DocumentSnapshot, apps: ReadonlyMap<string, RequestingApp>): SendStatus {
   const get = (field: string) => snapshot.get(field) ?? null;
   const time = (field: string) => isoOf(snapshot.get(field) as Timestamp | null | undefined);
   const attempts = storedAttempts(snapshot).map(({ at, ...attempt }) => ({ ...attempt, at: isoOf(at) }));
@@ -112,7 +124,14 @@ export function sendStatusOf(snapshot: DocumentSnapshot): SendStatus {
     attempts,
     askedBy: get('askedBy'),
     ...scheduleShown(snapshot),
+    ...editedOf(snapshot, apps),
   };
+}
+
+// The app that last edited the request and when; nothing for one never edited.
+function editedOf(snapshot: DocumentSnapshot, apps: ReadonlyMap<string, RequestingApp>): Pick<SendStatus, 'editedBy' | 'editedAt'> {
+  const editedBy = apps.get(snapshot.get('editedBy') as string);
+  return editedBy === undefined ? {} : { editedBy, editedAt: isoOf(snapshot.get('editedAt') as Timestamp | undefined) };
 }
 
 /**

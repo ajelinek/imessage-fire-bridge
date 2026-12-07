@@ -138,7 +138,9 @@ Note sending_overview {
   history below does, never the raw createdBy), edits a
   request (outbox.edit / edit_send: to, text and sendAt, each only when given; sendAt null sends it now; a local sendAt
   is read in the edit's timezone, else the request's own, else settings.ownerTimezone, and makes it scheduled while
-  ahead, else queued), and cancels one (outbox.cancel / cancel_send). Edits are allowed only while scheduled or queued;
+  ahead, else queued; from any client but the Mac app, a new to or text needs askedBy for the new version, checked as a
+  create's is and stored in place of the old one, or the edit is FORBIDDEN and nothing is stored; sendAt alone needs
+  none), and cancels one (outbox.cancel / cancel_send). Edits are allowed only while scheduled or queued;
   cancels while scheduled, queued or retry_wait, never once claimed. Any other change is refused, not thrown: the answer
   is { changed: false, requestId, status, reason, message }, with reason already_sending (claimed, sending),
   waiting_to_retry (retry_wait, edit only), already_sent (sent, delivered), already_failed, maybe_sent (unconfirmed), already_cancelled,
@@ -157,8 +159,10 @@ Note sending_overview {
   method, at, result and error only: no bodies) plus its own text (decision Q1: the only text in history, never a synced
   message's) and requestedBy { id, name, revoked }: the oauthClients record of createdBy, read in one getAll per page
   (id = the record id the Connected Apps list and revoke use; name = clientName or null; revoked = revokedAt set; no
-  record: that id, null, false). The raw client_id (createdBy) never leaves the bridge in history, nor in the
-  pending-sends list or an edit's answer, which name the app the same way.
+  record: that id, null, false). An edited request's outbox.status and history entry also carry editedBy (the
+  editedBy client's app, named the same way, in the same getAll) and editedAt; both are left out until it is edited.
+  The raw client_id (createdBy, editedBy) never leaves the bridge in history or status, nor in the pending-sends list
+  or an edit's answer, which name the app the same way.
   '''
 }
 
@@ -197,11 +201,11 @@ Table outbox {
   sentAt timestamp [note: 'F012: when the Mac recorded the send confirmed in chat.db']
   deliveredAt timestamp [note: 'F012: from the sent message\'s deliveredAt, set when the sync stores it (settled after each sync write, in a transaction that re-checks status = sent)']
   createdBy string [not null, note: 'oauthClients.clientId. The menu-bar app is a registered client too. Only this client, or the Mac app, may edit or cancel the request (another is refused as other_app)']
-  askedBy json [note: 'Who asked for the send (API 18; required on create, missing on older requests, shown as null): { kind: "owner" }, or { kind: "trusted_message", messageGuid, fullName }: a stored message the function verified at create (exists, isOtp false, not isFromMe, sender on trustedUsers) and the matched entry\'s fullName then. Not part of the replay match. send_status and the send history return it']
+  askedBy json [note: 'Who asked for the send (API 18; required on create, missing on older requests, shown as null): { kind: "owner" }, or { kind: "trusted_message", messageGuid, fullName }: a stored message the function verified at create (exists, isOtp false, not isFromMe, sender on trustedUsers) and the matched entry\'s fullName then. An edit of to or text from a client other than the Mac app replaces it with the edit\'s own askedBy, verified the same way. Not part of the replay match. send_status and the send history return it']
   createdAt timestamp [not null]
   updatedAt timestamp [not null]
-  editedAt timestamp [note: 'F017: server time of the last edit (outbox.edit)']
-  editedBy string [note: 'F017: oauthClients.clientId of the last edit']
+  editedAt timestamp [note: 'F017: server time of the last edit (outbox.edit); send_status and the send history return it']
+  editedBy string [note: 'F017: oauthClients.clientId of the last edit; send_status and the send history return its app as { id, name, revoked }, never the raw client_id']
   cancelledAt timestamp [note: 'F017: server time of the cancel (outbox.cancel)']
   cancelledBy string [note: 'F017: oauthClients.clientId that cancelled it']
 
