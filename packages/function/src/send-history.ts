@@ -1,9 +1,9 @@
 // The send history: the outbox is the history, so this reads it and keeps nothing of its own. Each entry carries its
-// text and requesting app, never the raw client_id. A read only: nothing here writes or logs.
+// text and requesting app (and editing app), never a raw client_id. A read only: nothing here writes or logs.
 import type { Query } from 'firebase-admin/firestore';
 import { requestingApps, type RequestingApp } from './connected-apps.js';
 import { db } from './firebase.js';
-import { outboxDocument, sendStatusOf, type SendStatus } from './outbox-store.js';
+import { editorsOf, outboxDocument, sendStatusOf, type SendStatus } from './outbox-store.js';
 import type { SendHistoryInput } from './router.js';
 
 /** One request in the history: where it is (as outbox.status shows it), its own text, and the app that requested it. */
@@ -22,7 +22,7 @@ export async function sendHistory({ limit, before }: SendHistoryInput): Promise<
   const { docs } = await query.limit(limit + 1).get();
   const page = docs.slice(0, limit);
   const creatorOf = (stored: (typeof page)[number]) => stored.get('createdBy') as string;
-  const apps = await requestingApps(db, page.map(creatorOf));
-  const sends = page.map((stored) => ({ ...sendStatusOf(stored), text: stored.get('text') as string, requestedBy: apps.get(creatorOf(stored)) as RequestingApp }));
+  const apps = await requestingApps(db, [...page.map(creatorOf), ...editorsOf(page)]);
+  const sends = page.map((stored) => ({ ...sendStatusOf(stored, apps), text: stored.get('text') as string, requestedBy: apps.get(creatorOf(stored)) as RequestingApp }));
   return { sends, hasMore: docs.length > limit };
 }

@@ -2,8 +2,8 @@
 // status (list_send_history), and the Mac app reads the same through outbox.history: each entry is the request as
 // send_status shows it, with its own text (the only text in history; attempts carry no bodies) and the app that
 // requested it (requestedBy: the id the Connected Apps list names it by, its name and whether it is revoked; never its raw
-// client_id). History is the outbox itself, so reading it writes nothing. The Mac app's calls are made here as it makes
-// them (createCaller). TS001-TS005.
+// client_id), and for an edited one the app that last edited it and when (editedBy, editedAt). History is the outbox
+// itself, so reading it writes nothing. The Mac app's calls are made here as it makes them (createCaller). TS001-TS006.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
@@ -217,6 +217,31 @@ test('the Mac app reads the same history through outbox.history, which writes no
   await expect(mac.outbox.history({ before: randomUUID() })).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
   expect(await outboxUpdates()).toEqual(before);
+});
+
+test('an edited request names the app that last edited it and when, in the history and its status; an unedited one names none @TS006', async () => {
+  // Given a request agent one queued and then rescheduled, one agent two queued that the Mac app then edited, and one
+  // never edited.
+  const byAgent = await queueAs(agentOne.clientId, { sendAt: `${AHEAD}T09:00`, timezone: LONDON });
+  await callerFor(agentOne.clientId).outbox.edit({ requestId: byAgent, sendAt: `${AHEAD}T10:00` });
+  const byMac = await queueAs(agentTwo.clientId, { sendAt: `${AHEAD}T09:00`, timezone: LONDON });
+  await mac.outbox.edit({ requestId: byMac, text: 'Pick up the cake at 6' });
+  const unedited = await queueAs(agentTwo.clientId);
+
+  // Then the history names each editor as it names a requesting app, with the edit time, never a raw client_id.
+  const agentEdit = { editedBy: { id: clientRecordId(agentOne.clientId), name: 'Agent One', revoked: false }, editedAt: expect.any(String) };
+  const macEdit = { editedBy: { id: clientRecordId(MAC_APP), name: null, revoked: false }, editedAt: expect.any(String) };
+  expect(await entryOf(byAgent)).toMatchObject(agentEdit);
+  expect(await entryOf(byMac)).toMatchObject({ ...macEdit, requestedBy: { name: 'Agent Two' } });
+  const history = JSON.stringify(await readToolAs(agentOne, 'list_send_history', {}));
+  for (const { clientId } of [agentOne, agentTwo]) expect(history).not.toContain(clientId);
+  // And an unedited one has only the usual keys.
+  expect(Object.keys(await entryOf(unedited)).sort()).toEqual(ENTRY_KEYS);
+
+  // And send_status says the same.
+  expect(await readToolAs(agentTwo, 'send_status', { requestId: byMac })).toMatchObject(macEdit);
+  expect(await readToolAs(agentTwo, 'send_status', { requestId: byAgent })).toMatchObject(agentEdit);
+  expect(await readToolAs(agentTwo, 'send_status', { requestId: unedited })).not.toHaveProperty('editedBy');
 });
 
 /**

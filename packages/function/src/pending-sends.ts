@@ -18,6 +18,7 @@ import {
   storedAttempts,
   storedRecipient,
   storedSchedule,
+  type AskedBy,
   type RecipientFailure,
   type Schedule,
   type ScheduleView,
@@ -102,9 +103,11 @@ export async function listPendingSends({ limit }: ListPendingInput, requester: R
 
 /**
  * Edits a scheduled or queued request. A null sendAt sends now; a local one is read in the given zone, else the
- * request's, else the owner's. NO_TIMEZONE when there is no zone; undefined for an unknown requestId.
+ * request's, else the owner's. A new recipient or text from any client but the Mac app replaces the stored askedBy with
+ * `askedBy()`, run after every refusal, so a refused edit or an unknown request never reaches it. NO_TIMEZONE when
+ * there is no zone; undefined for an unknown requestId.
  */
-export async function editSend(input: EditSendInput, requester: Requester): Promise<EditAnswer | typeof NO_TIMEZONE | undefined> {
+export async function editSend(input: EditSendInput, requester: Requester, askedBy: () => Promise<AskedBy>): Promise<EditAnswer | typeof NO_TIMEZONE | undefined> {
   const textFields = await editedText(input);
   const ref = outboxDocument(input.requestId);
   const settled = await db.runTransaction(async (transaction) => {
@@ -116,7 +119,8 @@ export async function editSend(input: EditSendInput, requester: Requester): Prom
     if (refused !== undefined) return refused;
     const timing = retimed(input, stored, settings);
     if (timing === undefined) return NO_TIMEZONE;
-    transaction.update(ref, { ...fields, ...textFields, ...timing, editedAt: FieldValue.serverTimestamp(), editedBy: requester.clientId, updatedAt: FieldValue.serverTimestamp() });
+    const reasked = needsAskedBy(input, requester) ? { askedBy: await askedBy() } : {};
+    transaction.update(ref, { ...fields, ...textFields, ...timing, ...reasked, editedAt: FieldValue.serverTimestamp(), editedBy: requester.clientId, updatedAt: FieldValue.serverTimestamp() });
     return EDITED;
   });
   if (settled !== EDITED) return settled;
@@ -173,6 +177,11 @@ function statusRefusal(action: Action, stored: DocumentSnapshot): Refusal {
 
 function refusal(action: Action, stored: DocumentSnapshot, reason: RefusalReason): Refusal {
   return { changed: false, requestId: stored.id, status: stored.get('status') as OutboxStatus, reason, message: MESSAGES[action][reason] ?? NOT_CHANGED };
+}
+
+// Who or what is sent changes only on a new askedBy, except from the Mac app (the owner, in its panel).
+function needsAskedBy({ to, text }: EditSendInput, { macApp }: Requester): boolean {
+  return !macApp && (to !== undefined || text !== undefined);
 }
 
 // The Mac app may change any request; another client only those it created.

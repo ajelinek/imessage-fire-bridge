@@ -1,9 +1,10 @@
 // F012: the shared contract's recipient rule and text hash (api-contract.ts), the one definition the bridge checks a
 // send's recipient with and the Mac app matches its sent chat.db row with. These need no emulator. F025 TS008 (tagged
-// @F025-TS008): a phone number typed without its country code is read in a region (US by default, as before).
+// @F025-TS008): a phone number typed without its country code is read in a region (US by default, as before). F018
+// (tagged @F018-match): the trusted-person match rule, the one the bridge labels senders and checks askedBy with.
 import { createHash } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { isPhoneRegion, normalizeRecipient, PHONE_REGIONS, textHash } from '../src/api-contract.js';
+import { handlesMatch, isPhoneRegion, normalizeRecipient, PHONE_REGIONS, textHash } from '../src/api-contract.js';
 
 test.each([
   { to: '(555) 123-4567', handle: '+15551234567' },
@@ -78,4 +79,26 @@ test('the supported regions have unique codes and 1-3 digit calling codes, and a
     expect(isPhoneRegion(code)).toBe(true);
   }
   for (const value of ['XX', 'us', '', 1, undefined]) expect(isPhoneRegion(value)).toBe(false);
+});
+
+test.each([
+  { a: '+15551234567', b: '5551234567' },
+  { a: '+15551234567', b: '(555) 123-4567' },
+  { a: '+15551234567', b: '+1 555 123 4567' },
+  { a: '+442079460958', b: '020 7946 0958' },
+  { a: 'jane@example.com', b: ' Jane@Example.COM ' },
+])('$a and $b are the same person @F018-match @happyPath', ({ a, b }) => {
+  expect(handlesMatch(a, b)).toBe(true);
+  expect(handlesMatch(b, a)).toBe(true);
+});
+
+test.each([
+  { a: '+12079460958', b: '+44 20 7946 0958', why: 'other country codes, the same last 10 digits' },
+  { a: '+15551234567', b: '+15559876543', why: 'other numbers' },
+  { a: '+15551234567', b: 'jane@example.com', why: 'a phone number and an email' },
+  { a: 'jane@example.com', b: 'jane@example.org', why: 'other emails' },
+  { a: '+15551234567', b: 'no digits', why: 'a handle with no digits' },
+])('$a and $b are not the same person: $why @F018-match @errorPath', ({ a, b }) => {
+  expect(handlesMatch(a, b)).toBe(false);
+  expect(handlesMatch(b, a)).toBe(false);
 });

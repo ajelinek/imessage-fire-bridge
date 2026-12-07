@@ -1,11 +1,12 @@
 // F018 (bridge side): the owner's trusted people. The Mac app adds, edits and removes a person (a full name and at least
-// one phone number or email, normalized, unique by phone's last 10 digits or email's case-folded form, at most 200) in
+// one phone number or email, normalized, unique by the match rule, at most 200) in
 // system/trustedUsers; an agent reads the list (list_trusted_people) but every write from a client that is not the Mac app
 // is refused by the bridge. Every message a read tool returns carries its trust (owner, trusted or untrusted), computed
 // from the list on each read, and the list never limits sending. A send may cite a trusted person's stored message as
-// who asked (askedBy); the bridge checks it and refuses any other citation. The Mac app's calls are made here as it
-// makes them (createCaller); messages are seeded as the sync stores them; a phone number is read in the owner's default
-// phone region (F025). TS001-TS009.
+// who asked (askedBy); the bridge checks it and refuses any other citation, at send_text and at an edit_send that changes
+// the recipient or text. The Mac app's calls are made here as it makes them (createCaller); messages are seeded as the
+// sync stores them; a phone number is read in the owner's default phone region (F025). Two numbers that both carry a
+// country code are the same person only when every digit agrees. TS001-TS012.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
@@ -38,6 +39,9 @@ const JANE_PHONE = '+15551234567';
 const JANE_EMAIL = 'jane@example.com';
 const STRANGER = '+15559876543';
 const UK_MOBILE = '07700 900123';
+// A London number and a US one whose last 10 digits are the same (2079460958): never the same person.
+const LONDON_PHONE = '+442079460958';
+const MAINE_PHONE = '+12079460958';
 const CHAT = 'iMessage;+;chat-trusted';
 const MAX_TRUSTED_PEOPLE = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -49,7 +53,8 @@ const CHATS: Record<string, PlainFields> = {
   [CHAT]: { service: 'iMessage', isGroup: true, displayName: 'Lunch', participants: [{ handle: JANE_PHONE, name: 'Jane Doe' }, { handle: STRANGER, name: null }], lastMessageAt: at(5) },
 };
 // One chat's messages: Jane's in three stored forms (E.164, chat.db's raw 10 digits, an email in mixed case), a stranger's,
-// and the owner's own, each with "lunch" in it for search_messages; and a one-time code from Jane, which no read returns.
+// the owner's own and a London number's, each with "lunch" in it for search_messages; and a one-time code from Jane, which
+// no read returns.
 const MESSAGES: Record<string, PlainFields> = {
   't1-e164': { ...from(JANE_PHONE), chatGuid: CHAT, rowid: 1, text: 'lunch at noon?', sentAt: at(1) },
   't2-raw': { ...from('5551234567'), chatGuid: CHAT, rowid: 2, text: 'lunch moved to 1', sentAt: at(2) },
@@ -57,11 +62,17 @@ const MESSAGES: Record<string, PlainFields> = {
   't4-stranger': { ...from(STRANGER), chatGuid: CHAT, rowid: 4, text: 'lunch for me too', sentAt: at(4) },
   't5-me': { isFromMe: true, senderHandle: null, senderName: null, chatGuid: CHAT, rowid: 5, text: 'lunch sounds good', sentAt: at(5) },
   't6-otp': { ...from(JANE_PHONE), chatGuid: CHAT, rowid: 6, isOtp: true, text: 'Your code is 482913', sentAt: at(6) },
+  't7-london': { ...from(LONDON_PHONE), chatGuid: CHAT, rowid: 7, text: 'lunch in London?', sentAt: at(7) },
 };
 // What send_text answers a citation that is not a trusted person's stored message.
 const REFUSED_BASIS =
   "Refused: askedBy must cite a message from a trusted person (a stored message, not a one-time code, whose sender is on the owner's trusted list). " +
   'Nothing was queued. Show the owner the recipient and the exact text, wait for their OK in this conversation, then send with askedBy {"kind":"owner"}.';
+// What edit_send answers a change of recipient or text whose askedBy is missing or not a trusted person's message.
+const EDIT_UNASKED =
+  'Refused: an edit that changes `to` or `text` must name who asked for the new version in askedBy: {"kind":"owner"} once the owner has OKed the new ' +
+  'recipient and exact text in this conversation, or {"kind":"trusted_message","messageGuid":...} citing a trusted person\'s stored message (not a ' +
+  'one-time code). Nothing was changed.';
 const JANE = { fullName: 'Jane Doe', phone: JANE_PHONE, email: JANE_EMAIL };
 
 const mac = appRouter.createCaller({ uid: 'owner', clientId: 'mac-app', macApp: true });
@@ -136,7 +147,7 @@ test('entries need a full name and a valid phone number or email, and stay uniqu
   await expect(mac.trusted.update({ id: unknown, ...JANE })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(mac.trusted.remove({ id: unknown })).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-  // Another entry with Jane's phone in another form (the same last 10 digits) or her email in another case conflicts.
+  // Another entry with Jane's phone in another form (the same number) or her email in another case conflicts.
   const { person } = await mac.trusted.add(JANE);
   await expect(mac.trusted.add({ fullName: 'Someone Else', phone: '555.123.4567' })).rejects.toMatchObject({ code: 'CONFLICT' });
   await expect(mac.trusted.add({ fullName: 'Someone Else', email: 'JANE@example.com' })).rejects.toMatchObject({ code: 'CONFLICT' });
@@ -194,7 +205,7 @@ test('every message returned to an agent says whose words it is @TS004 @happyPat
 
   // Then read_thread, search_messages and messages_since each mark Jane's three messages trusted, the stranger's
   // untrusted, and the owner's own the owner's.
-  const expected = { 't1-e164': 'trusted', 't2-raw': 'trusted', 't3-email': 'trusted', 't4-stranger': 'untrusted', 't5-me': 'owner' };
+  const expected = { 't1-e164': 'trusted', 't2-raw': 'trusted', 't3-email': 'trusted', 't4-stranger': 'untrusted', 't5-me': 'owner', 't7-london': 'untrusted' };
   for (const result of await everyRead()) {
     expect(trustOf(result)).toEqual(expected);
     // And each result's notice says what each label allows.
@@ -297,6 +308,70 @@ test("a retry of a queued send answers the stored request, even after its truste
   const askedBy = { kind: 'trusted_message', messageGuid: 't2-raw', fullName: 'Jane Doe' };
   expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ requestId, askedBy });
 });
+
+test("an edit of a send's text citing a trusted person's message is made, and the send now names her as who asked @TS010 @happyPath", async () => {
+  // Given Jane is on the list, and the agent queued a text the owner asked for.
+  await mac.trusted.add(JANE);
+  const { requestId } = await readToolAs(agent, 'send_text', { to: JANE_PHONE, text: 'See you at 1', askedBy: ASKED_BY_OWNER });
+
+  // When Jane's message asks for a change and the agent edits the text citing it.
+  const edited = await readToolAs(agent, 'edit_send', { requestId, text: 'Moved to 1, see you there', askedBy: { kind: 'trusted_message', messageGuid: 't2-raw' } });
+
+  // Then it is changed, and send_status names her message and name as who asked, and when it was edited.
+  expect(edited).toMatchObject({ changed: true, send: { requestId, text: 'Moved to 1, see you there' } });
+  const askedBy = { kind: 'trusted_message', messageGuid: 't2-raw', fullName: 'Jane Doe' };
+  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ askedBy, editedAt: expect.stringMatching(ISO) });
+});
+
+test.each([
+  { cited: 'a one-time code from a trusted person', messageGuid: 't6-otp' },
+  { cited: 'a message from someone not on the list', messageGuid: 't4-stranger' },
+  { cited: "the owner's own message", messageGuid: 't5-me' },
+])("an edit of a send's recipient or text citing $cited is refused, and nothing changes @TS011 @errorPath", async ({ messageGuid }) => {
+  // Given Jane is on the list, and the agent queued a text the owner asked for.
+  await mac.trusted.add(JANE);
+  const askedBy = { kind: 'trusted_message', messageGuid } as const;
+  const { requestId } = await readToolAs(agent, 'send_text', { to: JANE_PHONE, text: 'See you at 1', askedBy: ASKED_BY_OWNER });
+  const before = await storedRequest(requestId);
+
+  // When the agent edits its text, or its recipient, citing that message as who asked, each is the refusal tool error.
+  for (const change of [{ text: 'See you at 2' }, { to: STRANGER }]) {
+    const refused = await toolResultAs(agent, 'edit_send', { requestId, ...change, askedBy });
+    expect([refused.isError, toolText(refused)]).toEqual([true, EDIT_UNASKED]);
+  }
+  // And the request is as it was: the same recipient, text and askedBy, never marked edited.
+  expect(await storedRequest(requestId)).toEqual(before);
+
+  // And through the router it is forbidden, logged by requestId with no handle, name, text or message ID.
+  const own = randomUUID();
+  await agentCaller.outbox.create({ requestId: own, to: JANE_PHONE, text: 'See you at 1', askedBy: ASKED_BY_OWNER });
+  const lines = watchLogLines();
+  await expect(agentCaller.outbox.edit({ requestId: own, text: 'See you at 2', askedBy })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(lines).toEqual([expect.stringContaining(`outbox edit refused (untrusted_basis): requestId=${own}`)]);
+  for (const secret of ['5559876543', '5551234567', 'Jane', 'See you at 2', messageGuid]) expect(lines.join('\n')).not.toContain(secret);
+});
+
+test('numbers with other country codes are other people, in labels, citations and duplicates alike @TS012 @edgePath', async () => {
+  // Given a US number on the list whose last 10 digits are a London sender's.
+  await mac.trusted.add({ fullName: 'Pat Lee', phone: MAINE_PHONE });
+
+  // Then every read leaves the London sender's message untrusted.
+  for (const result of await everyRead()) expect(trustOf(result)['t7-london']).toBe('untrusted');
+  // And a send citing it is refused.
+  const refused = await toolResultAs(agent, 'send_text', { to: LONDON_PHONE, text: 'Lunch at 1', askedBy: { kind: 'trusted_message', messageGuid: 't7-london' } });
+  expect([refused.isError, toolText(refused)]).toEqual([true, REFUSED_BASIS]);
+
+  // And the London number is no duplicate of the US one: the owner adds it, and the reads then trust that sender.
+  await mac.trusted.add({ fullName: 'Lon Don', phone: '+44 20 7946 0958' });
+  for (const result of await everyRead()) expect(trustOf(result)['t7-london']).toBe('trusted');
+  // While the US number in another form still is a duplicate.
+  await expect(mac.trusted.add({ fullName: 'Someone Else', phone: '(207) 946-0958' })).rejects.toMatchObject({ code: 'CONFLICT' });
+});
+
+/** The outbox document stored under this requestId, as the emulator lists it. */
+async function storedRequest(requestId: unknown): Promise<FirestoreDocument | undefined> {
+  return (await outboxDocuments()).find(({ name }) => name.endsWith(`/outbox/${String(requestId)}`));
+}
 
 /** Every line console.log writes from now to the end of the test. */
 function watchLogLines(): string[] {

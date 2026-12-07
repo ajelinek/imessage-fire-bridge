@@ -222,7 +222,7 @@ test('the default phone region applies to the next request, to edits and to the 
   expect(await readToolAs(owner, 'send_status', { requestId: american['requestId'] })).toMatchObject({ to: '+14155550100' });
 
   // And an edit to another UK mobile is read in the region too.
-  expect(await readToolAs(owner, 'edit_send', { requestId: sent['requestId'], to: '07700 900456' })).toMatchObject({ changed: true, send: { to: '+447700900456' } });
+  expect(await readToolAs(owner, 'edit_send', { requestId: sent['requestId'], to: '07700 900456', askedBy: ASKED_BY_OWNER })).toMatchObject({ changed: true, send: { to: '+447700900456' } });
 
   // And list_chats with the UK mobile finds the chat it is in.
   await seedCloudCopy({ 'iMessage;-;+447700900123': { service: 'iMessage', isGroup: false, displayName: null, participants: [{ handle: UK_HANDLE, name: null }], lastMessageAt: new Date() } }, {});

@@ -234,9 +234,16 @@ export const listPendingInput = z.object({ limit: pageSize(MAX_PENDING_PER_PAGE,
 const MAX_HISTORY_PER_PAGE = 100;
 const HISTORY_PER_PAGE = 50;
 export const sendHistoryInput = z.object({ limit: pageSize(MAX_HISTORY_PER_PAGE, HISTORY_PER_PAGE), before: sendRequestInput.shape.requestId.optional() });
-// An edit's fields, each only when changed; a sendAt of null sends it now. The MCP tool takes them unrefined; the
-// procedure requires at least one change, and a zone only with a local sendAt.
-export const editSendFields = sendRequestInput.extend({ to: recipient.optional(), text: sendText.optional(), sendAt: localDateTime.nullable().optional(), timezone: timeZone.optional() });
+// An edit's fields, each only when changed; a sendAt of null sends it now, and askedBy names who asked for a new
+// recipient or text. The MCP tool takes them unrefined; the procedure requires at least one change, and a zone only
+// with a local sendAt.
+export const editSendFields = sendRequestInput.extend({
+  to: recipient.optional(),
+  text: sendText.optional(),
+  sendAt: localDateTime.nullable().optional(),
+  timezone: timeZone.optional(),
+  askedBy: askedBy.optional(),
+});
 const editSendInput = editSendFields
   .refine(({ to, text, sendAt }) => to !== undefined || text !== undefined || sendAt !== undefined)
   .refine(({ sendAt, timezone }) => timezone === undefined || typeof sendAt === 'string');
@@ -336,7 +343,7 @@ export const appRouter = t.router({
   // FORBIDDEN, and stores nothing; a replay answers the stored request.
   outbox: t.router({
     create: t.procedure.input(createSendInput).mutation(async ({ input, ctx }) => {
-      const created = (await createSend(input, ctx.clientId, () => checkedAskedBy(input, ctx))) ?? conflict();
+      const created = (await createSend(input, ctx.clientId, () => checkedAskedBy(input, 'create', ctx))) ?? conflict();
       if (created === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });
       logSend(created.alreadyExisted ? 'create replayed' : 'created', input.requestId, created.status, ctx);
       return created;
@@ -358,12 +365,13 @@ export const appRouter = t.router({
       return { status };
     }),
     // Any client lists the open requests, and edits or cancels one (the Mac app any, another client only its own); a
-    // refusal is an answer, not an error.
+    // refusal is an answer, not an error. Another client's change of recipient or text names who asked for it, checked
+    // as a create's is: a missing or untrusted askedBy is FORBIDDEN, and nothing is stored.
     listPending: t.procedure.input(listPendingInput).query(({ input, ctx }) => listPendingSends(input, ctx)),
     // A `before` that names no request is NOT_FOUND.
     history: t.procedure.input(sendHistoryInput).query(async ({ input }) => (await sendHistory(input)) ?? notFound()),
     edit: t.procedure.input(editSendInput).mutation(async ({ input, ctx }) => {
-      const edited = (await editSend(input, ctx)) ?? notFound();
+      const edited = (await editSend(input, ctx, () => checkedAskedBy(input, 'edit', ctx))) ?? notFound();
       if (edited === NO_TIMEZONE) throw new TRPCError({ code: 'PRECONDITION_FAILED' });
       if (edited.changed) logSend('edited', input.requestId, edited.send.status, ctx);
       else logSend(`edit refused (${edited.reason})`, input.requestId, edited.status, ctx);
@@ -450,13 +458,15 @@ function logSend(event: string, requestId: string, status: OutboxStatus | 'uncha
   console.log(`outbox ${event}: requestId=${requestId} status=${status} client=${clientId}`);
 }
 
-// Who asked for a send, as stored: the owner as given, or a cited message trusted-people.ts finds is a trusted person's,
-// with their name; any other citation is FORBIDDEN, logged by requestId only (never the message, sender or name).
-async function checkedAskedBy({ requestId, askedBy }: CreateSendInput, ctx: Context): Promise<AskedBy> {
-  if (askedBy.kind === 'owner') return askedBy;
-  const fullName = await trustedAuthorOf(askedBy.messageGuid);
-  if (fullName !== undefined) return { ...askedBy, fullName };
-  logSend('create refused (untrusted_basis)', requestId, 'unchanged', ctx);
+// Who asked for a send or its new version, as stored: the owner as given, or a cited message trusted-people.ts finds is
+// a trusted person's, with their name; no askedBy or any other citation is FORBIDDEN, logged by requestId only.
+async function checkedAskedBy({ requestId, askedBy }: Pick<EditSendInput, 'requestId' | 'askedBy'>, action: 'create' | 'edit', ctx: Context): Promise<AskedBy> {
+  if (askedBy?.kind === 'owner') return askedBy;
+  if (askedBy !== undefined) {
+    const fullName = await trustedAuthorOf(askedBy.messageGuid);
+    if (fullName !== undefined) return { ...askedBy, fullName };
+  }
+  logSend(`${action} refused (${askedBy ? 'untrusted_basis' : 'no_basis'})`, requestId, 'unchanged', ctx);
   throw new TRPCError({ code: 'FORBIDDEN' });
 }
 

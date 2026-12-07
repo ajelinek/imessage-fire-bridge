@@ -272,7 +272,7 @@ _Keeps agents acting only for the people the owner trusts, and gives the owner a
 The owner keeps a list of people whose texts may ask an agent for a reply or an action, and agents see who is trusted.
 
 - The owner adds, edits and removes trusted people from the menu bar; each entry has a full name and at least one phone number or email
-- Phone numbers and emails are normalized, and phone matches use the last 10 digits
+- Phone numbers and emails are normalized; two numbers with country codes match only on every digit, and a number written without one matches on its last 10 digits
 - Agents can read the list but never change it, so an injected text cannot make an agent trust its sender
 - Every message returned to an agent says whether its sender is trusted, and changing the list takes effect on the next read
 - The list guides agents only; it never limits who the bridge can send to

@@ -1,6 +1,6 @@
 // The API contract the Mac app and the bridge share. A dependency-free leaf module: the daemon compiles it into its own
 // build, so it must import nothing. Bump API_VERSION on any change to a shared call; both sides must run the same one.
-export const API_VERSION = 18;
+export const API_VERSION = 19;
 // The header a tRPC call (/trpc) carries the app's API version in: its body is the procedure's input.
 export const API_VERSION_HEADER = 'x-bridge-api-version';
 // How the bridge refuses an app call (/firebase-token, /trpc) on another API version, so the app can recognize it.
@@ -149,15 +149,21 @@ function internationalForm(digits: string, callingCode: string, trunkPrefix: str
   return `+${callingCode}${national}`;
 }
 
+// How many trailing digits identify a number written without its country code.
+const LOCAL_MATCH_DIGITS = 10;
+
 /**
- * The one home of the trusted-person match rule: an email lowercased, else the handle's last 10 digits, so numbers whose
- * last 10 digits agree match whatever their country codes. Undefined for a handle with no "@" and no digits.
+ * The one home of the trusted-person match rule. Emails match case-folded. Two numbers that both start with "+" match
+ * only when all their digits agree; when either is written locally, their last 10 digits must. A handle with neither
+ * "@" nor a digit matches nothing.
  */
-export function handleMatchKey(handle: string): string | undefined {
-  const trimmed = handle.trim();
-  if (trimmed.includes('@')) return trimmed.toLowerCase();
-  const digits = trimmed.replace(/\D/g, '');
-  return digits === '' ? undefined : digits.slice(-10);
+export function handlesMatch(a: string, b: string): boolean {
+  const [first, second] = [a.trim(), b.trim()];
+  if (first.includes('@') || second.includes('@')) return first.toLowerCase() === second.toLowerCase();
+  const [firstDigits, secondDigits] = [first.replace(/\D/g, ''), second.replace(/\D/g, '')];
+  if (firstDigits === '' || secondDigits === '') return false;
+  if (first.startsWith('+') && second.startsWith('+')) return firstDigits === secondDigits;
+  return firstDigits.slice(-LOCAL_MATCH_DIGITS) === secondDigits.slice(-LOCAL_MATCH_DIGITS);
 }
 
 /** A send's text as both sides hash it and the Mac app types it: NFC, CRLF and CR as LF, trailing white space trimmed. */

@@ -6,7 +6,9 @@
 // as it makes them (createCaller), as are its claims of an edited or cancelled request. Each request names the app that
 // created it as the send history does (requestedBy: its Connected Apps id, name and whether it is revoked; never its raw
 // client_id). An agent edits and cancels only the sends its own app queued (another app's is refused as other_app, and
-// listed as not changeable); the Mac app, the owner's, changes any. TS001-TS009.
+// listed as not changeable); the Mac app, the owner's, changes any. An agent's edit of the recipient or text names who
+// asked for the new version (askedBy, checked as send_text checks it); a reschedule and the Mac app's edits need not.
+// send_status names who last edited a request and when. TS001-TS010.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
@@ -16,6 +18,7 @@ import { TRUST_NOTICE } from '../src/mcp.js';
 import { appRouter } from '../src/router.js';
 import { mac, agent as otherApp, queue as queueTo, queueRetryWait, type Schedule } from './outbox-calls.js';
 import {
+  ASKED_BY_OWNER,
   clearSendState,
   clientRecordId,
   collectionDocuments,
@@ -48,6 +51,7 @@ const LATER = `${AHEAD_YEAR + 1}-01-15`;
 // How far ahead an edit moves a send it then sees claimed, and how long past that the Mac app claims it.
 const SOON_MS = 2_500;
 const PAST_DUE_MS = 300;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 type Pending = Record<string, unknown>;
 
@@ -56,6 +60,13 @@ const AGENT_NAME = 'Kitchen Agent';
 // The refusals of an edit and a cancel of another app's send.
 const OTHER_APP_EDIT = 'This send can’t be edited: another app queued it. Only that app, or the owner in the Mac app, can change it.';
 const OTHER_APP_CANCEL = 'This send can’t be cancelled: another app queued it. Only that app, or the owner in the Mac app, can cancel it.';
+// What edit_send answers a change of recipient or text that names no one, or no trusted message, as who asked.
+const EDIT_UNASKED =
+  'Refused: an edit that changes `to` or `text` must name who asked for the new version in askedBy: {"kind":"owner"} once the owner has OKed the new ' +
+  'recipient and exact text in this conversation, or {"kind":"trusted_message","messageGuid":...} citing a trusted person\'s stored message (not a ' +
+  'one-time code). Nothing was changed.';
+// The Mac app, as a request it edited names it: its client has no Connected Apps record here.
+const MAC_APP = { id: clientRecordId('mac-app'), name: null, revoked: false };
 
 type Caller = ReturnType<typeof appRouter.createCaller>;
 
@@ -129,7 +140,7 @@ test('an agent edits a scheduled send\'s text, recipient and time, read in the r
   const requestId = await queue({ sendAt: `${AHEAD}T09:00`, timezone: LONDON });
 
   // When the agent edits its text, its recipient (a phone number in another form) and its time, naming no zone.
-  const edited = await readToolAs(agent, 'edit_send', { requestId, text: NEW_TEXT, to: '(555) 987-6543', sendAt: `${AHEAD}T10:30` });
+  const edited = await readToolAs(agent, 'edit_send', { requestId, text: NEW_TEXT, to: '(555) 987-6543', sendAt: `${AHEAD}T10:30`, askedBy: ASKED_BY_OWNER });
 
   // Then it is changed: the recipient normalized, the text new, the time read in London (the request's zone), still
   // scheduled.
@@ -148,8 +159,14 @@ test('an agent edits a scheduled send\'s text, recipient and time, read in the r
     editedAt: { timestampValue: expect.any(String) },
     createdBy: { stringValue: agent.clientId },
   });
-  // And send_status shows the new time.
-  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ status: 'scheduled', sendAt: `${AHEAD}T10:30:00.000Z`, localSendAt: `${AHEAD}T10:30:00` });
+  // And send_status shows the new time, and the app that edited it and when.
+  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({
+    status: 'scheduled',
+    sendAt: `${AHEAD}T10:30:00.000Z`,
+    localSendAt: `${AHEAD}T10:30:00`,
+    editedBy: creatorApp,
+    editedAt: expect.stringMatching(ISO),
+  });
 
   // When it is edited to go a moment from now, and the Mac app claims it once due.
   const soon = localOfInstant(Date.now() + SOON_MS, LONDON);
@@ -181,7 +198,7 @@ test('editing the time moves a send between scheduled and queued; editing only t
 
   // Editing only a scheduled send's text keeps its schedule and status.
   const textOnly = await queue({ sendAt: `${AHEAD}T09:00` });
-  expect(await agentCaller.outbox.edit({ requestId: textOnly, text: NEW_TEXT })).toMatchObject({ changed: true, send: { status: 'scheduled', text: NEW_TEXT, sendAt: `${AHEAD}T15:00:00.000Z`, timezone: CHICAGO } });
+  expect(await agentCaller.outbox.edit({ requestId: textOnly, text: NEW_TEXT, askedBy: ASKED_BY_OWNER })).toMatchObject({ changed: true, send: { status: 'scheduled', text: NEW_TEXT, sendAt: `${AHEAD}T15:00:00.000Z`, timezone: CHICAGO } });
 
   // A sendAt with no zone anywhere (none given, none on the request, none for the owner) is the precondition tool error.
   await deleteDocuments(await collectionDocuments('system'));
@@ -227,7 +244,7 @@ test('bad edits change nothing: an invalid recipient, an unknown chat, an unknow
   expect(await readToolAs(agent, 'edit_send', { requestId, to: 'not a phone' })).toMatchObject({ changed: false, status: 'scheduled', reason: 'invalid_recipient', message: expect.any(String) });
   expect(await readToolAs(agent, 'edit_send', { requestId, to: 'iMessage;+;chat-missing' })).toMatchObject({ changed: false, reason: 'chat_not_found' });
   // (A stored chat is a valid recipient.)
-  expect(await agentCaller.outbox.edit({ requestId: await queue(), to: GROUP })).toMatchObject({ changed: true, send: { to: GROUP } });
+  expect(await agentCaller.outbox.edit({ requestId: await queue(), to: GROUP, askedBy: ASKED_BY_OWNER })).toMatchObject({ changed: true, send: { to: GROUP } });
 
   // An unknown request is the not-found tool error.
   const unknown = await toolResultAs(agent, 'edit_send', { requestId: randomUUID(), text: NEW_TEXT });
@@ -316,6 +333,7 @@ test('the Mac app lists, edits and cancels through the same procedures, and the 
   expect(await mac.outbox.listPending({})).toMatchObject({ sends: [{ requestId, status: 'scheduled', text: TEXT }], hasMore: false });
   expect(await mac.outbox.edit({ requestId, text: NEW_TEXT })).toMatchObject({ changed: true, send: { requestId, text: NEW_TEXT } });
   expect(await storedFields(requestId)).toMatchObject({ editedBy: { stringValue: 'mac-app' } });
+  expect(await mac.outbox.status({ requestId })).toMatchObject({ editedBy: MAC_APP, editedAt: expect.stringMatching(ISO) });
   expect(await mac.outbox.cancel({ requestId })).toEqual({ changed: true, requestId, status: 'cancelled' });
   expect(await storedFields(requestId)).toMatchObject({ cancelledBy: { stringValue: 'mac-app' } });
   await expect(mac.outbox.cancel({ requestId: randomUUID() })).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -338,7 +356,7 @@ test("an agent can't edit or cancel another app's send; that app and the Mac app
 
   // And the Mac app lists it as changeable; the app that queued it edits it, and the Mac app cancels it.
   expect(await mac.outbox.listPending({})).toMatchObject({ sends: [{ requestId: theirs, canEdit: true, canCancel: true }] });
-  expect(await otherApp.outbox.edit({ requestId: theirs, text: NEW_TEXT })).toMatchObject({ changed: true, send: { text: NEW_TEXT, canEdit: true, canCancel: true } });
+  expect(await otherApp.outbox.edit({ requestId: theirs, text: NEW_TEXT, askedBy: ASKED_BY_OWNER })).toMatchObject({ changed: true, send: { text: NEW_TEXT, canEdit: true, canCancel: true } });
   expect(await mac.outbox.cancel({ requestId: theirs })).toMatchObject({ changed: true, status: 'cancelled' });
 
   // And the app check comes before the status: the agent's cancel of it, now cancelled, is still refused as another app's.
@@ -347,6 +365,35 @@ test("an agent can't edit or cancel another app's send; that app and the Mac app
   // And the app that queued a send cancels it itself.
   const second = await queueTo(PHONE, { text: TEXT, by: otherApp });
   expect(await otherApp.outbox.cancel({ requestId: second })).toMatchObject({ changed: true, status: 'cancelled' });
+});
+
+test("an agent's edit of the recipient or text names who asked for it; a reschedule and the Mac app's edits need not @TS010 @errorPath", async () => {
+  // Given a scheduled send the agent's app queued, never edited: send_status names no editor. (API 19 or later.)
+  expect(API_VERSION).toBeGreaterThanOrEqual(19);
+  await writeOwnerTimezone(CHICAGO);
+  const requestId = await queue({ sendAt: `${AHEAD}T09:00` });
+  const before = await storedFields(requestId);
+  const status = await readToolAs(agent, 'send_status', { requestId });
+  expect(status).not.toHaveProperty('editedBy');
+  expect(status).not.toHaveProperty('editedAt');
+
+  // When the agent changes its text, or its recipient, naming no one who asked, each is the refusal tool error.
+  for (const change of [{ text: NEW_TEXT }, { to: OTHER_PHONE }, { text: NEW_TEXT, sendAt: null }]) {
+    const refused = await toolResultAs(agent, 'edit_send', { requestId, ...change });
+    expect([refused.isError, toolText(refused)]).toEqual([true, EDIT_UNASKED]);
+  }
+  // And through the router it is forbidden; nothing is stored.
+  await expect(agentCaller.outbox.edit({ requestId, to: OTHER_PHONE })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(await storedFields(requestId)).toEqual(before);
+
+  // When it changes only the time, it needs no askedBy.
+  expect(await readToolAs(agent, 'edit_send', { requestId, sendAt: `${LATER}T09:00` })).toMatchObject({ changed: true, send: { localSendAt: `${LATER}T09:00:00` } });
+  // When it changes the text naming the owner as who asked, it is changed.
+  expect(await readToolAs(agent, 'edit_send', { requestId, text: NEW_TEXT, askedBy: ASKED_BY_OWNER })).toMatchObject({ changed: true, send: { text: NEW_TEXT } });
+
+  // And the Mac app (the owner, in its panel) changes the recipient and text with no askedBy; the stored one stays.
+  expect(await mac.outbox.edit({ requestId, to: OTHER_PHONE, text: TEXT })).toMatchObject({ changed: true, send: { to: OTHER_PHONE, text: TEXT } });
+  expect(await readToolAs(agent, 'send_status', { requestId })).toMatchObject({ askedBy: ASKED_BY_OWNER, editedBy: MAC_APP, editedAt: expect.stringMatching(ISO) });
 });
 
 /** The agent's app queues TEXT to PHONE (scheduled with a sendAt): its requestId. */

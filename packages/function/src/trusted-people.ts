@@ -3,7 +3,7 @@
 // on the next read. Nothing here logs.
 import { randomUUID } from 'node:crypto';
 import { FieldValue, Timestamp, type DocumentReference, type DocumentSnapshot } from 'firebase-admin/firestore';
-import { handleMatchKey, normalizeRecipient, type PhoneRegion } from './api-contract.js';
+import { handlesMatch, normalizeRecipient, type PhoneRegion } from './api-contract.js';
 import { db } from './firebase.js';
 import { isoOf } from './message-reads.js';
 import { settingsDocument } from './message-store.js';
@@ -103,8 +103,7 @@ function replaced(entries: StoredEntry[], { id, addedAt }: Pick<StoredEntry, 'id
   if (fields === undefined) return 'invalid_phone';
   const entry: StoredEntry = { id, ...fields, addedAt };
   const others = entries.filter((other) => other.id !== id);
-  const keys = matchKeys(entry);
-  if (others.some((other) => matchKeys(other).some((key) => keys.includes(key)))) return 'duplicate';
+  if (others.some((other) => handlesOf(entry).some((handle) => isEntryHandle(other, handle)))) return 'duplicate';
   const at = entries.findIndex((stored) => stored.id === id);
   return { entries: at < 0 ? [...entries, entry] : entries.with(at, entry), answer: { person: personOf(entry) } };
 }
@@ -123,17 +122,18 @@ function handleOfKind(value: string, email: boolean, region?: PhoneRegion): stri
   return recipient.kind === 'handle' && recipient.handle.includes('@') === email ? recipient.handle : undefined;
 }
 
-// Matches by handleMatchKey, so any stored form of a handle finds its entry.
+// Matches by handlesMatch, so any stored form of a handle finds its entry.
 function senderLookup(list: DocumentSnapshot | undefined): (handle: string | null) => StoredEntry | undefined {
-  const byKey = new Map(entriesOf(list).flatMap((entry) => matchKeys(entry).map((key) => [key, entry] as const)));
-  return (handle) => {
-    const key = handle === null ? undefined : handleMatchKey(handle);
-    return key === undefined ? undefined : byKey.get(key);
-  };
+  const entries = entriesOf(list);
+  return (handle) => (handle === null ? undefined : entries.find((entry) => isEntryHandle(entry, handle)));
 }
 
-function matchKeys({ phone, email }: StoredEntry): string[] {
-  return [phone, email].flatMap((handle) => (handle === undefined ? [] : (handleMatchKey(handle) ?? [])));
+function isEntryHandle(entry: StoredEntry, handle: string): boolean {
+  return handlesOf(entry).some((stored) => handlesMatch(stored, handle));
+}
+
+function handlesOf({ phone, email }: StoredEntry): string[] {
+  return [phone, email].filter((handle) => handle !== undefined);
 }
 
 // A missing document is an empty list; entries without an id and name are skipped.

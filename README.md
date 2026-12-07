@@ -48,13 +48,14 @@ count:
   shows you the exact text in the chat and waits for your OK.
 
 Every send records who asked: you, or the trusted person and the message they sent. The bridge refuses a send that
-claims a stranger's text as its reason. The trusted list can only be changed from your Mac, so a text can't add its
+claims a stranger's text as its reason. When your AI changes a queued text's words or recipient, it has to say again
+who asked for the new version, and the bridge checks it the same way. The trusted list can only be changed from your Mac, so a text can't add its
 sender to it.
 
 More safeguards:
 
 - **Pause All Sends** in the menu bar holds everything until you resume. Your AI can still queue texts meanwhile.
-- **Send history** shows every send, every attempt, which app queued it, and who asked for it.
+- **Send history** shows every send, every attempt, which app queued it, who asked for it, and which app last edited it.
 - **One-time codes are hidden** from your AI, so it can't be talked into forwarding a login code.
 - **Connected apps** lists every app signed in to your bridge, and you can sign any of them out.
 - **A send that might have gone out is never resent.** If Messages took a text but the Mac can't confirm it, the
