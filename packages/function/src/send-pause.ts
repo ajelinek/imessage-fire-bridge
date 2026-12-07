@@ -1,8 +1,5 @@
-// F019: the global pause of every send, kept in system/settings' data (D03): sendsPaused (true while paused; missing
-// counts as not paused) and sendsPausedAt (when the pause began; null while not paused). Only the Mac app sets it
-// (settings.setSendsPaused), merged into data with its other fields kept; pausing again keeps the first sendsPausedAt.
-// Any client reads it (settings.sendsPaused; agents through the MCP tool sending_paused). The claim (outbox-store.ts)
-// reads it in its own transaction with sendsPausedIn. Nothing here logs.
+// The global pause of every send, kept in system/settings' data (a missing field counts as not paused). Only the Mac app
+// sets it; the claim reads it in its own transaction with sendsPausedIn. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot } from 'firebase-admin/firestore';
 import { db } from './firebase.js';
 import { isoOf } from './message-reads.js';
@@ -24,10 +21,7 @@ export async function sendPause(): Promise<SendPauseView> {
   return viewOf(await settingsDocument().get());
 }
 
-/**
- * Pauses or resumes every send, merged into system/settings' data with its other fields kept: a new pause starts now, a
- * pause already in place keeps its pausedAt, and resuming clears it. What the pause is then.
- */
+/** Pauses or resumes every send; a pause already in place keeps its pausedAt. Answers the pause as it is then. */
 export function setSendPause(paused: boolean): Promise<SendPauseView> {
   return db.runTransaction(async (transaction) => {
     const settings = await transaction.get(settingsDocument());

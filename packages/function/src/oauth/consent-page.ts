@@ -1,20 +1,13 @@
-// The /authorize consent page: shows the requesting app's self-chosen name, the origin (scheme and host) it returns to
-// and, for a published identity (CIMD), the host that publishes it, before the owner signs in with Google (D04 section 4,
-// D05). Client name, origin and host are rendered
-// HTML-escaped; the script's data is JSON with '<' escaped, so neither can inject markup. F009: a sign-in for the
-// bridge's base URL makes the app the owner's Mac app, so its page warns what that allows and that it signs any other
-// Mac app out. The page takes its web config from its Hosting site's /__/firebase/init.json (a reserved URL Hosting
-// serves ahead of the bridge's rewrites, for whichever project it is deployed to), so no project's config is embedded.
+// The /authorize consent page: the app's self-chosen name, where it returns to and its CIMD publisher, before Google sign-in.
+// Every client-supplied value is HTML-escaped and the script's data is JSON with '<' escaped, so none can inject markup.
+// Web config comes from Hosting's reserved /__/firebase/init.json, so no project's config is embedded.
 import { FIREBASE_CDN_VERSION } from '../web-config.js';
 import { isFunctionsEmulator } from './clients.js';
 
-/**
- * `macApp`: the sign-in is for the bridge's base URL, so the app becomes the owner's Mac app. `identityUrl`: a CIMD
- * client's published identity URL (its client_id), absent for a self-registered client.
- */
+/** `macApp`: a base-URL sign-in, which makes the app the Mac app. `identityUrl`: a CIMD client's client_id URL. */
 export type ConsentPageInput = { pending: string; clientName: string | undefined; redirectUri: string; macApp: boolean; identityUrl?: string };
 
-/** Sent with the page: the consent page must never be framed (clickjacking). */
+/** The consent page must never be framed (clickjacking). */
 export const CONSENT_PAGE_HEADERS = { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' } as const;
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -24,16 +17,14 @@ const LOOPBACK_HOST_NOTE = 'An app running on this computer.';
 const PUBLISHER_NOTE = "The app's identity is published on this site.";
 const MAC_APP_WARNING =
   '<p class="check mac-app" id="mac-app"><b>This app will act as your Mac app.</b> It can write, change and delete the copy of your messages the bridge keeps, and it receives the texts you send from other apps. Any other Mac app will be signed out.</p>';
-// What the page shows when the bridge refuses the sign-in (these statuses) or Google sign-in refuses a
-// non-owner account. The page's script reads it from its data, so this is the one place it is defined.
+// Shown when the bridge or Google refuses a non-owner account; the script reads it from its data, so it's defined once.
 const SIGN_IN_REFUSED = {
   statuses: [401, 403],
   state: 'err',
   prefix: 'Not approved.',
   message: "That Google account isn't this bridge's owner. Nothing was shared.",
 };
-// What the page shows when Google sign-in or the bridge (this error in its reply) refuses a disabled
-// account. Terminal: the button is hidden, since another try with the same account cannot succeed.
+// Terminal: the button is hidden, since another try with the same disabled account cannot succeed.
 const ACCOUNT_DISABLED = {
   error: 'account_disabled',
   state: 'err',
@@ -77,7 +68,6 @@ ${input.macApp ? MAC_APP_WARNING : ''}
 </body></html>`;
 }
 
-// The 'Published by' row for a client with a published identity: the host serving it, escaped.
 function publisherMarkup(host: string): string {
   return `<div class="row"><dt>Published by</dt><dd><code id="publisher">${escapeHtml(host)}</code><span class="note">${PUBLISHER_NOTE}</span></dd></div>\n`;
 }
@@ -93,9 +83,8 @@ function escapeHtml(value: string): string {
 
 const CDN = `https://www.gstatic.com/firebasejs/${FIREBASE_CDN_VERSION}`;
 
-// The page's one module script; it runs after `const data = {pending, authEmulator, refused, disabled}`. setState(state, prefix, message, buttonLabel):
-// a null buttonLabel hides the button and moves focus to the status (terminal states). The button uses
-// aria-disabled while busy so it keeps focus.
+// Runs after `const data = {...}`. A null buttonLabel in setState hides the button and focuses the status (terminal
+// states); the button uses aria-disabled while busy so it keeps focus.
 const SCRIPT = `
 import { initializeApp } from '${CDN}/firebase-app.js';
 import { connectAuthEmulator, getAuth, GoogleAuthProvider, signInWithPopup } from '${CDN}/firebase-auth.js';

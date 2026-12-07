@@ -1,24 +1,20 @@
-// The tray popover's Permissions panel, main side (F024): what the permissions check (permissions.ts) last saw, in every
-// app state (permissions are local, so there is no not-linked state). It publishes at start and on every change of the
-// check; the popover opening runs an explicit check, as does the page's Check Again. Its Open System Settings intent
-// takes only one of the three permission ids and opens that permission's fixed pane through the opener main gives it
-// (shell.openExternal); an unknown id or malformed input throws, so the controller answers INTENT_REFUSED, and opens
-// nothing. Nothing here logs.
+// The tray popover's Permissions panel, main side; permissions are local, so it has no not-linked state. Opening the
+// popover runs an explicit check. Open System Settings opens only a fixed pane for a known id; anything else throws,
+// so the controller refuses it. Nothing here logs.
 import { isRecord } from './bridge-list-feed.js';
 import { PERMISSION_IDS, SETTINGS_URLS, type PermissionCheck, type PermissionId, type PermissionView } from './permissions.js';
 import type { PopoverPanel } from './popover-window.js';
 
-/** The panel's IPC channels: its snapshot, and its intents (named again in popover-preload.cts's PANELS table). */
+/** Named again in popover-preload.cts's PANELS table. */
 export const PERMISSIONS_CHANNELS = { snapshot: 'permissions:snapshot', check: 'permissions:check', openSettings: 'permissions:open-settings' } as const;
-/** The panel's id in the popover's page (renderer/panels/permissions.js), which the menu's permission-lost line opens. */
+/** Must match the id renderer/panels/permissions.js registers; the menu's permission-lost line opens it. */
 export const PERMISSIONS_PANEL_ID = 'permissions';
-/** What the panel shows: when last checked (ISO; null before the first), whether a check runs, and each permission in order. */
+/** checkedAt is ISO, null before the first check. */
 export type PermissionsSnapshot = { state: 'loaded'; checkedAt: string | null; checking: boolean; permissions: PermissionView[] };
 
-// Every intent's one answer, once it is done.
 const DONE = { ok: true } as const;
 
-/** The Permissions panel on this check, opening System Settings' panes through `open`, for the popover's controller. */
+/** `open` is main's shell.openExternal. */
 export function permissionsPanel(check: Pick<PermissionCheck, 'view' | 'onChange' | 'check'>, open: (url: string) => void | Promise<void>): PopoverPanel {
   return {
     snapshotChannel: PERMISSIONS_CHANNELS.snapshot,
@@ -46,7 +42,7 @@ function permissionsSnapshot({ view }: Pick<PermissionCheck, 'view'>): Permissio
   return { state: 'loaded', checkedAt: checkedAt === undefined ? null : new Date(checkedAt).toISOString(), checking, permissions };
 }
 
-// The page's { id } (untrusted) as one of the three permissions; throws for anything else.
+// Untrusted page input: throws for anything but a known permission id.
 function permissionIdOf(input: unknown): PermissionId {
   const id = isRecord(input) ? input['id'] : undefined;
   if (!PERMISSION_IDS.includes(id as PermissionId)) throw new Error('not a permission');

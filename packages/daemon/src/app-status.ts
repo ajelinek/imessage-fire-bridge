@@ -4,12 +4,9 @@ import { NoStoredSessionError, UnreadableCredentialError } from './bridge-auth.j
 import { KeychainLockedError } from './keychain.js';
 import { ApiVersionMismatchError, BridgeRefusalError } from './link.js';
 
-// - signedOut: no usable bridge session; "Sign In…" registers again through the browser. reason 'bridgeEnded' means
-//   the bridge refused the session for good, and only then is the Keychain item deleted.
-// - keychainLocked: the Keychain read was refused; nothing reads the Keychain again until "Unlock Keychain…".
-// - networkDown / bridgeUnreachable: an outage (named by whether the Mac is online); the credential and any open link
-//   stay, and the session is retried until it succeeds.
-// - apiMismatch: the bridge refused the link for another API version; nothing is retried and the Keychain item stays.
+// The Keychain item is deleted only on signedOut 'bridgeEnded' (the bridge refused the session for good). keychainLocked
+// waits for "Unlock Keychain…"; networkDown/bridgeUnreachable keep the credential and retry until the session succeeds;
+// apiMismatch retries nothing.
 export type AppStatus =
   | { state: 'signedOut'; reason?: 'bridgeEnded' }
   | { state: 'signingIn' }

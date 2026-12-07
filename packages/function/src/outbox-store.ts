@@ -161,10 +161,9 @@ export function recordAttempt({ requestId, ...record }: RecordAttemptInput): Pro
 }
 
 /**
- * Recovers a claimed or sending request whose lease has ended. A claimed one goes back to queued with no attempt
- * counted: sending is marked before Messages is asked, so it was never sent. A sending one is settled by what the Mac
- * found in chat.db; no row means unconfirmed, never retried, since it may have gone out. The finding must be for the
- * current status, so a sending request is never failed by a finding made without looking in chat.db.
+ * Recovers a request whose lease has ended. A claimed one requeues with no attempt counted (sending is marked before
+ * Messages is asked). A sending one is settled by the Mac's chat.db finding, which must be for the current status;
+ * no row means unconfirmed and never retried, since it may have gone out.
  */
 export async function recoverSend({ requestId, status: madeFor, found }: RecoverInput): Promise<Recovered> {
   const cleanGuid = found?.error === false ? found.sentMessageGuid : undefined;

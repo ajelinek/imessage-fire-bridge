@@ -1,21 +1,6 @@
-// Runs the owner's captioner on one attachment file (F008, D01 "Understand an image without uploading it"): the file
-// stays on this Mac, read only by the captioner the owner chose. The Claude, Codex and OpenCode presets run their CLI
-// found on the captioner's search path (the app's PATH and the usual install folders; tests set their own) with an argv
-// and no shell, on a private copy of the file: `attachment` plus an allowed extension, in a fresh 0700 folder in the
-// temp folder that is the CLI's working folder and is removed once the run ends. Each CLI is locked to that one file
-// (no MCP servers, plugins, hooks, shell, web or write tools; OpenCode gets an empty config folder) and runs under
-// sandbox-exec denying the home folder's private folders; the file's own path and name reach it nowhere. A custom
-// command runs as `/bin/sh -c <command> captioner <path>`,
-// every {file} in it replaced first by $1 double-quoted in its own quoting (at the top level or inside one level of
-// single or double quotes), so there the path is one double-quoted argument, never part of the command's text; a {file}
-// inside $( ), backticks or $'...' is not protected (a known limitation, owner-accepted 2026-12-03). The captioner gets
-// the app's environment without DYLD_*, LD_*, NODE_OPTIONS and ELECTRON_*, with PATH the search path, no stdin, a
-// neutral working folder (for a custom command, the temp folder) and its own process group, which is killed whole when
-// the deadline passes or captioning stops (at once when it stopped before the run started), and for a preset once its
-// leader has exited. Exit 0 with output is the caption: trimmed, each run of whitespace made one space, cut to
-// MAX_CAPTION_LENGTH; anything else is none. A file not there yet (still
-// downloading) is waited for until the deadline. Nothing here logs: the caller logs only a run's outcome, exit code and
-// duration, never the path, the command or the output.
+// Runs the owner's chosen captioner on one attachment file, which never leaves this Mac. A preset's CLI runs sandboxed on a
+// private copy in a fresh 0700 temp folder, locked to that one file; a custom command gets the path only as a quoted $1.
+// Each run's process group is killed whole at the deadline. Nothing here logs; callers never log the path, command or output.
 import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -26,29 +11,21 @@ import { cutToLength, MAX_CAPTION_LENGTH } from '../../function/src/api-contract
 import type { Captioner, CaptioningChoice } from './captioning-setting.js';
 import { readJsonFile } from './json-file.js';
 
-/** Where the presets' CLIs are looked for (the default search path when omitted), and how often a missing file is checked. */
+/** Tests override the CLI search path and the missing-file poll interval. */
 export type CaptionerOptions = { searchPath?: readonly string[]; fileWaitPollMs?: number };
-/**
- * How a run ended: with a caption, or not: exited non-zero, printed nothing, ran past the deadline, its CLI not found,
- * printed more than the output cap, its file never appeared, or it could not be started.
- */
 export type CaptionOutcome = 'captioned' | 'exited' | 'empty' | 'timedOut' | 'notFound' | 'outputTooLong' | 'missingFile' | 'failed';
-/** One run: its caption (none unless captioned), how it ended, its exit code when it exited, and how long it took. */
+/** caption is set only when the outcome is captioned. */
 export type CaptionRun = { caption: string | undefined; outcome: CaptionOutcome; exitCode?: number; durationMs: number };
-/** A run's result before its duration is added. */
 type RunResult = Omit<CaptionRun, 'durationMs'>;
-/** What a run's process ended with: its exit code (null when killed), the output it printed, and whether it was cut. */
+/** code is null when the process was killed; overflowed means the output passed the cap. */
 type Exited = { code: number | null; output: string; overflowed: boolean };
-/** A captioner whose CLI runs on a private copy of the file. */
 type Preset = Exclude<Captioner, 'off' | 'custom'>;
-/** A preset and the CLI found for it. */
 type PresetCommand = { preset: Preset; cli: string };
-/** What a choice runs: the custom command's argv, or a preset's CLI. */
 type Command = { argv: string[] } | PresetCommand;
-/** Where a process runs: its working folder and environment, and whether its group is killed once its leader closed. */
+/** killOnClose kills the whole process group once its leader has closed. */
 type Place = { cwd: string; env: NodeJS.ProcessEnv; killOnClose?: boolean };
 
-// The folders the presets' CLIs are installed in, beyond the app's own PATH (a menu-bar app's PATH is the system's).
+// Install folders beyond the app's own PATH, which for a menu-bar app is only the system's.
 const INSTALL_FOLDERS = ['.local/bin', '/opt/homebrew/bin', '/usr/local/bin', 'Library/pnpm', '.bun/bin', '.npm-global/bin'];
 // The environment variables a captioner never gets: injected libraries and Node or Electron options.
 const STRIPPED_VARIABLES = /^(DYLD_|LD_|ELECTRON_)|^NODE_OPTIONS$/;
@@ -103,7 +80,6 @@ export async function runCaptioner(path: string, choice: CaptioningChoice, signa
   return { ...(await captionResult(file, choice, signal, options)), durationMs: Date.now() - startedAt };
 }
 
-// How captioning this file went: its CLI found (or the custom command), the file there, and the run's own result.
 async function captionResult(file: string, choice: CaptioningChoice, signal: AbortSignal, options: CaptionerOptions): Promise<RunResult> {
   const searchPath = options.searchPath ?? defaultSearchPath();
   const command = commandFor(file, choice, searchPath);
@@ -118,8 +94,7 @@ async function captionResult(file: string, choice: CaptioningChoice, signal: Abo
   }
 }
 
-// A run's result from how its process ended: past the deadline, over the output cap, killed or non-zero, empty, or its
-// output as the caption (trimmed, whitespace runs made one space, cut to the limit).
+// Only a clean exit with output yields a caption: trimmed, whitespace runs made one space, cut to the limit.
 function resultOf({ code, output, overflowed }: Exited, signal: AbortSignal): RunResult {
   if (signal.aborted) return none('timedOut');
   if (overflowed) return none('outputTooLong');
@@ -129,7 +104,6 @@ function resultOf({ code, output, overflowed }: Exited, signal: AbortSignal): Ru
   return caption === '' ? { ...none('empty'), exitCode: 0 } : { caption, outcome: 'captioned', exitCode: 0 };
 }
 
-// A result with no caption.
 function none(outcome: Exclude<CaptionOutcome, 'captioned'>): RunResult {
   return { caption: undefined, outcome };
 }
@@ -148,8 +122,7 @@ function commandFor(file: string, { captioner, customCommand }: CaptioningChoice
   return cli === undefined ? undefined : { preset: captioner, cli };
 }
 
-// Runs the preset's CLI under the sandbox on a private copy of the file (named attachment plus an allowed extension) in
-// a fresh 0700 folder of the temp folder, its working folder, which is removed once the run ends, however it ends.
+// The CLI never sees the file's real path or name: it gets a copy in a fresh 0700 temp folder, removed however the run ends.
 async function runPreset({ preset, cli }: PresetCommand, file: string, environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<Exited> {
   const dir = await mkdtemp(join(tmpdir(), 'caption-'));
   try {
@@ -165,8 +138,7 @@ async function runPreset({ preset, cli }: PresetCommand, file: string, environme
   }
 }
 
-// The preset's arguments for the copy with this name in this folder, each CLI locked to that one file, and the
-// variables it adds to the environment.
+// Each CLI is locked to reading that one file: no MCP servers, plugins, hooks, shell, web or write tools.
 function presetArguments(preset: Preset, dir: string, name: string): { args: string[]; env?: NodeJS.ProcessEnv } {
   if (preset === 'claude') {
     const locked = ['--safe-mode', '--restricted', '--strict-mcp-config', '--tools', 'Read', '--allowedTools', `Read(./${name})`, '--permission-mode', 'dontAsk'];
@@ -180,16 +152,15 @@ function presetArguments(preset: Preset, dir: string, name: string): { args: str
   return { args: ['run', '--standalone', '--archived', ...opencodeModel(), '--file', name, '--', PROMPT], env };
 }
 
-// The owner's OpenCode model as `--model <model>` (its run cannot see the owner's config, so it would use its own
-// default); none without one, or for one that would read as an option.
+// Passes the owner's OpenCode model explicitly, since the run cannot see the owner's config; never one that reads as an option.
 function opencodeModel(): string[] {
   const configHome = process.env['XDG_CONFIG_HOME'] ?? join(homedir(), '.config');
   const model = readJsonFile(join(configHome, 'opencode', 'opencode.json'))?.['model'];
   return typeof model === 'string' && /^[^-]/.test(model) ? ['--model', model] : [];
 }
 
-// The custom command with each {file} made $1, always double-quoted: read left to right, tracking the shell's quoting,
-// so the shell never splits, pattern-expands or leaves literal the path's own text, wherever the placeholder stands.
+// Makes each {file} a double-quoted $1, tracking the shell's quoting, so the path is never part of the command's text.
+// A {file} inside $( ), backticks or $'...' is not protected (a known, owner-accepted limitation).
 function withPathArgument(command: string): string {
   let quoting: Quoting = 'none';
   let written = '';
@@ -226,7 +197,7 @@ function isExecutable(path: string): boolean {
   }
 }
 
-// Whether the file is there, checked until it is or the signal aborts.
+// A file may still be downloading, so it is polled for until it appears or the signal aborts.
 async function fileAppeared(file: string, signal: AbortSignal, pollMs: number): Promise<boolean> {
   while (!existsSync(file)) {
     if (signal.aborted) return false;
@@ -276,7 +247,6 @@ function run([command, ...args]: string[], { cwd, env, killOnClose }: Place, sig
   });
 }
 
-// The app's environment without the stripped variables, with PATH the search path.
 function captionerEnvironment(searchPath: readonly string[]): NodeJS.ProcessEnv {
   const kept = Object.entries(process.env).filter(([name]) => !STRIPPED_VARIABLES.test(name));
   return { ...Object.fromEntries(kept), PATH: searchPath.join(delimiter) };

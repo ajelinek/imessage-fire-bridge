@@ -1,6 +1,5 @@
-// The `api` function: Express wiring for OAuth discovery, the authorization server, the MCP endpoint and the
-// Mac app's calls: the /firebase-token exchange and the tRPC router (/trpc).
-// Hosting rewrites the whole public domain here, so /.well-known/* sits at the domain root (D04 section 1).
+// The `api` function: Express wiring for OAuth discovery, the authorization server, the MCP endpoint and the Mac app's
+// calls (/firebase-token and /trpc). Hosting rewrites the whole public domain here, so /.well-known/* sits at the root.
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
 import { createOAuthMetadata, InvalidClientError, mcpAuthRouter, metadataHandler } from '@modelcontextprotocol/server-legacy/auth';
@@ -25,7 +24,7 @@ const publicUrl = defineString('PUBLIC_URL', { description: 'Public base URL (th
 const ownerUid = defineString('OWNER_UID', { description: "The bridge owner's Firebase UID: the only account that can sign in" });
 const accessTokenTtl = defineInt('ACCESS_TOKEN_TTL_SECONDS', { default: 3600 });
 const signingKey = defineSecret('OAUTH_SIGNING_KEY');
-// A sync call carries up to 200 messages, about 1 MiB of JSON (F005): a /trpc body over 1,200 KiB is refused.
+// A sync call carries up to 200 messages, about 1 MiB of JSON: a /trpc body over 1,200 KiB is refused.
 const TRPC_BODY_LIMIT_BYTES = 1_200 * 1_024;
 
 // Params and secrets only resolve at request time, so the app is built on the first request.
@@ -99,8 +98,8 @@ function noStore(_req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-// D02: the Mac app trades its access token for an owner-claim custom token for its token's UID, for its read-only
-// outbox listener; app and ver bind it to this Mac app's record (firestore.rules). One API version is shared.
+// The Mac app trades its access token for an owner-claim custom token for its read-only outbox listener; app and ver
+// bind it to this Mac app's record (firestore.rules).
 async function mintFirebaseToken(req: Request, res: Response): Promise<void> {
   if (!acceptsApiVersion(res, (req.body as { apiVersion?: unknown } | undefined)?.apiVersion)) return;
   const { uid, ver } = req.auth?.extra ?? {};
@@ -124,20 +123,18 @@ function trpcApiVersion(req: Request, res: Response, next: NextFunction): void {
   if (acceptsApiVersion(res, integerText(req.get(API_VERSION_HEADER)))) next();
 }
 
-// The procedures' context: the verified access token's owner UID and client (appBearer ran first, and admits only the
-// Mac app's token, F009).
+// appBearer ran first and admits only the Mac app's token, so every /trpc caller is the Mac app.
 function createContext({ req }: { req: Request }): Context {
   return contextOf(req.auth, { macApp: true });
 }
 
-// A header holding an integer, as that number; any other value is left as it is, for
-// acceptsApiVersion to refuse.
+// A header holding an integer, as that number; any other value is left as is, for acceptsApiVersion to refuse.
 function integerText(value: unknown): unknown {
   return typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : value;
 }
 
-// The Mac app and the bridge must share one API version (D04): a non-integer gets 400, another version 409 naming
-// the side to update and the bridge's version. Answers the refusal itself and returns false.
+// The Mac app and the bridge must share one API version: a non-integer gets 400, another version 409 naming the side to
+// update. Answers the refusal itself and returns false.
 function acceptsApiVersion(res: Response, apiVersion: unknown): boolean {
   if (typeof apiVersion !== 'number' || !Number.isInteger(apiVersion)) {
     res.status(400).json({ error: 'invalid_request', error_description: 'apiVersion must be an integer' });

@@ -1,27 +1,6 @@
-// Live message sync (F005), with no Electron in it: while the app is Linked, new chat.db rows go to the bridge's cloud
-// copy. Triggers: watches for chat.db and chat.db-wal changes (debounced), a safety poll, starting (becoming Linked)
-// and waking from sleep (a folder watch that failed at start is set again by a later pass, F007); while the Mac sleeps
-// the watch and poll are held. One pass runs at a time; a trigger during a
-// pass queues one more; a failed pass is retried after 5 seconds, doubling per failure in a row up to 5 minutes (a
-// confirmed call resets it), or at once on any earlier trigger. A call with no answer within the sync call timeout is
-// abandoned and fails as any call does, but a trigger during it makes it again at once. Each pass reads the rows after
-// the watermark in ROWID order, skips system rows, attached rows other than tapbacks, rows on no service it knows and
-// rows with a Messages ID or chat GUID the bridge refuses (F007) (the watermark passes them), stops before a message with no chat
-// link yet (retried later; skipped and counted after waiting 2 minutes) or (F008) before a new message whose
-// attachments are being captioned while captioning is on (caption-queue.ts: sent once its captions settle, within 2
-// minutes; never a history load's backlog row, which is sent with its attachments' metadata and no
-// caption, as every row is while captioning is off), and sends the rest with their chats (each
-// tapback as a reaction, F006), in chunks, one call at a time, each of at most 200 rows and a body of at most 1 MiB;
-// the watermark advances, and is saved, only once the bridge has confirmed a call. With no saved watermark for this
-// bridge, sync loads the whole history (F007, history-state.ts): the same passes from ROWID 0, where a row at or below
-// the load's target is not waited for; rows written meanwhile follow the backlog. The owner's reset (F007) runs at the
-// next pass's start: wipe calls (sync.wipe), one at a time, until the cloud copy is empty, then a fresh load. Before the
-// new rows, each pass checks whether chat.db moved backwards from the watermark (history-state.ts). After the new rows,
-// each pass sends the changes to rows at or below the watermark (F006, sync-changes.ts) in calls of their own; the
-// change cursor is saved with the watermark. Log lines carry counts, ROWIDs, durations and error classes only
-// (sync-log.ts): never text, handles, names, GUIDs or emoji; each pass logs one counts line, from its confirmed calls
-// only, so a retried chunk is never counted twice. F023: each pass's outcome, with its start time, goes to the sync's health (sync-health.ts:
-// the last confirmed pass, and a failure that persists past the sync error threshold), which the menu-bar status reads.
+// Live message sync (no Electron): while Linked, new chat.db rows and changes go to the bridge's cloud copy, one pass at
+// a time. The watermark advances and is saved only once the bridge confirms a call. Logs carry counts, ROWIDs, durations
+// and error classes only: never text, handles, names, GUIDs or emoji.
 import { watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_MESSAGES_PER_CALL } from '../../function/src/api-contract.js';
@@ -38,17 +17,12 @@ import { SYNC_ERROR_AFTER_MS, SyncHealth, type SyncHealthView } from './sync-hea
 import { addCounts, countsLine, pushedLine, rowsOf, trimmedCounts, unsentCounts, wipedLine, withheldCounts, type RowRange, type SyncCounts } from './sync-log.js';
 import { captionedAttachments, isLinked, isTapback, pushInput, reactionRow, sentRow, type ReactionRow, type SentRow } from './sync-payload.js';
 
-/** The system's sleep ('suspend') and wake ('resume') notices, as Electron's powerMonitor gives them. */
+/** The system's sleep and wake notices, as Electron's powerMonitor gives them. */
 export type PowerEvents = {
   on(event: 'suspend' | 'resume', listener: () => void): unknown;
   removeListener(event: 'suspend' | 'resume', listener: () => void): unknown;
 };
-/**
- * Where sync reads the Mac's Messages and Contacts and keeps its watermark; the safety poll's interval, the sync call
- * timeout, the wait for a chat link and (F008) for a message's captions, and the captioner's search path, which tests
- * set; the system's power notices (no sleep hold when omitted); and (F023) how long sync fails with no confirmed pass
- * before the status says so (a minute when omitted).
- */
+/** The timings and search path are for tests; with no `power`, sync never holds for sleep. */
 export type MessageSyncPaths = {
   messagesDir: string;
   contactsDir: string;
@@ -65,26 +39,19 @@ export type MessageSyncOptions = MessageSyncPaths & {
   /** The bridge the watermark belongs to. */
   bridgeUrl: URL;
   logger: Logger;
-  /** sync.pushMessages on the bridge; resolves once the bridge has stored the call, and is cancelled by the signal. */
+  /** sync.pushMessages; resolves once the bridge has stored the call. */
   push: (input: PushMessagesInput, signal: AbortSignal) => Promise<PushMessagesResult>;
-  /** sync.wipe on the bridge (F007); resolves once the bridge has deleted the call's documents, or is cancelled. */
+  /** sync.wipe; resolves once the bridge has deleted the call's documents. */
   wipe: (signal: AbortSignal) => Promise<WipeResult>;
-  /** Each change to the cloud-copy line the menu shows (F007). */
   onCloudCopy?: (view: CloudCopyView) => void;
-  /** The owner's captioning choice now (F008); captioning is off when omitted. */
+  /** Captioning is off when omitted. */
   captioning?: () => CaptioningChoice;
-  /** Each change to the sync's health (F023): its last confirmed pass, or whether it is failing. */
   onHealth?: () => void;
 };
-/**
- * What one chunk of rows read: the first and last ROWIDs it covers, whether more rows may follow, the call for its
- * messages and the rows of the messages it sends, and what it skipped, withheld or trimmed, counted once that call is
- * confirmed.
- */
+/** One chunk of rows read; its counts join the pass's only once its call is confirmed. */
 type Chunk = RowRange & { more: boolean; input: PushMessagesInput | undefined; sentMessages: SentRow[]; counts: SyncCounts };
-/** How a pass (or one of its calls) ended: confirmed, failed, or abandoned at the sync call timeout. */
+/** timedOut: abandoned at the sync call timeout. */
 type Outcome = 'confirmed' | 'failed' | 'timedOut';
-/** How a bridge call ended: confirmed, with its answer, or not. */
 type Called<T> = { outcome: 'confirmed'; answer: T } | { outcome: Exclude<Outcome, 'confirmed'> };
 
 const CHAT_DB = 'chat.db';
@@ -100,16 +67,12 @@ const CHAT_LINK_WAIT_MS = 2 * 60 * 1_000;
 
 export class MessageSync {
   private readonly contacts: ContactsBook;
-  // The change cursor, and the change states the bridge confirmed (F006).
   private readonly changes = new ChangeScan();
-  // The watermark (the last ROWID the bridge confirmed; unknown until chat.db could first be read), with any history
-  // load (F007), saved with the change cursor.
+  // The watermark (the last ROWID the bridge confirmed) and any history load, saved with the change cursor.
   private readonly history: HistoryState;
   // When each message after the watermark with no chat link yet was first read, by ROWID (memory only).
   private readonly unlinkedSince = new Map<number, number>();
-  // The captions the messages after the watermark wait for (F008, memory only).
   private readonly captions: CaptionQueue;
-  // The last confirmed pass and whether sync fails persistently (F023, memory only).
   private readonly syncHealth: SyncHealth;
   // The Messages folder's watch (under the folder's own name) and each watched file's.
   private readonly watchers = new Map<string, FSWatcher>();
@@ -120,7 +83,7 @@ export class MessageSync {
   private passing: Promise<void> | undefined;
   private queued = false;
   private stopped = false;
-  // The owner asked for a reset (F007): it runs at the next pass's start.
+  // A reset the owner asked for runs at the next pass's start.
   private resetAsked = false;
   // The counts of this pass's confirmed calls, logged as one line when it ends.
   private passCounts: SyncCounts = {};
@@ -149,24 +112,22 @@ export class MessageSync {
     this.syncHealth = new SyncHealth({ errorAfterMs: options.syncErrorAfterMs ?? SYNC_ERROR_AFTER_MS, onChange: () => options.onHealth?.() });
   }
 
-  /** The sync's health for the menu-bar status (F023): its last confirmed pass, and whether it is failing. */
   get health(): SyncHealthView {
     return this.syncHealth.view;
   }
 
-  /** What the menu's cloud-copy line shows (F007); undefined until the watermark is known. */
+  /** Undefined until the watermark is known. */
   get cloudCopy(): CloudCopyView | undefined {
     return this.history.view;
   }
 
-  /** Asks for a reset (F007): it runs at the next pass's start (at once, when no pass runs). */
+  /** Runs at the next pass's start (at once, when no pass runs). */
   reset(): void {
     this.resetAsked = true;
     this.trigger();
   }
 
-  /** Fixes where sync starts (at once, so a row written after this is sent), starts the watch and poll, and runs a
-   * pass. */
+  /** Fixes the watermark at once, so any row written after this is sent. */
   start(): void {
     const watermark = this.attempt('reading the sync watermark', () => this.startingWatermark());
     this.options.logger.info(`message sync started after ROWID ${watermark ?? '-'}`);
@@ -179,10 +140,7 @@ export class MessageSync {
     setImmediate(() => this.trigger());
   }
 
-  /**
-   * Stops the watch, the poll, the power notices, any captioning (F008) and any queued pass or retry, and waits for the
-   * pass in progress.
-   */
+  /** Cancels the call in progress and waits for its pass to settle. */
   async stop(): Promise<void> {
     this.stopped = true;
     this.stopping.abort();
@@ -197,8 +155,7 @@ export class MessageSync {
     await this.passing;
   }
 
-  /** Runs a pass now (in place of a pending retry), or once the pass in progress ends; nothing while stopped or
-   * asleep. */
+  /** Runs a pass now (in place of a pending retry), or once the pass in progress ends; nothing while stopped or asleep. */
   trigger(): void {
     if (this.stopped || this.suspended) return;
     clearTimeout(this.retryTimer);
@@ -209,9 +166,8 @@ export class MessageSync {
     this.passing = this.runPasses().finally(() => (this.passing = undefined));
   }
 
-  // A failed pass is logged and tried again from the watermark after the retry delay (a trigger queued during it does
-  // not cut the delay short), but a pass whose call was abandoned at the timeout runs again at once on a trigger queued
-  // meanwhile, so a hung call cannot hold up sync; the delay doubles either way. Each pass's outcome goes to the health.
+  // A failed pass retries after the backoff delay; a timed-out one reruns at once on a trigger queued meanwhile, so a
+  // hung call cannot hold up sync. The delay doubles either way.
   private async runPasses(): Promise<void> {
     do {
       this.queued = false;
@@ -227,7 +183,7 @@ export class MessageSync {
     } while (this.queued && !this.stopped && !this.suspended);
   }
 
-  // How the pass ended; a failure is logged, and so are its confirmed calls' counts (when any is nonzero).
+  // Logs one counts line per pass, from confirmed calls only, so a retried chunk is never counted twice.
   private async passOrLog(): Promise<Outcome> {
     this.passCounts = {};
     try {
@@ -241,9 +197,8 @@ export class MessageSync {
     }
   }
 
-  // A Messages folder watch that failed at start is set again (F007 Q7). A reset asked for runs first; then the
-  // moved-backwards check, the new rows, then the changes, unless the calls before did not all go through or sync
-  // stopped meanwhile.
+  // Order: re-set a failed folder watch, any reset, the moved-backwards check, new rows, then changes; each step runs
+  // only if the ones before were confirmed and sync is still running.
   private async pass(): Promise<Outcome> {
     this.ensureMessagesWatch();
     const reset = this.resetAsked ? await this.resetCopy() : 'confirmed';
@@ -253,9 +208,8 @@ export class MessageSync {
     return outcome !== 'confirmed' || this.stopped || this.suspended ? outcome : this.sendChanges();
   }
 
-  // The rows after the watermark, a chunk at a time; the watermark passes each chunk once its call is confirmed. With
-  // nothing left to send, a history load is done. A replayed backlog row's state is not taken as confirmed: the bridge
-  // does not rewrite a message it already holds, so the change scan still sends its changes.
+  // A replayed backlog row's state is not taken as confirmed: the bridge does not rewrite a message it already holds, so
+  // the change scan still sends its changes.
   private async sendNewRows(): Promise<Outcome> {
     for (;;) {
       const chunk = this.readChunk(this.currentWatermark());
@@ -271,8 +225,7 @@ export class MessageSync {
     }
   }
 
-  // The scan's calls, in order, each once the one before it is confirmed, and counted once it is; the cursor is saved
-  // when a call moves it.
+  // Calls run in order, each once the one before is confirmed; the cursor is saved when a call moves it.
   private async sendChanges(): Promise<Outcome> {
     const watermark = this.currentWatermark();
     for (let after = this.changes.start(); ; ) {
@@ -286,23 +239,19 @@ export class MessageSync {
     }
   }
 
-  // How the chunk's call (when it has one: then with the bridge's answer), or a change call, ended; once it is
-  // confirmed, its counts join the pass's.
+  // A chunk with no call counts as confirmed; its counts join the pass's once confirmed.
   private async sendChunk(chunk: RowRange & Pick<Chunk, 'input' | 'counts'>): Promise<Called<PushMessagesResult | undefined>> {
     const called = chunk.input ? await this.sendCall(chunk.input, chunk) : { outcome: 'confirmed' as const, answer: undefined };
     if (called.outcome === 'confirmed') addCounts(this.passCounts, chunk.counts);
     return called;
   }
 
-  // How the push call over this ROWID range ended; a confirmed one is logged with its ROWID range and counts (the
-  // bridge's dropped count among them), a failed one by its ROWID range.
   private sendCall(input: PushMessagesInput, range: RowRange): Promise<Called<PushMessagesResult>> {
     const line = (answer: PushMessagesResult, durationMs: number): string => pushedLine(range, input, answer, durationMs);
     return this.callBridge((signal) => this.options.push(input, signal), `message sync call for ${rowsOf(range)}`, line);
   }
 
-  // The owner's reset (F007): wipe until empty, then reload from ROWID 0; a failed wipe, stop or sleep just ends it
-  // (the saved prompt stays). chat.db is read before anything changes, so a failed read leaves the reset asked; rows
+  // Wipe until empty, then reload from ROWID 0. chat.db is read first, so a failed read leaves the reset asked; rows
   // written during the wipe are above the target and follow as live rows.
   private async resetCopy(): Promise<Outcome> {
     this.currentWatermark();
@@ -318,8 +267,7 @@ export class MessageSync {
     return 'confirmed';
   }
 
-  // Wipe calls, one at a time, until the bridge says the cloud copy is empty ('done'); else how the last one ended
-  // (confirmed when sync stopped or the Mac slept first).
+  // 'done' once the cloud copy is empty; 'confirmed' when sync stopped or the Mac slept first.
   private async wipeCopy(): Promise<Outcome | 'done'> {
     while (!this.stopped && !this.suspended) {
       const call = await this.callBridge((signal) => this.options.wipe(signal), 'message sync wipe call', wipedLine);
@@ -329,8 +277,7 @@ export class MessageSync {
     return 'confirmed';
   }
 
-  // How this bridge call ended: a confirmed one resets the retry delay and is logged with its line; a failed call is
-  // logged as this action, and an abandoned one (timed out or stopped) by why it was abandoned.
+  // A confirmed call resets the retry delay.
   private async callBridge<T>(call: (signal: AbortSignal) => Promise<T>, action: string, line: (answer: T, durationMs: number) => string): Promise<Called<T>> {
     const startedAt = Date.now();
     const timeout = AbortSignal.timeout(this.options.callTimeoutMs ?? CALL_TIMEOUT_MS);
@@ -349,35 +296,31 @@ export class MessageSync {
     return { outcome: 'confirmed', answer };
   }
 
-  // One retry after the delay, which doubles for the next failure in a row; none once stopped or asleep (waking
-  // triggers a pass anyway).
+  // None once stopped or asleep: waking triggers a pass anyway.
   private retryLater(): void {
     if (this.stopped || this.suspended) return;
     this.retryTimer = setTimeout(() => this.trigger(), this.retryMs);
     this.backOff();
   }
 
-  // Doubles the retry delay, up to its cap.
   private backOff(): void {
     this.retryMs = Math.min(this.retryMs * 2, MAX_RETRY_MS);
   }
 
-  // The watermark, read (with the change cursor) when sync could not read it at start.
+  // Read now when sync could not read it at start.
   private currentWatermark(): number {
     return this.history.watermark ?? this.startingWatermark();
   }
 
-  // The bridge confirmed the chunk's rows (by its call, when it had one): the watermark passes them, saved, and their
-  // chat-link waits and (F008) captions are forgotten.
+  // Also forgets the passed rows' chat-link waits and captions.
   private advanceWatermark({ lastRowid }: Chunk): void {
     this.history.advance(lastRowid);
     for (const unlinked of this.unlinkedSince.keys()) if (unlinked <= lastRowid) this.unlinkedSince.delete(unlinked);
     this.captions.forgetThrough(lastRowid);
   }
 
-  // The rows after the watermark, with their messages' attachments (F008), up to the first row that holds back the rows
-  // after it (retried on a later pass): never one in a history load's backlog. A message with no chat link yet past its
-  // wait, or in the backlog, is read with them, and skipped.
+  // Stops before the first row that holds back the rest (retried later), never a history load's backlog row. An unlinked
+  // message past its wait, or in the backlog, is read and skipped.
   private readChunk(watermark: number): Chunk | undefined {
     return this.withChatDb((chatDb) => {
       const read = chatDb.rowsAfter(watermark, MAX_MESSAGES_PER_CALL);
@@ -388,28 +331,25 @@ export class MessageSync {
     });
   }
 
-  // Whether this row holds back the rows after it: a message with no chat link yet still within its wait, or (F008) a
-  // linked one whose attachments are being captioned.
+  // An unlinked message still within its wait, or a linked one whose attachments are being captioned.
   private holdsBack(row: ChatDbRow, attachments: ChatDbAttachment[]): boolean {
     if (isUnlinked(row)) return this.awaitingChatLink(row.rowid);
     return isMessageRow(row) && isLinked(row) && this.captions.holds(row.rowid, captionedAttachments(row, attachments));
   }
 
-  // The scan's next call after this position.
   private readChanges(watermark: number, after: ChangePosition): ChangeCall | undefined {
     return this.withChatDb((chatDb) => this.changes.next(chatDb, watermark, after));
   }
 
-  // Whether this message with no chat link yet is still within its wait, counted from when it was first read.
+  // The wait counts from when the message was first read.
   private awaitingChatLink(rowid: number): boolean {
     const since = this.unlinkedSince.get(rowid) ?? Date.now();
     this.unlinkedSince.set(rowid, since);
     return Date.now() - since < (this.options.chatLinkWaitMs ?? CHAT_LINK_WAIT_MS);
   }
 
-  // The chunk of these rows (more when rows may follow them) and the call for their messages, with their attachments
-  // and any captions made for them (F008), and their tapbacks' reactions, in ROWID order. A call cut short at the body
-  // limit covers the rows up to its last item; the rest are read next.
+  // Messages and reactions in ROWID order. A call cut short at the body limit covers the rows up to its last item; the
+  // rest are read next.
   private chunk(rows: ChatDbRow[], more: boolean, chatDb: ChatDb, attachments: Map<number, ChatDbAttachment[]>): Chunk | undefined {
     const first = rows[0];
     const last = rows.at(-1);
@@ -437,8 +377,8 @@ export class MessageSync {
     return { ...range, more: cut || more, input, sentMessages, counts };
   }
 
-  // The saved watermark and change cursor for this bridge; or else chat.db's newest change time (now when none has
-  // changed) and a fresh load up to chat.db's highest ROWID, saved at once.
+  // The saved watermark and change cursor for this bridge; with none saved, a fresh history load up to chat.db's
+  // highest ROWID, saved at once.
   private startingWatermark(): number {
     const saved = this.history.saved();
     if (saved !== undefined) {
@@ -452,15 +392,13 @@ export class MessageSync {
     });
   }
 
-  // Watches the Messages folder unless it is watched already (or sync stopped): at start, and again on a later pass
-  // when that failed (F007 Q7); a failure is logged.
+  // Called at start and on every pass, so a watch that failed is set again later.
   private ensureMessagesWatch(): void {
     if (!this.stopped && !this.watchers.has(this.options.messagesDir)) this.attempt('watching the Messages folder', () => this.watchMessages());
   }
 
-  // The folder's watch (FSEvents) sees chat.db and its WAL created or replaced, but not written in place while held
-  // open, as Messages holds them; a watch on each file (kqueue) sees every write, and is set again when the file is
-  // created or replaced.
+  // The folder watch (FSEvents) misses in-place writes to files Messages holds open; a per-file watch (kqueue) sees
+  // them, and is set again when the folder watch sees the file created or replaced.
   private watchMessages(): void {
     const { messagesDir } = this.options;
     const folder = watch(messagesDir, (_event, file) => {
@@ -492,8 +430,7 @@ export class MessageSync {
     this.debounceTimer = setTimeout(() => this.trigger(), DEBOUNCE_MS);
   }
 
-  // A start step that fails is logged; the safety poll and later passes carry on without it (a later pass sets a failed
-  // folder watch again).
+  // A failed start step is logged; the safety poll and later passes carry on without it.
   private attempt<T>(action: string, step: () => T): T | undefined {
     try {
       return step();
@@ -503,7 +440,6 @@ export class MessageSync {
     }
   }
 
-  // Reads chat.db, closing it however the read ends.
   private withChatDb<T>(read: (chatDb: ChatDb) => T): T {
     const chatDb = new ChatDb(join(this.options.messagesDir, CHAT_DB));
     try {
@@ -524,22 +460,20 @@ function isUnlinked(row: ChatDbRow): boolean {
   return isMessageRow(row) && row.chatGuid === null;
 }
 
-// The call's outcome, or the timeout's reason once it passes, wherever the call is waiting (a session renewal takes no
-// signal), so a hung call holds up the pass, and stop(), no longer than the timeout. Stopping only cancels the call:
-// the pass waits for it to settle, so two passes never overlap.
+// Rejects at the timeout even where the call ignores its signal (a session renewal), so a hung call holds up a pass no
+// longer than that. Stopping only cancels the call: the pass waits for it to settle, so two passes never overlap.
 function settledOrAbandoned<T>(call: Promise<T>, timeout: AbortSignal): Promise<T> {
   const abandoned = new Promise<never>((_resolve, reject) => timeout.addEventListener('abort', () => reject(timeout.reason as Error), { once: true }));
   return Promise.race([call, abandoned]);
 }
 
-// What ended a failed call: the bridge's refusal when it answered one, or else why the call was abandoned (its signal's
-// reason: a TimeoutError, or stopping), or else the error itself.
+// The bridge's refusal when it answered one, else the abort reason (timeout or stop), else the error itself.
 function callFailure(error: unknown, signal: AbortSignal): unknown {
   return signal.aborted && !isRefusal(error) ? (signal.reason as unknown) : error;
 }
 
-// Bridge refusals name only a path, a status or API versions; any other error (node:sqlite's can quote row data) only
-// its class.
+// Privacy: bridge refusals name only a path, a status or API versions; any other error (node:sqlite's can quote row
+// data) only its class.
 function syncFailureLine(error: unknown, action = 'message sync'): string {
   if (isRefusal(error)) return failureLine(action, error);
   const code = (error as { code?: unknown } | undefined)?.code;

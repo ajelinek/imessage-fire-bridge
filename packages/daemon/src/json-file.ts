@@ -1,5 +1,4 @@
-// The app's small JSON files in its data folder (F007, split from history-state.ts): the watermark file and (F008) the
-// captioning file are each read whole, and written whole to a temporary file renamed
+// The app's small JSON files in its data folder, each read whole and written whole through a temporary file renamed
 // over it, so a crash mid-write leaves the old file.
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -13,17 +12,13 @@ export function readJsonFile(path: string): Record<string, unknown> | undefined 
   }
 }
 
-/**
- * Writes these fields as the file's JSON, through a temporary file renamed over it, created with this mode when given
- * (F008: 0600 for a file only the owner may read).
- */
+/** Creates the file with `mode` when given (e.g. 0600 for a file only the owner may read). */
 export function writeJsonFile(path: string, fields: Record<string, unknown>, mode?: number): void {
   rmSync(`${path}.tmp`, { force: true });
   writeFileSync(`${path}.tmp`, JSON.stringify(fields), mode === undefined ? undefined : { mode });
   renameSync(`${path}.tmp`, path);
 }
 
-/** This JSON field's value when it is a safe integer; undefined otherwise. */
 export function safeInteger(value: unknown): number | undefined {
   return Number.isSafeInteger(value) ? (value as number) : undefined;
 }

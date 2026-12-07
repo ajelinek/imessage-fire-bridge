@@ -1,29 +1,22 @@
-// The Captioning window's main-side controller (F008; the app's first window, D05 §1, §3, §6), with no Electron in it:
-// main.ts gives it the real BrowserWindow (through createWindow) and ipcMain, tests give it stand-ins. One window at a
-// time: choosing "Attachment Captioning…" while it is open focuses it. Once its page has loaded, main replays the saved
-// choice to it (the snapshot: the captioner and the custom command), so a reopened window shows what was saved. Its
-// Save is checked here, never trusted from the renderer: only the window's own page may save, and the setting checks
-// every field (captioning-setting.ts) before it saves at once; the answer is "Saved" or the reason it was not, for the
-// window's status line. The channels are named here and, again, in the preload (captioning-preload.cts), which a
-// sandbox lets require no module of the app's. Nothing here logs.
+// The Captioning window's main-side controller, Electron-free so tests can pass stand-ins. One window at a time. A save
+// is never trusted from the renderer: only the window's own page may save, and the setting checks every field.
+// The channels are named again in captioning-preload.cts, which the sandbox keeps from importing this. Nothing here logs.
 import { CAPTIONING_OFF, MAX_CUSTOM_COMMAND_LENGTH, type CaptioningSetting, type ChoiceRefusal } from './captioning-setting.js';
 import type { PopoverIpc, PopoverWindowView } from './popover-window.js';
 
-/** The IPC channels: main sends the snapshot on one, and answers the renderer's save on the other. */
 export const CAPTIONING_CHANNELS = { snapshot: 'captioning:snapshot', save: 'captioning:save' } as const;
-/** What the window shows: the saved captioner, and the saved custom command ('' for none). */
+/** The saved choice the window shows; customCommand is '' for none. */
 export type CaptioningSnapshot = { captioner: CaptioningSetting['choice']['captioner']; customCommand: string };
-/** The answer to a save: whether it was saved, and the window's status line. */
+/** message is the window's status line. */
 export type SaveAnswer = { saved: boolean; message: string };
-/** The window, as main.ts makes it from a BrowserWindow: the popover's window seam, focused rather than shown, and sent only the snapshot. */
+/** The popover's window seam, focused rather than shown, and sent only the snapshot. */
 export type CaptioningWindowView = Omit<PopoverWindowView, 'show' | 'send'> & { send(channel: string, snapshot: CaptioningSnapshot): void; focus(): void };
-/** ipcMain, as the controller uses it: the same seam as the popover's. */
 export type CaptioningIpc = PopoverIpc;
-/** The setting the window saves to (none without message sync), how a window is made, and ipcMain. */
+/** setting is undefined without message sync. */
 export type CaptioningWindowOptions = { setting: () => CaptioningSetting | undefined; createWindow: () => CaptioningWindowView; ipc: CaptioningIpc };
 
 const SAVED: SaveAnswer = { saved: true, message: 'Saved' };
-// The status line for a save main refuses: from another sender, with no setting to save to, or not written.
+// For a save from another sender, with no setting to save to, or that failed to write.
 const NOT_SAVED: SaveAnswer = { saved: false, message: 'Couldn’t save. Close this window and try again.' };
 const REFUSALS: Readonly<Record<ChoiceRefusal, string>> = {
   unknownCaptioner: 'Choose a captioner.',
@@ -53,8 +46,7 @@ export class CaptioningWindow {
     });
   }
 
-  // A save from the open window's page, checked and saved by the setting; any other, and one the setting could not
-  // write, is refused.
+  // Only the open window's own page may save.
   private save(sender: unknown, input: unknown): SaveAnswer {
     const setting = this.options.setting();
     if (setting === undefined || this.view?.isFrom(sender) !== true) return NOT_SAVED;

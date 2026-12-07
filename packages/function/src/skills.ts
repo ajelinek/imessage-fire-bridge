@@ -1,6 +1,6 @@
-// F022: the bridge's skills (the MCP Skills extension, SEP-2640): the SKILL.md files in the package's skills folder,
-// shipped with the function (package.json `files`), so a redeploy updates them. Each one's `## Rule` paragraph is the
-// only copy of its rule: the tool descriptions (mcp.ts) state it from here, for clients without skills support.
+// The bridge's skills (the MCP Skills extension, SEP-2640): SKILL.md files shipped with the function, so a redeploy
+// updates them. Each one's `## Rule` paragraph is the only copy of its rule; tool descriptions (mcp.ts) quote it from
+// here for clients without skills support.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';

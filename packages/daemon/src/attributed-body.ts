@@ -1,8 +1,5 @@
-// The text inside a message's attributedBody blob (a typedstream-archived NSAttributedString), for rows whose text
-// column is NULL. A port of the iphone plugin's decoder (skills/imessage/references/attributed-body.md): the string
-// run follows the 0x01 0x2B marker, or failing that a length prefix shortly after the "NSString" class name; its
-// length is one byte below 0x80, 0x81 + uint16 LE, or 0x82 + uint32 LE; its bytes are UTF-8, kept exactly (no trim).
-// It reads only the common single-string case, never throws and never logs: anything else is null.
+// Decodes the text in a message's attributedBody blob (a typedstream NSAttributedString) for rows whose text column is
+// NULL; a port of the iphone plugin's decoder. Reads only the single-string case, kept byte-exact; never throws or logs.
 
 const MIN_BLOB_BYTES = 20;
 const TYPEDSTREAM_MAGIC = [0x04, 0x0b] as const;
@@ -11,6 +8,7 @@ const NSSTRING = Buffer.from('NSString');
 // The fallback looks for a length prefix this many bytes past "NSString", for a run shorter than the cap.
 const FALLBACK_WINDOW_BYTES = 50;
 const FALLBACK_MAX_RUN_BYTES = 100_000;
+// A length is one byte below 0x80, 0x81 + uint16 LE, or 0x82 + uint32 LE.
 const ONE_BYTE_LENGTH_BELOW = 0x80;
 const TWO_BYTE_LENGTH = 0x81;
 const FOUR_BYTE_LENGTH = 0x82;

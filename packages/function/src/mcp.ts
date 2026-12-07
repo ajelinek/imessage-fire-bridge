@@ -1,22 +1,6 @@
-// Stateless MCP endpoint (protocol 2026-07-28, with the SDK's stateless 2025-11-25 fallback).
-// Each request gets a fresh server from the factory (scale-to-zero friendly). responseMode 'json' applies to
-// 2026-07-28 exchanges; stateless 2025-11-25 replies are a one-message event stream that then closes.
-// F002 serves the identity tool. F009 adds the read tools, list_chats and read_thread: thin adapters (D04) that call the
-// tRPC read procedures (router.ts) as the signed-in client, and mark every result with the trust notice. A tool's bad
-// input or a procedure's refusal is a tool error (isError) that quotes none of the input. F010 adds the search tools,
-// search_messages and search_chats, the same way. F011 adds messages_since: the messages stored since an opaque cursor.
-// F012 adds send_text and send_status: an agent queues a text (the Mac app sends it) and checks it, through the outbox
-// procedures; nothing here claims or finishes a send, which only the Mac app does. F016: send_text schedules a text with
-// an optional sendAt (a local time, in the owner's zone unless it names one), and send_status shows when it goes. F017
-// adds list_pending_sends, edit_send and cancel_send: an agent reviews the open requests (with their text), edits one
-// while it is scheduled or queued, and cancels one while it is scheduled, queued or retry_wait; a refusal is a normal
-// result (changed: false, with a reason and a message), not a tool error. F021 adds list_send_history: an agent reads
-// every send request, newest first, with its attempts (no bodies), its text and the app that requested it. F018 adds
-// list_trusted_people, a read tool: the owner's trusted people, which only the Mac app changes (no tool writes the list,
-// and the router refuses any agent's write); every message the read tools return carries its trust. F019 adds
-// sending_paused: an agent sees whether the owner has paused every send (and since when); no tool changes it, which only
-// the owner's Mac app does. F022 serves the bridge's skills (skills.ts) on every server, and the tools a skill's rule
-// governs state that rule from it.
+// Stateless MCP endpoint (protocol 2026-07-28, with the SDK's stateless 2025-11-25 fallback): a fresh server per request.
+// Tools are thin adapters calling the tRPC procedures as the signed-in client, never as the Mac app, so no tool claims a
+// send, pauses sending or changes the trusted list. Results carry the trust notice; a tool error quotes none of the input.
 import { randomUUID } from 'node:crypto';
 import {
   createMcpHandler,
@@ -70,11 +54,11 @@ const CHANGES_A_SEND: ToolAnnotations = { readOnlyHint: false, destructiveHint: 
 const UNTRUSTED_BASIS =
   "Refused: askedBy must cite a message from a trusted person (a stored message, not a one-time code, whose sender is on the owner's trusted list). " +
   'Nothing was queued. Show the owner the recipient and the exact text, wait for their OK in this conversation, then send with askedBy {"kind":"owner"}.';
-// What send_text and list_pending_sends say of a pause (F019).
+// What send_text and list_pending_sends say of a pause.
 const WHILE_PAUSED =
   'While the owner has paused sending, requests are still accepted and wait (queued or scheduled), and nothing is sent until the owner resumes; check sending_paused.';
 
-// The read tools (F009-F011): each read-only, calling its read procedure.
+// The read tools: each read-only, calling its read procedure.
 const READ_TOOLS: ((server: McpServer) => void)[] = [
   toolOf(
     'list_chats',
@@ -155,7 +139,7 @@ const READ_TOOLS: ((server: McpServer) => void)[] = [
   ),
 ];
 
-// The send tools (F012): queue a text, safe to retry under the same requestId, and check it.
+// The send tools, over the outbox procedures; a retry under the same requestId never sends twice.
 const SEND_TOOLS: ((server: McpServer) => void)[] = [
   toolOf(
     'send_text',
@@ -344,9 +328,8 @@ async function runTool(tool: string, ctx: ServerContext, call: (caller: Caller) 
   }
 }
 
-// A tool's registration: read-only and failing as a read unless told otherwise, its input checked against its schema,
-// calling its procedure as the signed-in client (runTool). The SDK types a tool's callback by its schema only once the
-// schema is concrete.
+// A tool's registration: read-only and failing as a read unless told otherwise. The SDK types a tool's callback by its
+// schema only once the schema is concrete, hence the cast.
 function toolOf<Schema extends StandardSchemaWithJSON>(
   name: string,
   config: { title: string; description: string; inputSchema: Schema },

@@ -1,17 +1,6 @@
-// The function as its own OAuth 2.1 authorization server (D02 "OAuth facade"), built on
-// @modelcontextprotocol/server-legacy/auth (v2 has no authorization-server helpers).
-// Codes and tokens are HS256 JWTs signed with OAUTH_SIGNING_KEY (Secret Manager). Clients (DCR
-// registrations and CIMD published identities) are kept by oauth/clients.ts.
-// The owner is pinned (OWNER_UID): only that user's Google sign-in gets a code, and a refresh or access token for any
-// other UID is refused. Refresh re-checks that the owner still exists and isn't disabled, so deleting or disabling the
-// account cuts every client off within one access-token TTL.
-// Revoking a connected app (F004) bumps its record's tokenVersion: every code, access and refresh token carries the
-// version it was issued under, and each use reads the record, so a revoked app is cut off at once. Only a fresh
-// consent-page sign-in, whose code carries the current version, brings it back.
-// F009 closes D04 advisory A4: only one client, the Mac app, holds base-URL access. A code exchange for the base-URL
-// audience designates its client the Mac app (macApp on its record, named by the oauthMeta/macApp pointer) and clears the
-// previous Mac app's, in the same transaction, so the latest Mac-app sign-in wins; a base-URL token or refresh of any other client is refused, read from
-// the same record read as the version check. A /mcp sign-in neither sets nor clears macApp.
+// The function as its own OAuth 2.1 authorization server; codes and tokens are HS256 JWTs signed with OAUTH_SIGNING_KEY.
+// Only the pinned owner's Google sign-in gets a code; every token carries its client record's tokenVersion, so a revoke
+// cuts an app off at once. Only the latest Mac-app sign-in holds base-URL access.
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { errors as joseErrors, jwtVerify, SignJWT, type JWTPayload } from 'jose';
@@ -39,19 +28,18 @@ export type OAuthConfig = {
 type TokenType = 'req' | 'code' | 'at' | 'rt';
 type Claims = JWTPayload & { typ: TokenType; cid: string };
 type PendingRequest = Claims & { ru: string; cc: string; st?: string; res: string };
-// `ver`: the client record's tokenVersion a code, access or refresh token was issued under (verify() requires it).
+// `ver`: the client record's tokenVersion at issue (verify() requires it).
 type CodeClaims = PendingRequest & { sub: string; jti: string; exp: number; ver: number };
 type TokenClaims = Claims & { sub: string; aud: string; exp: number; ver: number };
 
 const CODE_TTL_SECONDS = 5 * 60;
 const PENDING_TTL_SECONDS = 10 * 60;
-/** A refresh token's lifetime: an app unused for this long is signed out, and leaves the connected-apps list. */
+/** An app unused for this long is signed out and leaves the connected-apps list. */
 export const REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
-// A used code's marker outlives the code by this long under the `expireAt` TTL policy
-// (scripts/deploy-policies.mjs) that also deletes unused self-registrations (oauth/clients.ts).
+// A used code's marker outlives the code by this long before the `expireAt` TTL policy deletes it.
 const MARKER_GRACE_SECONDS = 60;
 const ALG = 'HS256';
-// The version of a record that has no tokenVersion (never revoked).
+// A record with no tokenVersion was never revoked.
 const FIRST_TOKEN_VERSION = 1;
 const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 const NOT_MAC_APP_DESCRIPTION = 'This app is not your Mac app. Sign in again from the Mac app.';
@@ -59,7 +47,7 @@ const NOT_OWNER_DESCRIPTION = "This token is not for the bridge's owner.";
 // The only sign-in that approves a client: the owner's Google account (never the Mac app's custom-token session).
 const OWNER_SIGN_IN_PROVIDER = 'google.com';
 
-/** The tokenVersion a client's record is at: a token issued under any other is refused. */
+/** A token issued under any other version is refused. */
 export function tokenVersionOf(record: DocumentSnapshot): number {
   const version = record.get('tokenVersion') as unknown;
   return typeof version === 'number' ? version : FIRST_TOKEN_VERSION;
@@ -131,7 +119,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       return;
     }
     const { typ: _typ, iat: _iat, exp: _exp, iss: _iss, jti: _jti, ...request } = pending;
-    // The code carries the client's current version (a first CIMD sign-in has no record yet), so a revoke before its exchange refuses it.
+    // The code carries the client's current version, so a revoke before its exchange refuses it.
     const ver = tokenVersionOf(await clientRef(this.db, pending.cid).get());
     const code = await this.sign({ ...request, typ: 'code', sub: uid, jti: randomUUID(), ver }, CODE_TTL_SECONDS);
     console.log(`oauth code issued: client=${pending.cid}`);
@@ -150,13 +138,8 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     const code = await this.verifyCode(client, authorizationCode);
     if (redirectUri !== undefined && redirectUri !== code.ru) throw new InvalidGrantError('redirect_uri does not match');
     if (resource !== undefined && this.checkResource(resource.href) !== code.res) throw new InvalidGrantError('resource does not match');
-    // Single use: the code's jti is claimed once. D02 says codes are not stored; this one write per
-    // sign-in is the cheapest way to meet OAuth 2.1's single-use rule on a stateless function.
-    // The same transaction keeps the now-approved client (approvedClientRecord): a used registration no longer
-    // expires, a CIMD client is first recorded, and a revoked one is signed in again. A merge, so it is idempotent.
-    // A client past expireAt that TTL hasn't deleted yet still works.
-    // A code issued before a revoke is refused; a missing record (a first CIMD sign-in) is at the first version.
-    // A base-URL code makes its client the Mac app, and the previous Mac app no longer one (A4).
+    // Single use: one marker write per code meets OAuth 2.1's single-use rule on a stateless function. The same
+    // transaction refuses a code issued before a revoke, approves the client, and for a base-URL code makes it the Mac app.
     const version = code.ver;
     const macApp = this.isBaseUrl(code.res);
     try {
@@ -170,8 +153,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
         transaction.set(record.ref, this.clientsStore.approvedClientRecord(client, version, macApp), { merge: true });
       });
     } catch (error) {
-      // Only the marker's create conflict means a replay; a stale code's refusal and any backend failure pass through
-      // (the SDK answers server_error for the latter, which is logged here).
+      // Only the marker's create conflict means a replay; other failures pass through (backend ones logged here).
       const errorCode = codeOf(error);
       if (errorCode === GrpcStatus.ALREADY_EXISTS) throw new InvalidGrantError('Authorization code already used');
       if (!(error instanceof InvalidGrantError)) console.warn(`oauth code exchange failed: client=${client.client_id} (${errorCode ?? 'error'})`);
@@ -192,8 +174,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     const refusal = await this.refusalOf(claims);
     if (refusal !== undefined) throw new InvalidGrantError(refusal);
     if (!(await this.userIsActive(claims.sub))) throw new InvalidGrantError('User no longer exists or is disabled');
-    // A refresh keeps the audience the sign-in was for, like the code exchange: a connector (/mcp) token
-    // must never become a base-URL token, the one /firebase-token accepts.
+    // A connector (/mcp) token must never become a base-URL token, the one /firebase-token accepts.
     if (resource !== undefined && this.checkResource(resource.href) !== claims.aud) throw new InvalidGrantError('resource does not match');
     await this.recordLastUse(client.client_id);
     console.log(`oauth token issued (refresh): client=${client.client_id}`);
@@ -215,9 +196,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     return { token, clientId: claims.cid, scopes: [], expiresAt: claims.exp, resource: new URL(claims.aud), extra: { uid: claims.sub, ver: claims.ver } };
   }
 
-  // Why a token with these claims is refused: it is for another user than the owner, or, from one read of its client's
-  // record, the record is gone or at another version than the token's, or the token is for the base URL and the client
-  // is not the Mac app. Undefined when it is accepted.
+  // Refuses a token not for the owner, whose record is gone or at another version, or a base-URL token not the Mac app's.
   private async refusalOf(claims: TokenClaims): Promise<string | undefined> {
     if (claims.sub !== this.config.ownerUid) return NOT_OWNER_DESCRIPTION;
     const record = await clientRef(this.db, claims.cid).get();
@@ -226,9 +205,7 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     return undefined;
   }
 
-  // The record of the Mac app this sign-in replaces, read in this transaction through the oauthMeta/macApp pointer (read
-  // first, so a concurrent designation makes one of the two retry). Undefined when there is none yet (no pointer), it is
-  // this client already, or its record is gone.
+  // The pointer is read first, so a concurrent designation makes one of the two transactions retry.
   private async previousMacApp(transaction: Transaction, recordRef: DocumentReference): Promise<DocumentReference | undefined> {
     const recordId: unknown = (await transaction.get(macAppPointerRef(this.db))).get('recordId');
     if (typeof recordId !== 'string' || recordId === recordRef.id) return undefined;
@@ -236,14 +213,12 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
     return previous.exists ? previous.ref : undefined;
   }
 
-  // Writes of a Mac-app designation (after every read): the previous Mac app loses macApp and the pointer names this
-  // record. This record's own macApp is set by approvedClientRecord.
+  // Runs after every read. This record's own macApp is set by approvedClientRecord.
   private designateMacApp(transaction: Transaction, recordRef: DocumentReference, previousMacApp: DocumentReference | undefined): void {
     if (previousMacApp !== undefined) transaction.update(previousMacApp, { macApp: FieldValue.delete() });
     transaction.set(macAppPointerRef(this.db), { recordId: recordRef.id, designatedAt: FieldValue.serverTimestamp() });
   }
 
-  // Whether this audience is the bridge's base URL (the Mac app's), not the /mcp resource.
   private isBaseUrl(audience: string): boolean {
     return this.baseUrlAudiences.includes(audience);
   }
@@ -309,14 +284,13 @@ export class BridgeOAuthProvider implements OAuthServerProvider {
       ...(typ === 'at' || typ === 'rt' ? { audience: this.audiences } : {}),
     });
     if (payload['typ'] !== typ) throw new Error(`expected ${typ} token`);
-    // Every code, access and refresh token carries its record's version; one without it predates F004 (or is forged)
-    // and is refused.
+    // A code or token without a version predates revocation support (or is forged) and is refused.
     if (typ !== 'req' && typeof payload['ver'] !== 'number') throw new Error(`${typ} token has no version`);
     return payload as T;
   }
 }
 
-// The gRPC or Node error code a failure carries, for the logs (never its message, which may quote data).
+// For the logs: the error code only, never the message, which may quote data.
 function codeOf(error: unknown): unknown {
   return (error as { code?: unknown }).code;
 }

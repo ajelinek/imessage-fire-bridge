@@ -1,21 +1,15 @@
-// The live sync's health for the menu-bar status (F023), split from sync.ts, which reports each pass's outcome here:
-// when sync last confirmed a pass (its end; a pass with nothing to send counts), and whether sync is failing
-// persistently: a run of failed passes with no confirmed one for the threshold (a minute; tests shorten it), counted from
-// the start of the run's first failed pass. A timer raises it at that mark, and a failure that lands past it raises it at
-// once; the next confirmed pass clears it. While the Mac sleeps the run is forgotten and the timer cleared, so counting
-// restarts with the first failure of a pass begun after waking (a pass in flight across the sleep that fails is ignored).
-// Each change of either value reaches onChange. Nothing here logs.
+// Live sync health for the menu-bar status: when a pass was last confirmed, and whether sync is failing persistently
+// (failed passes with none confirmed for the threshold, counted from the run's first failed pass). Sleep forgets the run.
+// Nothing here logs.
 
-/** What the status shows of sync: when it last confirmed a pass (epoch ms; undefined before the first), and whether it is failing. */
+/** lastSyncedAt is epoch ms, undefined before the first confirmed pass. */
 export type SyncHealthView = { lastSyncedAt: number | undefined; failing: boolean };
 export type SyncHealthOptions = {
   /** How long a run of failed passes lasts before sync counts as failing. */
   errorAfterMs: number;
-  /** Each change of the last confirmed pass or of failing. */
   onChange: () => void;
 };
 
-/** The default threshold: a minute with no confirmed pass. */
 export const SYNC_ERROR_AFTER_MS = 60 * 1_000;
 
 export class SyncHealth {
@@ -34,14 +28,13 @@ export class SyncHealth {
     return { lastSyncedAt: this.lastSyncedAt, failing: this.failing };
   }
 
-  /** A pass that started at `startedAt` ended: confirmed, or not. */
   passEnded(confirmed: boolean, startedAt: number): void {
     if (this.stopped) return;
     if (confirmed) this.confirmed();
     else this.failed(startedAt);
   }
 
-  /** The Mac sleeps: the run of failures is forgotten, and its timer cleared. */
+  /** The Mac sleeps: forget the run of failures, so counting restarts with a pass begun after waking. */
   suspended(): void {
     this.suspendedAt = Date.now();
     this.forgetRun();

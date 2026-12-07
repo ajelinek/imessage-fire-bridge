@@ -1,8 +1,6 @@
-// Signing the app in to the bridge (D05 native-app OAuth) with the v2 OAuth client: discovery, DCR as a public client,
-// PKCE, the browser sign-in and an RFC 8252 loopback redirect on an OS-assigned port; a restart refreshes the stored
-// tokens instead, with no browser. No MCP connection: the app asks for the bridge's base-URL audience, the one
-// /firebase-token accepts. The registration and tokens live only in the Keychain; discovery state stays in memory (it
-// is public metadata, and keeping it out leaves the item well inside security's line bound).
+// Native-app OAuth sign-in to the bridge (DCR public client, PKCE, RFC 8252 loopback); a restart refreshes without the
+// browser. Security: the registration and tokens live only in the Keychain; discovery state stays in memory (public
+// metadata, and it keeps the item well inside security's line bound).
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
@@ -22,67 +20,52 @@ const APP_NAME = 'iMessage Fire Bridge for Mac';
 // redirect address; this one is never listened on, since a refresh fails instead of opening the browser.
 const UNUSED_REDIRECT_URL = 'http://127.0.0.1/callback';
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
-// How the loopback answers a return that does not carry back its sign-in's state.
 const FOREIGN_CALLBACK_STATUS = 400;
 
-/** What the app keeps in its Keychain item. */
 type StoredCredential = { clientInformation?: StoredOAuthClientInformation; tokens?: StoredOAuthTokens };
 export type SignInOptions = {
   baseUrl: URL;
   keychain: Keychain;
   openBrowser: (url: URL) => void | Promise<void>;
   logger: Logger;
-  /** How long a browser sign-in waits for the owner to finish before it fails and closes its return address. */
+  /** How long a browser sign-in waits for the owner before it fails and closes its return address. */
   signInTimeoutMs: number;
-  /** The fetch for every call to the bridge (discovery, registration, tokens); the global fetch when omitted. */
   fetch?: FetchLike;
-  /** Called when the start is a restart (the Keychain holds a bridge session to refresh), before any bridge call. */
+  /** Called before any bridge call when the Keychain holds a session to refresh. */
   onRestart?: () => void;
   /**
-   * The owner chose "Sign In…": the start signs in through the browser over whatever stored credential it cannot use.
-   * A Keychain item that is not a readable bridge credential counts as none, and a bridge session the item still holds
-   * is not refreshed: Signed out leaves one only when the bridge ended its sign-in and the Keychain failed to delete it.
-   * Either way the browser sign-in registers anew and replaces the item. Without it, an unreadable item fails the start
-   * (UnreadableCredentialError). A locked keychain fails the start either way.
+   * "Sign In…": signs in through the browser and registers anew over an unreadable item or a leftover session (one
+   * Signed out keeps only when the Keychain failed to delete it). A locked keychain still fails the start.
    */
   replaceStored?: boolean;
-  /**
-   * The owner chose "Unlock Keychain…": the start is a restart or nothing, so a Keychain that holds no bridge session
-   * fails it (NoStoredSessionError) without the browser or a new registration.
-   */
+  /** "Unlock Keychain…": restart or nothing; no stored session fails with NoStoredSessionError, never opening the browser. */
   restartOnly?: boolean;
 };
 /** A refresh never opens the browser. */
 export type RefreshOptions = Omit<SignInOptions, 'openBrowser' | 'signInTimeoutMs' | 'onRestart' | 'replaceStored' | 'restartOnly'>;
 
-/** The Keychain item holds a value that is not a readable bridge credential; its message quotes none of it. */
+/** Its message quotes none of the item's value. */
 export class UnreadableCredentialError extends Error {
   constructor() {
     super('the Keychain item is not a readable bridge credential');
     this.name = 'UnreadableCredentialError';
   }
 }
-/** The Keychain holds no bridge session (no item, or one without both a registration and tokens) to refresh. */
 export class NoStoredSessionError extends Error {
   constructor() {
     super('the Keychain holds no bridge session to refresh');
     this.name = 'NoStoredSessionError';
   }
 }
-/** The authorization response the browser brought back: the code, and the issuer that sent it (RFC 9207). */
+/** `iss` is the issuer that sent the code (RFC 9207). */
 type Callback = { authorizationCode: string; iss: string | undefined };
 type Loopback = { redirectUrl: string; callback: Promise<Callback>; close: () => Promise<void> };
 
-/**
- * Starts the app's bridge session and returns its tokens. With a registration and tokens in the Keychain (a
- * restart) it refreshes them without the browser; otherwise it signs in through the browser, registering first
- * when the Keychain holds no registration (unless `restartOnly`, when it rejects with NoStoredSessionError instead).
- * With `replaceStored`, a bridge session in the Keychain is signed in over through the browser, registering anew.
- */
+/** Refreshes a stored session without the browser; otherwise signs in through it, registering first if needed. */
 export async function startSession(options: SignInOptions): Promise<StoredOAuthTokens> {
   const stored = await loadCredential(options.keychain, options.replaceStored);
-  // Not a restart: the item is read first, so a locked keychain still fails the start, but the session is the one a
-  // sign-in the bridge ended left behind. The new registration's save overwrites it before the sign-in page opens.
+  // The item is read first so a locked keychain still fails the start; the new registration overwrites the leftover
+  // session before the sign-in page opens.
   if (options.replaceStored && hasSession(stored)) return signIn(options, {});
   if (!hasSession(stored)) {
     if (options.restartOnly) throw new NoStoredSessionError();
@@ -92,20 +75,16 @@ export async function startSession(options: SignInOptions): Promise<StoredOAuthT
   return refreshSession(options, stored);
 }
 
-/** While linked: refreshes the bridge session the Keychain holds, without the browser, and returns the rotated tokens (already saved). */
+/** While linked: refreshes the stored session without the browser; the rotated tokens are already saved. */
 export async function refreshStoredSession(options: RefreshOptions): Promise<StoredOAuthTokens> {
   const stored = await loadCredential(options.keychain);
   if (!hasSession(stored)) throw new NoStoredSessionError();
   return refreshSession(options, stored);
 }
 
-// The refreshed tokens are saved to the Keychain by the client (saveTokens). When the bridge refuses the refresh
-// with an OAuth error such as invalid_grant, the client retries once with the same tokens (the provider has no
-// invalidateCredentials) and then rejects with that refusal. A server_error, or any non-OAuth failure such as a
-// token request that gets no answer at all, instead falls back to a new sign-in, whose browser step fails rather
-// than opens unasked, naming the status the bridge answered the token request with. So that this fallback does
-// not hide a missing answer, a failed refresh rejects with the first bridge call's own no-answer error,
-// unchanged, whichever call got none: the caller can then tell an unreachable bridge from a refusal.
+// On a server_error or non-OAuth failure the client falls back to a browser sign-in, which fails here rather than opens.
+// A failed refresh rejects with the first unanswered call's own error, so the caller can tell an unreachable bridge
+// from a refusal.
 async function refreshSession(options: RefreshOptions, stored: StoredCredential): Promise<StoredOAuthTokens> {
   const bridgeFetch = options.fetch ?? fetch;
   let unanswered: { error: unknown } | undefined;
@@ -163,10 +142,7 @@ function isBridgePage(page: URL, baseUrl: URL): boolean {
   return page.origin === baseUrl.origin && (page.protocol === 'https:' || LOOPBACK_HOSTS.has(page.hostname));
 }
 
-/**
- * The item's credential; it holds only what KeychainOAuthProvider.save wrote. An item that is not a JSON object is
- * unreadable, and is none when `replaceUnreadable`.
- */
+/** An item that is not a JSON object is unreadable, and counts as none when `replaceUnreadable`. */
 async function loadCredential(keychain: Keychain, replaceUnreadable = false): Promise<StoredCredential> {
   const value = await keychain.read();
   if (value === undefined) return {};
@@ -176,18 +152,16 @@ async function loadCredential(keychain: Keychain, replaceUnreadable = false): Pr
   throw new UnreadableCredentialError();
 }
 
-/** Whether the credential holds a bridge session to refresh: both a registration and tokens. */
 function hasSession({ clientInformation, tokens }: StoredCredential): boolean {
   return Boolean(clientInformation && tokens);
 }
 
-/** The item's value parsed, when it is a JSON object (not null, not an array); undefined for anything else. */
 function parsedObject(value: string): StoredCredential | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(value);
   } catch {
-    // JSON.parse's message quotes the item around the bad character, which can be part of a token: it is dropped.
+    // Security: JSON.parse's message quotes the item near the bad character, which can be part of a token.
     return undefined;
   }
   return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as StoredCredential) : undefined;
@@ -199,7 +173,7 @@ function issuedTokens(provider: KeychainOAuthProvider): StoredOAuthTokens {
   return tokens;
 }
 
-/** `state`: the browser sign-in's OAuth state; a refresh, which never opens the browser, has none. */
+/** A refresh, which never opens the browser, has no `state`. */
 type ProviderOptions = Omit<SignInOptions, 'signInTimeoutMs'> & { redirectUrl: string; state?: string };
 
 class KeychainOAuthProvider implements OAuthClientProvider {
@@ -279,9 +253,8 @@ class KeychainOAuthProvider implements OAuthClientProvider {
   }
 }
 
-// RFC 8252 loopback redirect on an OS-assigned port; the bridge accepts any port for 127.0.0.1. The callback
-// fails once the timeout passes without one (the owner never finished in the browser); close ends the wait. A return
-// without this sign-in's state (any page can send the browser here) is turned away and neither ends nor fails it.
+// The bridge accepts any port for 127.0.0.1. A return without this sign-in's state (any page can send the browser
+// here) is turned away and neither ends nor fails the wait.
 async function startLoopback(timeoutMs: number, state: string): Promise<Loopback> {
   let resolve: (callback: Callback) => void = () => {};
   let reject: (error: Error) => void = () => {};
@@ -291,7 +264,7 @@ async function startLoopback(timeoutMs: number, state: string): Promise<Loopback
   });
   callback.catch(() => {});
   const timer = setTimeout(() => reject(new Error(`the browser sign-in timed out after ${timeoutMs / 1_000} s`)), timeoutMs);
-  // code-guard: ignore (the RFC 8252 loopback redirect handler, kept whole as F001 proved it)
+  // code-guard: ignore (the RFC 8252 loopback redirect handler, kept whole as proved on a real sign-in)
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (url.pathname !== '/callback') {

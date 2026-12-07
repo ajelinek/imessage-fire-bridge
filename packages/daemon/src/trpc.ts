@@ -8,9 +8,8 @@ import { bridgeRefusal, isRefusal, type BridgeCallOptions } from './link.js';
 const TRPC_PATH = '/trpc';
 
 /**
- * The bridge's procedures, called with the app's access token and API version through the app's fetch. A refusal
- * rejects as callBridge's do (ApiVersionMismatchError or BridgeRefusalError), so BridgeApp.withRenewedSession renews a
- * 401 unchanged; a call whose signal is already aborted is never made, so one abandoned during a renewal is not retried.
+ * A refusal rejects as callBridge's do, so a 401 renews the session unchanged; a call whose signal is already aborted
+ * is never made, so one abandoned during a renewal is not retried.
  */
 export function bridgeTrpc(options: BridgeCallOptions): TRPCClient<AppRouter> {
   return createTRPCClientProxy(new BridgeClient(options));

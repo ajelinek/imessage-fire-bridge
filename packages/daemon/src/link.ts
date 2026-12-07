@@ -1,8 +1,6 @@
-// The live, read-only link: trade the bridge access token at /firebase-token for a custom token carrying the owner
-// claim, sign in to Firebase with it, keep the open outbox items in memory as they change, and report each change in
-// order. Outbox `to` and `text` are never logged. callBridge is also the app's bridge-call seam (a POST with a JSON
-// body); its refusals are ApiVersionMismatchError and BridgeRefusalError, which isRefusal recognizes. trpc.ts makes the
-// app's /trpc calls through the same BridgeCallOptions.fetch and reuses bridgeRefusal.
+// The live, read-only link: trades the bridge access token for a Firebase custom token and mirrors the open outbox
+// items in memory, reporting each change in order. Privacy: outbox `to` and `text` are never logged. callBridge is
+// also the app's bridge-call seam.
 import { randomUUID } from 'node:crypto';
 import type { FetchLike } from '@modelcontextprotocol/client';
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
@@ -32,29 +30,25 @@ export type Link = {
   auth: Auth;
   /** Open outbox items by id, kept current by the listener. */
   outbox: Map<string, DocumentData>;
-  /** Ends the outbox listener, then the Firebase sign-in, and deletes the link's Firebase app. */
   close(): Promise<void>;
 };
-/** One change to the open outbox items, in snapshot order: no `to` or `text`, so listeners can log it as is. */
+/** Carries no `to` or `text`, so listeners can log it as is. */
 export type OutboxChange = { id: string; type: 'added' | 'modified' | 'removed'; status: string };
 export type LinkOptions = {
   bridge: BridgeTarget;
   accessToken: string;
   logger: Logger;
   onChange: (change: OutboxChange) => void;
-  /**
-   * The fetch for the app's calls to the bridge (/firebase-token, and /trpc's procedures through trpc.ts; Firebase's
-   * own traffic does not use it); the global fetch when omitted.
-   */
+  /** For the app's own bridge calls only; Firebase's traffic does not use it. */
   fetch?: FetchLike;
-  /** The API version the app tells the bridge it speaks (D04); the shared API_VERSION when omitted, as production does. */
+  /** Production omits it and sends the shared API_VERSION. */
   apiVersion?: number;
 };
 type OutboxState = { outbox: Map<string, DocumentData>; onChange: LinkOptions['onChange'] };
-/** The body of the bridge's INCOMPATIBLE_API_VERSION_STATUS answer; `apiVersion` is the bridge's. */
+/** `apiVersion` is the bridge's. */
 type IncompatibleApiVersionBody = { error?: unknown; apiVersion?: unknown };
 
-/** The bridge refused a call because the app's API version is not the bridge's (D04); it names both. */
+/** The bridge refused a call because the app's API version is not the bridge's; it names both. */
 export class ApiVersionMismatchError extends Error {
   constructor(
     readonly appVersion: number,
@@ -65,7 +59,7 @@ export class ApiVersionMismatchError extends Error {
   }
 }
 
-/** The bridge refused the app's call to this path with this HTTP status, for any reason but another API version. */
+/** Any refusal but another API version. */
 export class BridgeRefusalError extends Error {
   constructor(
     readonly path: string,
@@ -76,15 +70,11 @@ export class BridgeRefusalError extends Error {
   }
 }
 
-/** Whether this error is the bridge's refusal of a call (the two classes above), as bridgeRefusal builds it. */
 export function isRefusal(error: unknown): error is BridgeRefusalError | ApiVersionMismatchError {
   return error instanceof BridgeRefusalError || error instanceof ApiVersionMismatchError;
 }
 
-/**
- * Opens the link; resolves once the outbox listener has delivered its first snapshot. Rejects with an
- * ApiVersionMismatchError, before any Firebase sign-in, when the bridge speaks another API version.
- */
+/** Resolves after the first outbox snapshot; an API-version mismatch rejects before any Firebase sign-in. */
 export async function openLink(options: LinkOptions): Promise<Link> {
   const { bridge, logger, onChange } = options;
   const customToken = await firebaseToken(options);
@@ -115,13 +105,9 @@ async function firebaseToken(options: LinkOptions): Promise<string> {
   return ((await response.json()) as { customToken: string }).customToken;
 }
 
-/** The LinkOptions a bridge call takes. */
 export type BridgeCallOptions = Pick<LinkOptions, 'bridge' | 'accessToken' | 'fetch' | 'apiVersion'>;
 
-/**
- * POSTs these fields and the app's API version as JSON to the bridge at this path, with the app's access token. Rejects
- * with the bridge's refusal.
- */
+/** POSTs the fields plus the app's API version as JSON; rejects with the bridge's refusal. */
 export async function callBridge(
   { bridge, accessToken, fetch: bridgeFetch = fetch, apiVersion = API_VERSION }: BridgeCallOptions,
   path: string,
@@ -134,10 +120,7 @@ export async function callBridge(
   return response;
 }
 
-/**
- * Why the bridge refused the app's call to this path: an API-version mismatch names the bridge's version; any other
- * refusal, only its HTTP status.
- */
+/** Shared with trpc.ts. Any refusal but an API-version mismatch names only its HTTP status. */
 export async function bridgeRefusal(response: Response, appVersion: number, path: string): Promise<ApiVersionMismatchError | BridgeRefusalError> {
   if (response.status === INCOMPATIBLE_API_VERSION_STATUS) {
     // A body that is not JSON is no mismatch; its parse error is dropped, since it would quote the body.
