@@ -10,7 +10,7 @@ import { ChatDb } from './chat-db.js';
 import { runProcess, type RunProcess } from './keychain.js';
 import type { BridgeCallOptions, OutboxChange } from './link.js';
 import type { Logger } from './logger.js';
-import { confirmWindowClearAt, findSentRow, sendAndConfirm, resolveSendTarget, type SendAttempt } from './send-core.js';
+import { confirmWindowClearAt, findSentRow, sendAndConfirm, resolveSendTarget, type SendAttempt, type SendFailureReason, type SendMethod } from './send-core.js';
 import { bridgeTrpc } from './trpc.js';
 
 /** Tests' seams: the osascript runner (the real one when omitted) and the confirmation's timings. */
@@ -41,6 +41,8 @@ const SCHEDULED = 'scheduled';
 // Recovered once its lease ends unless this sender is sending it.
 const LEASED: ReadonlySet<unknown> = new Set(['claimed', 'sending']);
 const TIMED: ReadonlySet<unknown> = new Set([RETRY_WAIT, SCHEDULED, ...LEASED]);
+// The ui failures found before Return could be pressed, so retried like any other failure.
+const RETRIED_UI_FAILURES: ReadonlySet<SendFailureReason | undefined> = new Set(['screen_locked', 'accessibility_denied']);
 
 export class Sender {
   // Claimed and being sent by this sender, so none is started twice.
@@ -211,7 +213,7 @@ export class Sender {
     const timings = { graceMs: confirmGraceMs, pollMs: confirmPollMs, signal };
     const attempt = await sendAndConfirm(chatDb, run, { ...target, text: claimed.text, textHash: claimed.textHash, ...timings });
     this.attemptEnds.set(requestId, Date.now());
-    const { result, error, ...recorded } = recordedOf(attempt);
+    const { result, error, ...recorded } = recordedOf(attempt, method);
     const service = attempt.match?.service ?? claimed.service;
     const { status } = await call((options) => bridgeTrpc(options).outbox.recordAttempt.mutate({ requestId, attempt: { service, method, at: attempt.at, result, error }, ...recorded }));
     this.sendingSince.delete(requestId);
@@ -280,10 +282,13 @@ function leaseEndMs(fields: SendRequestFields, ownStart: number | undefined): nu
   return startMs + leaseSeconds * 1_000;
 }
 
-// ui_unverified and no_match are unconfirmed, never retried: the text may have gone out, or the owner may still send the
-// conversation left open.
-function recordedOf({ sent, match }: SendAttempt): Recorded {
-  if (!sent.ok) return { result: 'error', error: sent.error, outcome: sent.reason === 'ui_unverified' ? 'unconfirmed' : 'failed', reason: sent.reason ?? 'messages_error' };
+// no_match and every ui failure but RETRIED_UI_FAILURES are unconfirmed, never retried: the text may have gone out (Return
+// may have been pressed before osascript failed), or the owner may still send the conversation left open.
+function recordedOf({ sent, match }: SendAttempt, method: SendMethod): Recorded {
+  if (!sent.ok) {
+    const unconfirmed = method === 'ui' && !RETRIED_UI_FAILURES.has(sent.reason);
+    return { result: 'error', error: sent.error, outcome: unconfirmed ? 'unconfirmed' : 'failed', reason: sent.reason ?? 'messages_error' };
+  }
   if (match === undefined) return { result: 'no_match', outcome: 'unconfirmed', reason: 'no_match' };
   if (match.error !== 0) return { result: 'error', error: `Messages error ${match.error}`, outcome: 'failed', reason: 'send_error' };
   return { result: 'sent', outcome: 'sent', sentMessageGuid: match.messageGuid };

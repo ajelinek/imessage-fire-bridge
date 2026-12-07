@@ -2,10 +2,12 @@
 // warning alert (support's alert stand-in): Cancel changes nothing; Reset wipes every message and chat through the
 // bridge's sync.wipe, one call at a time until it says the copy is empty, then loads the Mac's history again from ROWID
 // 0 (TS004). A failed wipe call just ends the reset, with no retry: the reset prompt stays, also across a restart, sync
-// carries on, and a later reset clears it (TS012); a reset chosen while chat.db cannot be read waits for it. A Mac restored from an older backup (chat.db's message sequence below
+// carries on, and a later reset clears it (TS012); a reset chosen while chat.db cannot be read waits for it, and one the
+// Mac sleeps through (a stand-in for the system's power notices) resumes on waking. A Mac restored from an older backup (chat.db's message sequence below
 // the app's watermark) gets a catch-up load, deleting nothing, and the reset prompt (TS007). The Mac holds "a small
 // history of 500 texts" (small-history.ts); the app's sync calls are read from the stand-in's record of each
 // (sync-call-record), and the menu's cloud-copy section is recorded each time the core publishes a change to it.
+import { EventEmitter } from 'node:events';
 import { renameSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, vi } from 'vitest';
@@ -31,7 +33,7 @@ import {
   UP_TO_DATE,
   waitForMenuLines,
 } from './support.js';
-import { answerFromNth, isWipeCall, PUSH_PROCEDURE, stopAndStart, WIPE_PROCEDURE } from './sync-call-record.js';
+import { answerFromNth, holdNthAnswer, isWipeCall, PUSH_PROCEDURE, sleepAndWake, stopAndStart, WIPE_PROCEDURE } from './sync-call-record.js';
 
 const SMALL_HISTORY_TEXTS = 500;
 // From choosing Reset, or from the restart after the change, the reset or load ends within this long.
@@ -171,6 +173,58 @@ test(
       },
       () => ({}),
     ),
+);
+
+test(
+  'a reset the Mac sleeps through resumes on waking: meanwhile the menu still shows it and the cut-short pass is no sync, then the reset finishes @TS004 @errorPath',
+  { timeout: TEST_TIMEOUT_MS },
+  () => {
+    const power = new EventEmitter();
+    // Given the bridge is running on the emulator suite behind its public address.
+    // And the Mac's Messages database holds a small history of 500 texts.
+    // And the app is linked as the owner, and its history load has finished.
+    return linkedWithSmallHistory(
+      { texts: SMALL_HISTORY_TEXTS },
+      async (linked, { history }) => {
+        const { launched, syncCalls, alerts } = linked;
+        const { app } = launched;
+        await historyLoaded(linked);
+        const shown = recordShown(app, shownSection);
+        // And the bridge's answer to the reset's 1st wipe call (which leaves messages to delete) is kept for now.
+        const firstWipe = holdNthAnswer(syncCalls, WIPE_PROCEDURE, 1);
+        const callsFrom = syncCalls.calls.length;
+
+        // When the owner chooses "Reset Cloud Copy…" and then Reset, and the Mac sleeps while that wipe call is out.
+        const chosenAtMs = await answerResetAlert(app, alerts, 'Reset');
+        await firstWipe.reached;
+        const lastSyncedAt = app.syncHealth?.lastSyncedAt;
+        await sleepAndWake(
+          { power },
+          {
+            whilePaused: async () => {
+              firstWipe.release();
+              // Then while it sleeps the app makes no other wipe call, the menu still shows "Resetting cloud copy…" with
+              // the reset prompt and "Reset Cloud Copy…" disabled, and the pass the sleep cut short is not a sync.
+              await delay(QUIET_MS);
+              expect(syncCalls.calls.slice(callsFrom).filter(isWipeCall)).toHaveLength(1);
+              expect(shown).toEqual([{ line: RESETTING, prompted: true, canReset: false }]);
+              expect(app.syncHealth?.lastSyncedAt).toBe(lastSyncedAt);
+            },
+            // When the Mac wakes.
+            resumed: async () => {
+              // Then within 60 seconds of Reset the menu shows "Cloud copy up to date" with no prompt, the reset's wipe
+              // calls all came before its first push call, and the cloud copy matches the Mac's database.
+              await untilShown(shown, UP_TO_DATE_SHOWN, chosenAtMs);
+              expectWipesBeforePushes(syncCalls.calls.slice(callsFrom));
+              await history.expectCloudCopyMatches();
+            },
+          },
+        );
+      },
+      () => ({}),
+      { power },
+    );
+  },
 );
 
 test(

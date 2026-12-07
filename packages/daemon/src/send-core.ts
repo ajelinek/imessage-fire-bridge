@@ -43,7 +43,8 @@ const participantScript = (service: SendService) => `on run argv
 end run`;
 const PARTICIPANT_SCRIPTS: Record<SendService, string> = { iMessage: participantScript('iMessage'), SMS: participantScript('SMS') };
 // argv: the wait in seconds, the handle, the text. Return is pressed only when Messages' front window shows exactly that
-// text focused and names the handle; anything else (or any error but Accessibility's) raises UNVERIFIED_ERROR_NUMBER.
+// text focused and another element whose value is the whole handle (case aside, for emails); anything else (or any error
+// but Accessibility's) raises UNVERIFIED_ERROR_NUMBER.
 const UNVERIFIED_ERROR_NUMBER = '9001';
 const VERIFY_THEN_PRESS_SCRIPT = `on run argv
   delay ((item 1 of argv) as number)
@@ -73,8 +74,10 @@ on conversationShown(wantedHandle, wantedText)
           considering case
             if (value of anElement as text) is wantedText then set composeFound to true
           end considering
-        else if ((value of anElement as text) & " " & (name of anElement as text) & " " & (description of anElement as text)) contains wantedHandle then
-          set recipientFound to true
+        else
+          ignoring case
+            if (value of anElement as text) is wantedHandle then set recipientFound to true
+          end ignoring
         end if
       end try
     end repeat

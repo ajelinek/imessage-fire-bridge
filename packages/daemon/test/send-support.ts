@@ -15,9 +15,10 @@ import { clearCloudCopy, JANE, linkOwner, withLaunchedApp, withMacFixture, type 
 
 /**
  * What the Messages stand-in does with a send: sends it (writes the owner's row), fails, writes nothing, writes a row with
- * a send error, or sends it late (writes the row only after osascript has returned and the app has read chat.db once).
+ * a send error, sends it late (writes the row only after osascript has returned and the app has read chat.db once), or
+ * sends it and then fails as an AppleEvent timeout (as when Return was pressed but System Events' reply never came).
  */
-export type MessagesBehavior = 'sends' | 'fails' | 'writesNothing' | 'sendsWithError' | 'sendsLate' | 'deniesAccessibility';
+export type MessagesBehavior = 'sends' | 'fails' | 'writesNothing' | 'sendsWithError' | 'sendsLate' | 'deniesAccessibility' | 'sendsThenTimesOut';
 /** One osascript call: the command, its argv, and when it started. */
 export type OsascriptCall = { command: string; args: string[]; at: number };
 /**
@@ -81,6 +82,7 @@ const NEW_CONVERSATION_URL = /^(imessage|sms):([^?]*)\?body=(.*)$/;
 // What osascript prints when System Events refuses a keystroke for want of Accessibility permission.
 const NO_ASSISTIVE_ACCESS = 'execution error: System Events got an error: osascript is not allowed assistive access. (-1719)\n';
 const OK = { status: 0, stdout: '', stderr: '' };
+const TIMED_OUT = { status: 1, stdout: '', stderr: 'execution error: System Events got an error: AppleEvent timed out. (-1712)\n' };
 
 /** ioreg's answer (-a, a plist) for the console session, with its screen locked or not (the key absent, as macOS does). */
 function ioregPlist(locked: boolean): string {
@@ -124,7 +126,7 @@ function fakeMessages(mac: MacFixture, chats: FixtureChat[]): FakeMessages {
     const write = () => fake.written.push(mac.messages.write(chat, { text, fromMe: true, columns: { error: behavior === 'sendsWithError' ? SEND_ERROR : 0 } }));
     if (behavior === 'sendsLate') setTimeout(write, LATE_ROW_MS);
     else write();
-    return OK;
+    return behavior === 'sendsThenTimesOut' ? TIMED_OUT : OK;
   }
   // The chat a send to this target lands in: that chat, or for a participant send, a new one-to-one chat with it on the
   // script's service.

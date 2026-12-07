@@ -58,7 +58,8 @@ More safeguards:
 - **One-time codes are hidden** from your AI, so it can't be talked into forwarding a login code.
 - **Connected apps** lists every app signed in to your bridge, and you can sign any of them out.
 - **A send that might have gone out is never resent.** If Messages took a text but the Mac can't confirm it, the
-  send is marked unconfirmed for you to check, not retried.
+  send is marked unconfirmed for you to check, not retried. The same goes for the new-conversation fallback: once the
+  app may have pressed Return, anything that goes wrong marks the send unconfirmed rather than trying again.
 
 ## Get started
 
