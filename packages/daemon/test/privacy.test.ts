@@ -1,34 +1,31 @@
-// F006 TSM006, syncing changes keeps the logs and answers to counts: an edit, an emoji tapback and a read receipt reach
-// the cloud copy, the app's log counts the updates, reactions and dropped items of each call that carried them with its
-// ROWID range, once per confirmed call, the bridge's log holds a counts-only line per call, each answer holds only the
-// counts stored, updated, reacted and dropped, neither log nor any answer holds a text, the emoji, the handle or a
-// Messages ID, and the owner's own (owner-claim) session still can't read the cloud copy (TS009); and a chunk's skipped
-// and withheld counts are logged once, when its call is confirmed, not again on each retry of a failed call; and against
-// a bridge one API version behind (as an F005 bridge is), an edit and a love are refused with F003's redeploy status and
-// kept, the app syncs nothing more, and once the versions match a restart sends them all, with a read made meanwhile
-// (TS021); and a sync call carrying an update and a love, made with Claude Code's access token (for the bridge's MCP
-// address), is refused as not signed in, changes nothing and is not logged as pushed, while the app keeps syncing
-// (TS022); and a sync call with the app's test token carrying too many items, an update with no field or a too-long
-// emoji is refused as a bad request, changes nothing, is not logged as pushed and is quoted by neither the answer nor
-// the bridge's log, while a call of updates alone is applied (TS023). The Mac is a fixture (sync-call-record's TSM004
-// setup, whose stand-in records each sync call and its answer, and answers as another API version's bridge when a step
-// says so); the cloud copy is read as an administrator on the Firestore emulator.
+// Message sync's privacy: syncing new messages, changes, a history load and a reset leaves no text, handle, name, emoji
+// or Messages ID in the app's log, the bridge's log or any answer, and the owner's own (owner-claim) session can't read
+// the cloud copy. Refused sync calls (another token, a bad request, an older bridge API) change nothing and quote nothing.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { expect, test, vi } from 'vitest';
 import { API_VERSION, MAX_EMOJI_LENGTH } from '../../function/src/api-contract.js';
 import { expectNotSignedIn, ownerClaimSession, ownerIdToken } from '../../function/test/support.js';
-import { TINY_BLOB } from './attributed-body-fixtures.js';
-import { randomPhone, sentinel, sentinelEmoji, Sentinels } from './sentinels.js';
+import { attributedBody, TINY_BLOB } from './attributed-body-fixtures.js';
+import { answerResetAlert, heldAfterConfirmedCalls, HistoryWriter, wipedCountsLogged } from './history-support.js';
+import { randomPhone, runsFoundIn, sentinel, sentinelEmoji, SENTINEL_RUN, Sentinels } from './sentinels.js';
 import {
   bridgeLogLinesWithin,
   bridgeLogSize,
   CLAUDE_ID,
+  clearCloudCopy,
   cloudCopy,
+  cloudCopyLineShown,
+  expectNoSecretRunsInLogs,
   JANE,
+  linkOwner,
   LOG_WAIT_MS,
   menuShown,
+  MINUTE_MS,
+  recordShown,
   registeredClientId,
+  remainingBudgetMs,
+  RESETTING,
   SERVER_ERROR_STATUS,
   signIn,
   storedMatching,
@@ -37,15 +34,20 @@ import {
   SYNC_BUDGET_MS,
   SYNC_PUSHED_PREFIX,
   syncedWithinBudget,
+  UP_TO_DATE,
   waitForMenuLines,
+  waitForUpToDate,
+  withLaunchedApp,
+  withMacFixture,
+  type MacFixture,
 } from './support.js';
 import {
   ANSWERED_STATUS,
   answeredChangeCalls,
-  answeredCounts,
   appTestCredential,
   carriesChanges,
   expectNotPushed,
+  isWipeCall,
   passCounts,
   pushedLines,
   sendSyncCall,
@@ -59,12 +61,12 @@ import {
 } from './sync-call-record.js';
 
 const DENIED = { code: 'permission-denied' };
+
 // A service the app does not know, whose messages it skips.
 const UNKNOWN_SERVICE = 'NotAService';
 // The retry after the first failed call (5 seconds), and from it the cloud copy holds the text within the sync budget.
 const RETRY_BUDGET_MS = 5_000 + SYNC_BUDGET_MS;
-// The bridge moved back one API version below the app's (which speaks API_VERSION, the emulator bridge's own), as an
-// F005 bridge is.
+// The bridge moved back one API version below the app's (which speaks API_VERSION, the emulator bridge's own).
 const BEHIND_VERSION = API_VERSION - 1;
 // From the changes, the menu shows the API mismatch within this long.
 const MISMATCH_BUDGET_MS = 5_000;
@@ -74,6 +76,21 @@ const NO_CALL_WINDOW_MS = 10_000;
 const RECOVERY_BUDGET_MS = 10_000;
 // Linking, the mismatch, the quiet window and the restart's catch-up, with room to spare.
 const MISMATCH_TEST_TIMEOUT_MS = 60_000;
+
+// From the link or the restart, the menu shows the cloud copy up to date within this long; from choosing Reset, within
+// this long.
+const LOAD_BUDGET_MS = 30_000;
+const RESET_BUDGET_MS = 60_000;
+// Linking, the load's budget, the reset's budget and the checks after them, with room to spare.
+const HISTORY_TEST_TIMEOUT_MS = 180_000;
+// The sentinel history: this many texts in one group chat, a minute apart, the newest a minute before the history is
+// written; every so many kept only in attributedBody.
+const TEXTS = 250;
+const ATTRIBUTED_BODY_EVERY = 10;
+// The reset removes every text and the group chat.
+const REMOVED = TEXTS + 1;
+// The resumed load's app is stopped after this many confirmed push calls.
+const CONFIRMED_BEFORE_STOP = 1;
 
 /**
  * One row of @TS023's examples: the problem with the test's sync call, and its body, made of sentinels, on the stored
@@ -105,45 +122,76 @@ const BAD_CHANGES: BadChanges[] = [
   },
 ];
 
-/** Whether this line's ROWID range covers this ROWID. */
-function covers({ first, last }: PushedLine, rowid: number): boolean {
-  return first <= rowid && rowid <= last;
-}
+/** The sentinel history as written before the link: its writer, every sentinel planted, and when the link started. */
+type SentinelHistory = { history: HistoryWriter; secrets: string[]; linkedFromMs: number };
+/** A history load's lines in the app's log: the lines that open it (by default its started line), and the messages its pushed lines carry (by default every text). */
+type LoggedLoad = { opening?: string[]; messages?: number };
 
-/** The bridge's line for a sync call, from its "sync pushed:" prefix on, with only counts and the app's client id. */
-function bridgeCountsLine(clientId: string): RegExp {
-  return new RegExp(`^${SYNC_PUSHED_PREFIX} messages=\\d+ chats=\\d+ client=${clientId} updates=\\d+ reactions=\\d+ updated=\\d+ reacted=\\d+ dropped=\\d+(?![\\w-])`);
-}
+test("syncing leaves no text, handle, name or Messages ID in either log, and the owner's own session still can't read the cloud copy @TS007 @happyPath", async () => {
+  // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
+  await clearCloudCopy();
+  const first = sentinel('First');
+  const last = sentinel('Last');
+  const email = `${sentinel('mail').toLowerCase()}@example.com`;
+  const phone = randomPhone();
+  const groupName = sentinel('Group ');
+  const plainText = sentinel('Plain text ');
+  const bodyText = sentinel('Body text ');
+  await withMacFixture(async (mac) => {
+    // And the Contacts hold a card whose first and last names are sentinels, with a sentinel email address.
+    mac.contacts.addCard({ first, last, emails: [email] });
+    // And the Mac's Messages database holds an iMessage group chat whose name is a sentinel, with that email and a
+    // sentinel phone number.
+    const chat = mac.messages.groupChat([email, phone], 'iMessage', groupName);
 
-/** A bridge line's counts, by name. */
-function bridgeCounts(line: string): Record<string, number> {
-  return Object.fromEntries([...line.matchAll(/(\w+)=(\d+)/g)].map(([, name, value]) => [name, Number(value)]));
-}
+    // And the app is linked as the owner.
+    await withLaunchedApp(async (launched, keychain) => {
+      await linkOwner(launched);
+      const clientId = await registeredClientId(keychain);
+      const logOffset = await bridgeLogSize();
 
-/** The answers the stand-in recorded for the sync calls the bridge accepted, each holding only the four counts. */
-function countsOnlyAnswers(calls: SyncCall[]): string[] {
-  const answered = calls.filter(({ status }) => status === ANSWERED_STATUS);
-  for (const call of answered) {
-    expect(answeredCounts(call)).toStrictEqual({ stored: expect.any(Number), updated: expect.any(Number), reacted: expect.any(Number), dropped: expect.any(Number) });
-  }
-  return answered.map(({ answer }) => answer ?? '');
-}
+      // When the test writes, in one transaction, a sentinel text from the email and then one stored only in the
+      // attributed body from the phone.
+      const [fromEmail, fromPhone] = mac.messages.transaction(() => [
+        mac.messages.write(chat, { from: email, text: plainText }),
+        mac.messages.write(chat, { from: phone, text: null, attributedBody: attributedBody(bodyText) }),
+      ]);
 
-/**
- * The owner-claim session for this access token is denied a read of each of these messages and of the chat, and a
- * query of the messages collection and of the chats collection.
- */
-async function expectOwnerClaimDenied(accessToken: string, messageGuids: string[], chatGuid: string): Promise<void> {
-  const session = await ownerClaimSession(accessToken);
-  try {
-    for (const guid of messageGuids) await expect(getDoc(doc(session.db, 'messages', guid))).rejects.toMatchObject(DENIED);
-    await expect(getDoc(doc(session.db, 'chats', chatGuid))).rejects.toMatchObject(DENIED);
-    await expect(getDocs(collection(session.db, 'messages'))).rejects.toMatchObject(DENIED);
-    await expect(getDocs(collection(session.db, 'chats'))).rejects.toMatchObject(DENIED);
-  } finally {
-    await session.close();
-  }
-}
+      // Then within 5 seconds the cloud copy holds both messages, with the sentinel texts and the sentinel names.
+      await syncedWithinBudget('messages', fromPhone.guid, fromEmail.writtenAtMs);
+      await syncedWithinBudget('messages', fromEmail.guid, fromEmail.writtenAtMs);
+      const messages = await cloudCopy('messages');
+      expect(messages.get(fromEmail.guid)).toMatchObject({ text: plainText, senderHandle: email, senderName: `${first} ${last}` });
+      expect(messages.get(fromPhone.guid)).toMatchObject({ text: bodyText, senderHandle: phone, senderName: null });
+      const stored = (await cloudCopy('chats')).get(chat.guid);
+      expect(stored).toMatchObject({ displayName: groupName });
+      expect(stored?.['participants']).toContainEqual({ handle: email, name: `${first} ${last}` });
+
+      // And the app's log holds a line for the sync pass with its message count, ROWID range and duration.
+      const passLine = new RegExp(`^message sync pushed rows ${fromEmail.rowid}-${fromPhone.rowid}: messages=2 chats=1 in \\d+ms$`);
+      await vi.waitFor(() => expect(launched.logs).toContainEqual(expect.stringMatching(passLine)), { timeout: LOG_WAIT_MS });
+
+      // And the bridge's log holds a line reading "sync pushed: messages=2 chats=1 client=<the app's client id>".
+      await bridgeLogLinesWithin(logOffset, (lines) => {
+        const pushed = lines.filter((line) => line.includes(SYNC_PUSHED_PREFIX));
+        expect(pushed).toEqual([expect.stringContaining(`${SYNC_PUSHED_PREFIX} messages=2 chats=1 client=${clientId}`)]);
+        expect(pushed[0]).not.toMatch(new RegExp(`client=${clientId}[\\w-]`));
+      });
+
+      // And the owner-claim session is denied a read of either message and a read of the chat, and a query of the
+      // messages collection and of the chats collection.
+      await expectOwnerClaimDenied((await storedTokens(keychain)).access_token, [fromEmail.guid, fromPhone.guid], chat.guid);
+
+      // And neither log contains any sentinel text, handle, name, group name, or either message's or the chat's
+      // Messages ID: both are searched whole, once the bridge has written the scenario's last request's output.
+      const secrets = [plainText, bodyText, email, phone, phone.slice(1), first, last, groupName, fromEmail.guid, fromPhone.guid, chat.guid];
+      const bridgeLog = await scenarioBridgeLog(logOffset, clientId);
+      const appLog = launched.logs.join('\n');
+      expect(secrets.filter((secret) => appLog.includes(secret))).toEqual([]);
+      expect(secrets.filter((secret) => bridgeLog.includes(secret))).toEqual([]);
+    }, mac.appOptions);
+  });
+});
 
 test(
   "syncing an edit, an emoji tapback and a receipt leaves no text, emoji, handle or Messages ID in either log, answers with counts only, and the owner's own session still can't read the cloud copy @TS009 @happyPath",
@@ -218,7 +266,9 @@ test(
 
       // And each answer to those sync calls, as the test stand-in records it, holds only the counts stored, updated,
       // reacted and dropped.
-      const answers = countsOnlyAnswers(syncCalls.calls);
+      const answered = syncCalls.calls.filter(({ status }) => status === ANSWERED_STATUS);
+      answered.forEach(expectCountsOnlyAnswer);
+      const answers = answered.map(({ answer }) => answer ?? '');
 
       // And neither the app's log, the bridge's log nor any recorded answer contains any sentinel text (old or new), the
       // sentinel emoji, the sentinel email address, or either message's or the chat's Messages ID.
@@ -329,7 +379,7 @@ test(
     // And the Mac's Messages database holds a one-to-one iMessage chat with "+15551234567".
     // And the app is linked as the owner.
     await withRecordedLinkedApp(async ({ mac, jane }) => {
-      // And Claude Code is connected and holds an access token issued for the bridge's MCP address (its F002 sign-in).
+      // And Claude Code is connected and holds an access token issued for the bridge's MCP address (its own sign-in).
       const claudeCode = (await signIn(CLAUDE_ID, await ownerIdToken())).access_token;
       // And "+15551234567" texted the owner "Before", which is in the cloud copy with no reactions.
       const before = mac.messages.write(jane, { text: 'Before' });
@@ -414,3 +464,225 @@ test.each(BAD_CHANGES)(
     });
   },
 );
+
+test(
+  'a history load and a reset of a sentinel history leave no text, handle, name, GUID or Messages ID in either log, and the wipe answers with counts only @TS008 @happyPath',
+  { timeout: HISTORY_TEST_TIMEOUT_MS },
+  async () => {
+    // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
+    const logOffset = await bridgeLogSize();
+    let written: SentinelHistory | undefined;
+    await withRecordedLinkedApp(
+      async ({ launched: { app, logs }, keychain, syncCalls, alerts }) => {
+        const { history, secrets, linkedFromMs } = written as SentinelHistory;
+        // Then within 30 seconds the menu shows "Cloud copy up to date", and the cloud copy matches the Mac's Messages
+        // database.
+        await waitForUpToDate(app, remainingBudgetMs(linkedFromMs, LOAD_BUDGET_MS));
+        await history.expectCloudCopyMatches();
+        await loggedLoad(logs, {});
+
+        // When the owner chooses "Reset Cloud Copy…" from the menu and then "Reset" in the alert.
+        const shown = recordShown(app, cloudCopyLineShown);
+        const logsBefore = logs.length;
+        const callsBefore = syncCalls.calls.length;
+        const chosenAtMs = await answerResetAlert(app, alerts, 'Reset');
+        // Then within 60 seconds the menu shows "Cloud copy up to date" after "Resetting cloud copy…", and the cloud
+        // copy matches the Mac's Messages database.
+        await vi.waitFor(() => expect([shown[0], shown.at(-1)]).toEqual([RESETTING, UP_TO_DATE]), { timeout: remainingBudgetMs(chosenAtMs, RESET_BUDGET_MS), interval: 50 });
+        await history.expectCloudCopyMatches();
+
+        // And the app's log holds the reset's started line, a wiped line with counts and duration for each wipe call,
+        // then the reload's load lines.
+        const wipes = syncCalls.calls.slice(callsBefore).filter(isWipeCall);
+        const wipedLine = /^message sync wiped: deleted=\d+ done=(true|false) in \d+ms$/;
+        const resetLogs = logs.slice(logsBefore);
+        const started = resetLogs.indexOf('message sync reset started');
+        expect(started).toBeGreaterThanOrEqual(0);
+        expect(resetLogs.slice(started).filter((line) => wipedLine.test(line))).toHaveLength(wipes.length);
+        await loggedLoad(resetLogs.slice(started), {});
+
+        // And the bridge's log holds a "sync wiped: messages=<n> chats=<n> client=<the app's client ID>" line for each
+        // wipe call, together counting every document removed.
+        const logged = await wipedCountsLogged(logOffset, await registeredClientId(keychain), wipes.length);
+        expect(logged.reduce((sum, count) => sum + count, 0)).toBe(REMOVED);
+        // And each answer to the app's wipe calls, as the test stand-in records it, holds only the count deleted and
+        // whether it is done.
+        wipes.forEach(expectCountsOnlyAnswer);
+        // And neither the app's log, the bridge's log nor any recorded answer contains any part of any sentinel.
+        await expectNoSentinel(secrets, logOffset, logs, syncCalls.calls);
+      },
+      {},
+      {},
+      // And the Mac's Messages database holds 250 texts in a group chat whose name, chat GUID, members' handles and
+      // Contacts names, texts and Messages IDs are sentinels.
+      // When the owner links the app to the bridge.
+      (mac) => {
+        written = writeSentinelHistory(mac);
+      },
+    );
+  },
+);
+
+test(
+  'a resumed first-run load of a sentinel history leaves no text, handle, name, GUID or Messages ID in either log, and its answers carry counts only @TS019 @edgePath',
+  { timeout: HISTORY_TEST_TIMEOUT_MS },
+  async () => {
+    // Given the bridge is running on the emulator suite behind its public address, with an empty cloud copy.
+    const logOffset = await bridgeLogSize();
+    let written: SentinelHistory | undefined;
+    let held: Promise<SyncCall> | undefined;
+    await withRecordedLinkedApp(
+      async (linked) => {
+        const { history, secrets } = written as SentinelHistory;
+        // And the owner has linked the app to the bridge, and the app is stopped after its 1st confirmed push call.
+        await held;
+        const [first] = linked.syncCalls.calls;
+        await stopAndStart(linked, {
+          // (The stand-in passes the app's calls on again once it is stopped.)
+          whilePaused: () => Promise.resolve(linked.syncCalls.answerWith(() => undefined)),
+          // When the app's main process is started again.
+          resumed: async (startedAtMs, { app, logs }) => {
+            // Then within 30 seconds the menu shows "Cloud copy up to date", and the cloud copy matches the Mac's
+            // Messages database.
+            await waitForUpToDate(app, remainingBudgetMs(startedAtMs, LOAD_BUDGET_MS));
+            await history.expectCloudCopyMatches();
+            // And the app's log holds the resumed load's lines: from the ROWID its 1st push call confirmed, the texts after it.
+            const confirmed = first?.rowids ?? [];
+            await loggedLoad(logs, { opening: [`message sync history load resumed: rows 0-${TEXTS} from row ${Math.max(...confirmed)}`], messages: TEXTS - confirmed.length });
+            // And each answer to the app's sync calls, as the test stand-in records it, holds only counts.
+            const { calls } = linked.syncCalls;
+            calls.filter(({ answer }) => answer !== undefined).forEach(expectCountsOnlyAnswer);
+            // And neither the app's log, the bridge's log nor any recorded answer contains any part of any sentinel.
+            await expectNoSentinel(secrets, logOffset, [...linked.launched.logs, ...logs], calls);
+          },
+        });
+      },
+      {},
+      {},
+      // And the Mac's Messages database holds the sentinel history (the stop scripted before the link, so the app has
+      // made no more calls by then).
+      (mac, _jane, _launched, syncCalls) => {
+        written = writeSentinelHistory(mac);
+        held = heldAfterConfirmedCalls(syncCalls, CONFIRMED_BEFORE_STOP, LOAD_BUDGET_MS);
+      },
+    );
+  },
+);
+
+/**
+ * The owner-claim session for this access token is denied a read of each of these messages and of the chat, and a
+ * query of the messages collection and of the chats collection.
+ */
+async function expectOwnerClaimDenied(accessToken: string, messageGuids: string[], chatGuid: string): Promise<void> {
+  const session = await ownerClaimSession(accessToken);
+  try {
+    for (const guid of messageGuids) await expect(getDoc(doc(session.db, 'messages', guid))).rejects.toMatchObject(DENIED);
+    await expect(getDoc(doc(session.db, 'chats', chatGuid))).rejects.toMatchObject(DENIED);
+    await expect(getDocs(collection(session.db, 'messages'))).rejects.toMatchObject(DENIED);
+    await expect(getDocs(collection(session.db, 'chats'))).rejects.toMatchObject(DENIED);
+  } finally {
+    await session.close();
+  }
+}
+
+/**
+ * A sync call's recorded answer holds only counts: a push call's the counts stored, updated, reacted and dropped; a
+ * wipe call's the count deleted and whether it is done.
+ */
+function expectCountsOnlyAnswer(call: SyncCall): void {
+  const data = isWipeCall(call)
+    ? { deleted: expect.any(Number), done: expect.any(Boolean) }
+    : { stored: expect.any(Number), updated: expect.any(Number), reacted: expect.any(Number), dropped: expect.any(Number) };
+  expect([call.status, JSON.parse(call.answer ?? '{}')]).toStrictEqual([ANSWERED_STATUS, { result: { data } }]);
+}
+
+/**
+ * The bridge's whole log since `offset`, read once it holds the scenario's trailing output: the sync push's own
+ * request line after its "sync pushed:" line, and the /firebase-token exchange's token and request lines.
+ */
+async function scenarioBridgeLog(offset: number, clientId: string): Promise<string> {
+  return bridgeLogLinesWithin(offset, (lines) => {
+    const pushedAt = lines.findIndex((line) => line.includes(SYNC_PUSHED_PREFIX));
+    expect(lines.slice(pushedAt + 1)).toContainEqual(expect.stringContaining('http POST /trpc'));
+    expect(lines).toContainEqual(expect.stringContaining(`firebase token issued: client=${clientId}`));
+    expect(lines).toContainEqual(expect.stringContaining('http POST /firebase-token 200'));
+    return lines.join('\n');
+  });
+}
+
+/** Whether this line's ROWID range covers this ROWID. */
+function covers({ first, last }: PushedLine, rowid: number): boolean {
+  return first <= rowid && rowid <= last;
+}
+
+/** The bridge's line for a sync call, from its "sync pushed:" prefix on, with only counts and the app's client id. */
+function bridgeCountsLine(clientId: string): RegExp {
+  return new RegExp(`^${SYNC_PUSHED_PREFIX} messages=\\d+ chats=\\d+ client=${clientId} updates=\\d+ reactions=\\d+ updated=\\d+ reacted=\\d+ dropped=\\d+(?![\\w-])`);
+}
+
+/** A bridge line's counts, by name. */
+function bridgeCounts(line: string): Record<string, number> {
+  return Object.fromEntries([...line.matchAll(/(\w+)=(\d+)/g)].map(([, name, value]) => [name, Number(value)]));
+}
+
+/**
+ * Writes the sentinel history: two members, each with a Contacts card whose first and last names are sentinels and
+ * whose handle is a sentinel email address, in a group chat whose name and chat identifier are sentinels; then TEXTS
+ * sentinel texts from them in turn, each with a sentinel Messages ID. Gives the writer and every sentinel planted.
+ */
+function writeSentinelHistory({ messages, contacts }: MacFixture): SentinelHistory {
+  const secrets: string[] = [];
+  const planted = (value: string): string => {
+    secrets.push(value);
+    return value;
+  };
+  const members = [0, 1].map(() => {
+    const handle = `${planted(sentinel().toLowerCase())}@example.com`;
+    const [first, last] = [planted(sentinel()), planted(sentinel())];
+    contacts.addCard({ first, last, emails: [handle] });
+    return { handle, name: `${first} ${last}` };
+  });
+  const groupName = planted(sentinel());
+  const group = messages.groupChat(members.map(({ handle }) => handle), 'iMessage', groupName, `chat${planted(sentinel())}`);
+  const history = new HistoryWriter(messages, { groupName, contactNames: new Map(members.map(({ handle, name }) => [handle, name])) });
+  const newestAtMs = Date.now() - MINUTE_MS;
+  messages.transaction(() => {
+    for (let index = 0; index < TEXTS; index += 1) {
+      history.text(group, {
+        text: planted(sentinel()),
+        guid: planted(sentinel()),
+        from: members[index % members.length]?.handle,
+        attributedBodyOnly: index % ATTRIBUTED_BODY_EVERY === 0,
+        sentAtMs: newestAtMs - (TEXTS - 1 - index) * MINUTE_MS,
+      });
+    }
+  });
+  return { history, secrets, linkedFromMs: Date.now() };
+}
+
+/**
+ * The app's lines for a history load from ROWID 0 up to every text: the lines that open it, in order (by default its
+ * started line), the pushed lines with their counts, ROWID ranges and durations, carrying these messages (by default
+ * every text), and a finished line with its ROWID range and duration.
+ */
+async function loggedLoad(logs: string[], { opening = [`message sync history load started: rows 0-${TEXTS}`], messages = TEXTS }: LoggedLoad): Promise<void> {
+  const finishedLine = new RegExp(`^message sync history load finished: rows 0-${TEXTS} in \\d+ms$`);
+  await vi.waitFor(
+    () => {
+      const opened = opening.map((expected) => logs.indexOf(expected));
+      const started = opened.at(-1) ?? -1;
+      const finished = logs.findIndex((line, index) => index > started && finishedLine.test(line));
+      expect([opened.every((index, nth) => index > (opened[nth - 1] ?? -1)), finished > started]).toEqual([true, true]);
+      const pushed = pushedLines(logs.slice(started, finished));
+      expect([total(pushed.map(({ counts }) => counts), 'messages'), pushed.at(-1)?.last]).toEqual([messages, TEXTS]);
+    },
+    { timeout: LOG_WAIT_MS },
+  );
+}
+
+/** Neither these app log lines, the bridge's log since this offset nor any of these calls' answers holds any part of any sentinel. */
+async function expectNoSentinel(secrets: string[], logOffset: number, logs: string[], calls: SyncCall[]): Promise<void> {
+  await expectNoSecretRunsInLogs(logs, logOffset, secrets);
+  const answers = calls.map(({ answer }) => answer ?? '').join('\n');
+  expect(runsFoundIn(answers, secrets, SENTINEL_RUN)).toEqual([]);
+}
