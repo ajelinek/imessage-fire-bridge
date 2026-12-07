@@ -1,8 +1,5 @@
-// The outbox as the Mac app and an agent call it in-process (appRouter.createCaller), lifted from retries.test.ts for
-// F025's settings tests: an agent queues a text (F017, F019: its own text, or scheduled with a sendAt); the Mac app claims
-// it, marks it sending and records a failed attempt, claims it again once it is due, and fails it attempt after attempt;
-// and a request's stored integer fields. Kept apart from support.ts, which the daemon's tests import too: this module
-// loads the bridge's router and Admin SDK.
+// The outbox as the Mac app and an agent call it in-process (appRouter.createCaller). Kept apart from support.ts, which
+// the daemon's tests import too: this module loads the bridge's router and Admin SDK.
 import { randomUUID } from 'node:crypto';
 import { expect, vi } from 'vitest';
 import { appRouter } from '../src/router.js';

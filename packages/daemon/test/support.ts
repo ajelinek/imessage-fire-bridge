@@ -1,7 +1,6 @@
-// Emulator-suite harness for the Mac app's core: the app launched on a test keychain, its log lines captured, a test
-// browser opener that only records the pages it is asked to open, and a stand-in for the native confirmation alert.
-// Re-exports the test keychain and runners (keychain-support.ts) and the bridge stand-in (bridge-stand-in.ts).
-// Bridge-side helpers (owner sign-in, consent page, Firestore writes) come from packages/function/test.
+// Emulator-suite harness for the Mac app's core: the app launched on a test keychain, captured log lines, a recording
+// browser opener and a stand-in for the native confirmation alert. Re-exports keychain-support and bridge-stand-in;
+// bridge-side helpers come from packages/function/test.
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -62,8 +61,8 @@ export type LaunchedApp = {
  * fetch, the check for whether the Mac has a network, the app's API version, the confirmation alert (an alertStandIn's;
  * when omitted, any alert fails the step that shows it), the runner the app's `security` calls go through (recorded
  * either way; the real one when omitted), the fixture Mac the app syncs messages from (sync-support's withMacFixture;
- * no sync when omitted), and (F012) how it sends: without a runner of its own, its osascript runner refuses every send,
- * so no test ever runs the real osascript. F024: the permissions check's stand-in probes (permissions.test.ts); with
+ * no sync when omitted), and how it sends: without a runner of its own, its osascript runner refuses every send,
+ * so no test ever runs the real osascript; and the permissions check's stand-in probes (permissions.test.ts); with
  * none, the check is inert.
  */
 type LaunchOptions = Partial<
@@ -89,9 +88,9 @@ export type TestSendRequest = { id: string; to: string; text: string };
 /** An outbox change the app delivered, stamped with when it arrived. */
 export type SeenChange = OutboxChange & { at: number };
 
-/** An open send request reaches the linked app within this long of being created (F003 overview). */
+/** An open send request reaches the linked app within this long of being created. */
 const REALTIME_BUDGET_MS = 2_000;
-/** Served by the Hosting emulator from hosting/emulator-test/claude-client.json, with the client name "Claude" (F004 specs). */
+/** Served by the Hosting emulator from hosting/emulator-test/claude-client.json, with the client name "Claude". */
 export const CLAUDE_ID = emulatorFixture('claude-client.json');
 /** Time units, as epoch-millisecond arithmetic. */
 export const MINUTE_MS = 60 * 1_000;
@@ -106,7 +105,7 @@ export const EMULATOR_TOKEN_LIFETIME_S = 5;
 /** A sign-in a test expects never to begin times out this soon, so one that does fails the test quickly. */
 export const UNEXPECTED_SIGN_IN_TIMEOUT_MS = 1_000;
 /**
- * A sign-in the owner never finishes times out this soon, yet one the owner does finish (linkOwner, TS011's relink)
+ * A sign-in the owner never finishes times out this soon, yet one the owner does finish (linkOwner, or a relink)
  * completes within it, as does registering and opening the consent page.
  */
 export const UNFINISHED_SIGN_IN_TIMEOUT_MS = 3_000;
@@ -168,7 +167,7 @@ function launchApp(keychain: TestKeychain, { run: underlyingRun, ...options }: L
   return { app, browser: { opened, firstOpen }, logs, errors, commands, exits };
 }
 
-// The osascript runner of an app launched without its own (F012): a test never sends a real text.
+// The osascript runner of an app launched without its own: a test never sends a real text.
 function refusedOsascript(): never {
   throw new Error('a test ran osascript without a Messages stand-in');
 }
@@ -230,7 +229,7 @@ export function alertStandIn(): AlertStandIn {
   return { confirm, shown, choose, close };
 }
 
-/** The F002 sign-in for this client: the owner approves on the consent page and the client exchanges its code. */
+/** The OAuth sign-in for this client: the owner approves on the consent page and the client exchanges its code. */
 export async function signIn(clientId: string, idToken: string): Promise<TokenPair> {
   return exchangeForTokens(clientId, await authorizeWith(clientId, idToken));
 }

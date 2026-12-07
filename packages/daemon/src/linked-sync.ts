@@ -1,9 +1,5 @@
-// The live message sync while linked (F005-F007), split from app.ts: BridgeApp starts it when it becomes Linked and
-// stops it when it leaves. Each sync waits for the stop of every earlier one, so one pass runs at a time and the
-// watermark it reads is the last one saved. Its push and wipe calls (trpc.ts) go through the app's sync call, which
-// renews an expired session and holds at an API mismatch. Also the running sync's cloud-copy view, the owner's reset
-// (confirmed in an alert through the app's one-alert gate), (F008) the captioning choice kept on this Mac, and (F023)
-// the running sync's health, with a listener for each change and one more when a stop drops it.
+// The live message sync while linked: started when the app becomes Linked, stopped when it leaves.
+// Each sync waits for every earlier one to stop, so one pass runs at a time and reads the last saved watermark.
 import type { AlertGate } from './alert-gate.js';
 import type { AppOptions } from './app-options.js';
 import type { CloudCopyView } from './history-state.js';
@@ -18,13 +14,12 @@ export type LinkedSyncOptions = Pick<AppOptions, 'messageSync' | 'logger'> &
   Pick<MessageSyncOptions, 'bridgeUrl'> & {
     /** Makes a sync call to the bridge while linked, renewing an expired session as the app's other bridge calls do. */
     syncCall: <T>(request: (call: BridgeCallOptions) => Promise<T>) => Promise<T>;
-    /** The app's alerts, one at a time. */
     alerts: AlertGate;
   };
 type CloudCopyListener = (view: CloudCopyView) => void;
 
 export class LinkedSync {
-  /** The owner's captioning choice (F008; only with options.messageSync), read once from this Mac's file. */
+  /** The owner's captioning choice (only with options.messageSync), read once from this Mac's file. */
   readonly captioning: CaptioningSetting | undefined;
   private readonly listeners = new Set<CloudCopyListener>();
   private readonly healthListeners = new Set<() => void>();
@@ -37,23 +32,22 @@ export class LinkedSync {
     if (messageSync !== undefined) this.captioning = new CaptioningSetting({ userDataDir: messageSync.userDataDir });
   }
 
-  /** What the menu's cloud-copy line shows: the running sync's view; undefined until its state is known or while none runs. */
+  /** The running sync's cloud-copy view; undefined until its state is known or while none runs. */
   get cloudCopy(): CloudCopyView | undefined {
     return this.sync?.cloudCopy;
   }
 
-  /** Each change to the cloud-copy view of the sync running. */
   onChange(listener: CloudCopyListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  /** The running sync's health (F023); undefined while none runs. */
+  /** Undefined while no sync runs. */
   get health(): SyncHealthView | undefined {
     return this.sync?.health;
   }
 
-  /** Each change to the running sync's health, and its sync stopping (F023). */
+  /** Fires on each health change, and when the sync stops. */
   onHealth(listener: () => void): () => void {
     this.healthListeners.add(listener);
     return () => this.healthListeners.delete(listener);
@@ -83,15 +77,12 @@ export class LinkedSync {
     });
   }
 
-  /**
-   * The owner chose "Reset Cloud Copy…": asks to confirm (a click while another alert is open is ignored), and on Reset
-   * asks the running sync for a reset; nothing when no sync runs by then (no longer Linked).
-   */
+  /** Confirms "Reset Cloud Copy…" first; does nothing if no sync runs by then (no longer Linked). */
   async reset(): Promise<void> {
     if ((await this.options.alerts.show(resetAlert())) === RESET_CHOSEN) this.sync?.reset();
   }
 
-  /** Stops the sync running, if any, telling the health listeners it has none now (F023), and waits for every one to stop. */
+  /** Stops the running sync, if any, and waits for every earlier one to stop. */
   async stop(): Promise<void> {
     const sync = this.sync;
     this.sync = undefined;

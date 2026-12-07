@@ -1,9 +1,6 @@
-// F005 and F006 fixtures: the Mac's Messages database and Contacts as the app reads them, built with node:sqlite in temp
-// folders the app is pointed at in place of ~/Library/Messages and ~/Library/Application Support/AddressBook, and the
-// bridge's cloud copy (messages, chats) read as an administrator on the Firestore emulator; F006's writers (edits, unsends,
-// receipts, tapbacks, linked replies) are FixtureMessages methods, and storedMatching waits for a stored message's
-// changed fields; F008's attachments are attachment rows joined to their message (message_attachment_join). Only the
-// tables and columns the app reads are created. No fixture opens the real chat.db or Contacts.
+// Fixtures for the Mac's Messages database and Contacts, built with node:sqlite in temp folders the app is pointed at,
+// and the bridge's cloud copy read as an administrator on the Firestore emulator. Only the tables and columns the app
+// reads are created; no fixture opens the real chat.db or Contacts.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -42,7 +39,7 @@ export type MacFixture = {
  * it (a handle ID in the chat) when it is not the chat's first; its delivered and read times, the unit its times are
  * written in (Apple-epoch nanoseconds unless given seconds, as older rows hold them), and chatLink false to write the
  * row with no chat link yet (no chat_message_join row; addChatLink writes it), and any other chat.db columns it holds
- * (writeLinked's reply links), and (F008) its attachments, each an attachment row joined to it in the same write (setting
+ * (writeLinked's reply links), and its attachments, each an attachment row joined to it in the same write (setting
  * cache_has_attachments too).
  */
 type MessageOptions = {
@@ -61,7 +58,7 @@ type MessageOptions = {
   attachments?: FixtureAttachment[];
 };
 /**
- * An attachment row as Messages writes one (F008): its Messages attachment ID, its file's path (filename, which may
+ * An attachment row as Messages writes one: its Messages attachment ID, its file's path (filename, which may
  * start with "~"; null while none is known), MIME type and transfer name (null unless given), and hidden for a row
  * Messages hides (hide_attachment).
  */
@@ -82,7 +79,7 @@ export type TapbackReference = 'p:0/' | 'p:1/' | 'bp:' | '';
 type TapbackOptions = { quoting: string; kind?: TapbackKind; reference?: TapbackReference; emoji?: string; fromMe?: boolean; removed?: boolean };
 /** The message columns an older macOS's chat.db does not have yet (e.g. date_edited, associated_message_emoji). */
 export type FixtureMessagesOptions = { missingColumns?: string[] };
-/** The message columns an older macOS's chat.db lacks: F006's emoji, edit, unsend and inline-reply columns (F005's stay). */
+/** The message columns an older macOS's chat.db lacks: the emoji, edit, unsend and inline-reply columns. */
 export const OLDER_MACOS_MISSING_COLUMNS = ['associated_message_emoji', 'date_edited', 'date_retracted', 'thread_originator_guid'];
 /** An edit's new body (its text column and attributedBody blob) and its edit time (epoch ms). */
 type EditOptions = { text?: string | null; attributedBody?: Uint8Array | null; editedAtMs?: number };
@@ -142,13 +139,13 @@ const CHAT_DB_SCHEMA = `
   CREATE TABLE message_attachment_join (message_id INTEGER REFERENCES message (ROWID), attachment_id INTEGER REFERENCES attachment (ROWID),
     UNIQUE (message_id, attachment_id));
 `;
-// Within this long of a row's write, its message is in the cloud copy (F005).
+// Within this long of a row's write, its message is in the cloud copy.
 export const SYNC_BUDGET_MS = 5_000;
 // How often the cloud copy is read while a test waits for it.
 export const CLOUD_COPY_POLL_MS = 100;
 // The bridge's line for a sync call; the emulator's log repeats the line's text within one log line.
 export const SYNC_PUSHED_PREFIX = 'sync pushed:';
-// Fixture handles shared by the F005 tests: Jane's, the number on her Contacts card "(555) 123-4567", and a second
+// Fixture handles shared by the sync tests: Jane's, the number on her Contacts card "(555) 123-4567", and a second
 // member's, which has no card.
 export const JANE = '+15551234567';
 export const GROUP_MEMBER = '+15550001111';
@@ -175,7 +172,7 @@ export class FixtureMessages {
 
   /**
    * A group chat with these handles on this service, unnamed unless given a name, as Messages files it, with its own
-   * generated chat identifier unless given one (F007 TS008's sentinel chat GUID); its messages come from the first.
+   * generated chat identifier unless given one; its messages come from the first.
    */
   groupChat(handleIds: string[], service = 'iMessage', name = '', identifier = `chat${randomUUID().replaceAll('-', '')}`): FixtureChat {
     return this.chat(GROUP_STYLE, service, handleIds, { name, identifier });
@@ -185,7 +182,7 @@ export class FixtureMessages {
    * Writes a message into this chat as Messages would: from the chat's first handle or the member given, or from the
    * owner (is_from_me; as on the Mac, its handle_id is still the other person's), on the chat's service unless given.
    * Its sent time is now unless given; no delivered or read time, and no attributedBody or attachment unless given;
-   * given attachments (F008), their rows are written with it, at once (in one savepoint).
+   * given attachments, their rows are written with it, at once (in one savepoint).
    */
   write(chat: FixtureChat, { attachments = [], ...options }: MessageOptions): WrittenMessage {
     return this.atOnce(() => {
@@ -292,7 +289,7 @@ export class FixtureMessages {
   }
 
   /**
-   * chat.db is replaced by an older backup of it holding only its first `rows` rows (F007 TS007): every later row and
+   * chat.db is replaced by an older backup of it holding only its first `rows` rows: every later row and
    * its chat link go, and the message sequence value (sqlite_sequence) is `rows`, so the next row written is `rows` + 1.
    */
   restoreOlderBackup(rows: number): void {
@@ -349,7 +346,7 @@ export class FixtureMessages {
     return this.row(chat, from, columns, { sentAtMs, unit: timeUnit, chatLink });
   }
 
-  /** Messages joins this attachment row to this message (F008), as it does for a photo sent with a text. */
+  /** Messages joins this attachment row to this message, as it does for a photo sent with a text. */
   attach({ rowid }: Pick<WrittenMessage, 'rowid'>, { guid, filename, mimeType = null, transferName = null, hidden = false }: FixtureAttachment): void {
     const sql = 'INSERT INTO attachment (guid, filename, mime_type, transfer_name, hide_attachment) VALUES (?, ?, ?, ?, ?)';
     const attachment = this.insert(sql, guid, filename, mimeType, transferName, hidden ? 1 : 0);
@@ -452,7 +449,7 @@ export async function deleteFromCloudCopy(collection: 'messages' | 'chats', ...i
 }
 
 /**
- * Runs the body with a test reader (signed in as the owner) on this cloud-copy collection, or (F007) on the outbox,
+ * Runs the body with a test reader (signed in as the owner) on this cloud-copy collection, or on the outbox,
  * that hands each snapshot to onChange, from its first on (the body starts after it); closes the reader however the
  * body ends.
  */

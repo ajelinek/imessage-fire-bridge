@@ -1,10 +1,5 @@
-// F007 round 2 fixture: "a small history of <n> texts", written into the fixture chat.db before the app first links, in
-// place of history-support's 1,200-row fixture history: n texts from and to "+15551234567" in its one-to-one iMessage
-// chat, a minute apart up to now, every row with its chat link unless the scenario says otherwise. Written through
-// history-support's HistoryWriter, which keeps the cloud copy they should give; each text can be given its own text or
-// Messages ID, an inline reply naming an earlier text, or no chat link (skipped by a load, so not expected stored); one
-// text can be put in a group whose chat GUID the bridge would refuse (not expected stored). Also the deletion of the
-// newest texts written (TS009), and the check that a reset's wipe calls all came before its first push call.
+// "A small history of <n> texts" written into the fixture chat.db before the app first links, in place of
+// history-support's 1,200-row history; also deleting the newest texts and checking a reset wipes before it pushes.
 import { expect } from 'vitest';
 import { GROUP_MEMBER, JANE, MINUTE_MS } from './support.js';
 import { linkedWithHistory, type FixtureHistory, type HistoryText, type HistoryWriter, type WrittenHistory } from './history-support.js';
@@ -19,8 +14,8 @@ import type { FixtureChat, FixtureMessages, WrittenMessage } from './sync-suppor
  */
 export type SmallHistoryText = (nth: number, before: WrittenMessage[]) => Partial<HistoryText>;
 /**
- * "A small history of <n> texts": n, and what the scenario changes about each text; with `refusedChat` (F007 feature
- * review), its nth text is in a group of Jane and GROUP_MEMBER with this chat identifier instead (one whose chat GUID
+ * "A small history of <n> texts": n, and what the scenario changes about each text; with `refusedChat`, its
+ * nth text is in a group of Jane and GROUP_MEMBER with this chat identifier instead (one whose chat GUID
  * the bridge would refuse), so it is not expected stored.
  */
 export type SmallHistoryOf = { texts: number; each?: SmallHistoryText; refusedChat?: { nth: number; identifier: string } };
