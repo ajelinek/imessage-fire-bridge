@@ -248,7 +248,10 @@ Open **System Settings > Privacy & Security** and allow the app at the path the 
   opens a new conversation in Messages and presses Return for you, which needs this permission. macOS may also ask to
   let the app control System Events for this; allow it (**Privacy & Security > Automation**). Before pressing Return,
   the app checks that Messages is in front and shows the recipient and your exact text. If not, it presses nothing,
-  leaves the conversation open, and the send shows as **Unconfirmed** in the bridge panel's **History** tab.
+  leaves the conversation open, and the send shows as **Unconfirmed** in the bridge panel's **History** tab. A send
+  that runs into trouble after the check also shows as **Unconfirmed** and is never tried again, because Return may
+  already have been pressed; check Messages to see whether it went. A locked screen or a missing Accessibility
+  permission is caught before anything is pressed, so those sends are tried again later.
 
 After granting Full Disk Access, restart the app so it picks it up:
 

@@ -1,7 +1,8 @@
 // F014 TS001-TS005 (Mac side): a send to someone the owner has never texted still goes out. After the participant method
 // fails for a handle with no chat, the next attempt opens a new conversation (an imessage: or sms: URL) and presses
 // Return once Messages is verified to show it; a locked screen or missing Accessibility fails it with a reason the owner
-// can act on, and a conversation that cannot be verified ends it unconfirmed; once a chat exists, the chat method is used
+// can act on, and a conversation that cannot be verified, or a script that fails once Return may have been pressed, ends
+// it unconfirmed; once a chat exists, the chat method is used
 // again. On the emulator bridge with a fixture Mac and the Messages stand-in (send-support.ts), so no test runs the real
 // osascript, ioreg, open or System Events.
 import { setTimeout as delay } from 'node:timers/promises';
@@ -133,30 +134,48 @@ test('a press-return refused for want of Accessibility fails as accessibility_de
   }),
 );
 
-test('a new conversation Messages does not show as asked is never sent: no Return, unconfirmed as ui_unverified, no further attempt @errorPath', { timeout: 60_000 }, () =>
+test.each([
+  {
+    title: 'a new conversation Messages does not show as asked is never sent: no Return, unconfirmed as ui_unverified',
+    // Its front window does not show the new conversation (another recipient, text or focus) when the script checks it.
+    frontWindow: 'other' as const,
+    press: [],
+    reason: 'ui_unverified',
+    error: 'osascript exit 1 (9001)',
+    rows: 0,
+  },
+  {
+    title: 'a new-conversation script that fails after its window check may have pressed Return: unconfirmed as messages_error',
+    // Return is pressed (the text goes out), then osascript fails as System Events' reply times out.
+    frontWindow: 'shownConversation' as const,
+    press: ['sendsThenTimesOut' as const],
+    reason: 'messages_error',
+    error: 'osascript exit 1 (-1712)',
+    rows: 1,
+  },
+])('$title, with no further attempt @errorPath', { timeout: 60_000 }, ({ frontWindow, press, reason, error, rows }) =>
   withSendingApp(async ({ messages, token }) => {
-    // Given small send settings, Messages failing the participant send, and its front window not showing the new
-    // conversation (another recipient, text or focus) when the verify-then-press script checks it.
+    // Given small send settings, Messages failing the participant send, and the new-conversation attempt as the case says.
     await useSendSettings(SMALL);
-    messages.plan = ['fails'];
-    messages.frontWindow = 'other';
+    messages.plan = ['fails', ...press];
+    messages.frontWindow = frontWindow;
 
     // When a client queues a text to a new handle.
     const request = await queueSend(token, NEW_HANDLE);
 
-    // Then the new-conversation attempt presses nothing (no row), and the request ends unconfirmed as ui_unverified (the
-    // prefilled conversation is left open for the owner), with no next attempt.
+    // Then the request ends unconfirmed for the case's reason (the conversation is left for the owner to check), with no
+    // next attempt.
     const unconfirmed = await statusReaches(token, request.requestId, 'unconfirmed', RETRY_MS);
     expect(unconfirmed).toMatchObject({
-      reason: 'ui_unverified',
+      reason,
       nextAttemptAt: null,
-      attempts: [{ n: 1, method: 'participant', result: 'error' }, { n: 2, method: 'ui', result: 'error', error: 'osascript exit 1 (9001)' }],
+      attempts: [{ n: 1, method: 'participant', result: 'error' }, { n: 2, method: 'ui', result: 'error', error }],
     });
-    expect(messages.written).toEqual([]);
 
-    // And nothing more is tried, by ui or any method.
+    // And nothing more is tried, by ui or any method, so no text goes out twice.
     await delay(SMALL.backoffMaxSeconds * 1_000 + 500);
     expect(commands(messages.calls)).toEqual([OSASCRIPT, IOREG, OPEN, OSASCRIPT]);
+    expect(messages.written).toHaveLength(rows);
     expect((await sendStatus(token, request.requestId)).attempts).toHaveLength(2);
   }),
 );

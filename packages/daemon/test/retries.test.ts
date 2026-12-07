@@ -77,8 +77,10 @@ test('a phone number whose iMessage attempts fail is sent by SMS, as a participa
 
 test('a send that fails every attempt ends failed, exhausted, after exactly its attempts, each recorded @TS004 @errorPath', { timeout: 60_000 }, () =>
   withSendingApp(async ({ messages, token }) => {
-    // Given small send settings, and Messages failing every send.
+    // Given small send settings, and Messages failing every send: the new-conversation one for want of Accessibility,
+    // before Return could be pressed (a failure once it may have been pressed ends unconfirmed, new-recipient.test.ts).
     await useSendSettings(SMALL);
+    messages.plan = ['fails', 'fails', 'fails', 'deniesAccessibility'];
     messages.behavior = 'fails';
 
     // When a client queues a text to Jane's number.
