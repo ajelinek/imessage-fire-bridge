@@ -52,7 +52,7 @@ export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oaut
 /** What a refused reply must not carry: a token issued by /token or a tool result run by /mcp. */
 export const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
 /** Where every test client asks to be sent back after sign-in: the address its DCR registration and the Claude fixture declare. */
-export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
+const REDIRECT_URI ='http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
 /** The send basis a send the owner asked for names (outbox.create's and send_text's askedBy). */
 export const ASKED_BY_OWNER = { kind: 'owner' } as const;

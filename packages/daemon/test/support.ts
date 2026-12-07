@@ -112,7 +112,7 @@ export const UNFINISHED_SIGN_IN_TIMEOUT_MS = 3_000;
 /** The outage retry delay, shortened from production's so the app retries within the test. */
 export const OUTAGE_RETRY_MS = 500;
 /** One emulator access-token lifetime and the refresh after it: how long a menu line may take to change by default. */
-export const REFRESH_WAIT_MS = 2 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
+const REFRESH_WAIT_MS =2 * EMULATOR_TOKEN_LIFETIME_S * 1_000;
 /** The name the app registers with the bridge, which its consent page and its row in the Connected Apps panel show. */
 export const APP_NAME = 'iMessage Fire Bridge for Mac';
 // Long enough for the Firestore SDK's restarted Listen stream to get its first target response (about 15 ms measured).

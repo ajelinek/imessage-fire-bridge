@@ -94,7 +94,7 @@ const UNSENT = 5;
 const WITH_RECEIPTS = 300;
 // The SMS chat's other person, and the group's name.
 const SMS_FRIEND = '+15552223333';
-export const HIKING_CREW = 'Hiking Crew';
+const HIKING_CREW = 'Hiking Crew';
 // Every so many texts, one kept only in attributedBody, one inline reply, one tapback (on Jane's newest text) and one
 // system row in the group; every so many tapbacks, its take-back right after it.
 const ATTRIBUTED_BODY_EVERY = 10;
@@ -436,22 +436,6 @@ export async function afterQuietRestart(
   });
 }
 
-/**
- * Runs the steps once "the app's history load has finished": the Mac's Messages database holds the fixture history,
- * written before the app first links (linkedWithFixtureHistory, with the scenario's own sync settings `messageSync`),
- * its menu shows the cloud copy up to date and its sync calls have settled.
- */
-export function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>, messageSync: Partial<MessageSyncPaths> = {}): Promise<void> {
-  return linkedWithFixtureHistory(
-    async (linked, written) => {
-      await historyLoaded(linked);
-      await steps({ ...linked, ...written });
-    },
-    messageSync,
-    () => ({}),
-  );
-}
-
 /** "The app's history load has finished": its menu shows the cloud copy up to date and its sync calls have settled. */
 export async function historyLoaded({ launched, syncCalls }: Pick<RecordedLinkedApp, 'launched' | 'syncCalls'>): Promise<void> {
   await waitForUpToDate(launched.app, LOAD_BUDGET_MS);
@@ -549,7 +533,7 @@ export function wipedCountsLogged(logOffset: number, clientId: string, wipeCalls
 }
 
 /** The reset alert, deliberately not imported from the app's menu. */
-export const RESET_ALERT = {
+const RESET_ALERT = {
   type: 'warning',
   message: 'Reset the cloud copy?',
   detail:

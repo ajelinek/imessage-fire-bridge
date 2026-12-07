@@ -453,7 +453,7 @@ export async function deleteFromCloudCopy(collection: 'messages' | 'chats', ...i
  * that hands each snapshot to onChange, from its first on (the body starts after it); closes the reader however the
  * body ends.
  */
-export async function withTestReader<T>(name: 'messages' | 'chats' | 'outbox', onChange: (snapshot: QuerySnapshot) => void, body: () => Promise<T>): Promise<T> {
+async function withTestReader<T>(name: 'messages' | 'chats' | 'outbox', onChange: (snapshot: QuerySnapshot) => void, body: () => Promise<T>): Promise<T> {
   const { app, db } = emulatorApp(EMULATOR_OWNER_TOKEN);
   let unsubscribe = (): void => {};
   try {
