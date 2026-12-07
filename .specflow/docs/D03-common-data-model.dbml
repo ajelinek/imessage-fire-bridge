@@ -266,7 +266,7 @@ Table system {
   - trustedUsers: an AI guard, NOT a send allowlist. It lists the people (full name, email, phone) whose texts may ask
     the AI for a reply or an action. A message sender is trusted when its handle matches an entry's email or phone. The function labels each message it returns with trust (owner, trusted or untrusted), computed when it reads the message,
     so changing the list never rewrites messages. Skills use that label to decide whether to act without asking, and a send citing a trusted message (outbox askedBy) is verified against this list at create.
-    Phone numbers match on the last 10 digits. Only the owner writes it, from the menu-bar app, inside a transaction.
+    Phone numbers that both carry a country code match on all their digits; one written locally matches on the last 10. Only the owner writes it, from the menu-bar app, inside a transaction.
     MCP can only read it, so an injected text cannot make an agent trust its sender. The list stays small, far below the 1 MiB document limit.
     Built in F018 (API 14; trusted-people.ts). Stored as { data: { entries }, updatedAt (server time) }; a missing
     document is an empty list. Each entry: id (a UUID the bridge makes), fullName (trimmed, non-empty, at most
@@ -275,10 +275,12 @@ Table system {
     stored as E.164, a phone that is none in that region refused as BAD_REQUEST; email: a handle with "@", stored lowercase; a chat GUID or anything else is invalid in either), a
     field it lacks left out (never null), and addedAt (the bridge's client time, Timestamp.now(): a server timestamp
     cannot go inside an array). An update replaces fullName, phone and email (one left out is removed) and keeps id
-    and addedAt. Matching uses api-contract.ts's handleMatchKey, the one home of the rule: an email trimmed and
-    lowercased, else a handle's digits, the last 10 (all when fewer). Consequence, as specified: two numbers whose last
-    10 digits agree match (e.g. +44 5551234567 and +1 555 123 4567). A phone or email whose key equals another entry's
-    is refused as a duplicate (CONFLICT); an add beyond 200 entries is refused (PRECONDITION_FAILED); an unknown id is
+    and addedAt. Matching uses api-contract.ts's handlesMatch, the one home of the rule, for trust labels, askedBy
+    checks and duplicates alike: emails match trimmed and lowercased; two numbers that both start with "+" match only
+    when all their digits agree (+44 20 7946 0958 is not +1 207 946 0958); when either is written locally (chat.db's raw
+    5551234567, or (555) 123-4567), their last 10 digits (all when fewer) must agree, so +15551234567 matches both; a
+    handle with no "@" and no digit matches nothing. A phone or email that matches another entry's (stored entries are
+    E.164, so in practice the same number) is refused as a duplicate (CONFLICT); an add beyond 200 entries is refused (PRECONDITION_FAILED); an unknown id is
     NOT_FOUND. trust is computed from one read of this document per read call (read_thread, search_messages,
     messages_since), never cached, and never stored on a message. The owner's own messages (from.isMe) are labelled
     owner, never trusted, and cannot be cited as a trusted message: the owner is not an entry, and chat.db's is_from_me cannot tell the owner's typing from a text the bridge
