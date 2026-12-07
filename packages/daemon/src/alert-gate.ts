@@ -1,18 +1,13 @@
-// One confirmation alert at a time (F007's reset alert): a click that would show an alert while another is open is
-// ignored.
+// Shows one confirmation alert at a time: a click that would open a second alert is ignored.
 import type { AppOptions } from './app-options.js';
 import type { ConfirmAlert } from './menu.js';
 
 export class AlertGate {
-  // The alert that is open, if any.
   private openAlert: Promise<number> | undefined;
 
   constructor(private readonly confirm: AppOptions['confirm']) {}
 
-  /**
-   * Shows this alert and resolves with the index of the button chosen; while another alert is open, shows nothing and
-   * resolves undefined.
-   */
+  /** Resolves with the chosen button index, or undefined (showing nothing) while another alert is open. */
   async show(alert: ConfirmAlert): Promise<number | undefined> {
     return this.openAlert === undefined ? this.showOpen(alert) : undefined;
   }

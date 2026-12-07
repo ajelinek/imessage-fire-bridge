@@ -1,18 +1,5 @@
-// The app's core, with Electron kept at the edge (main.ts): start the bridge session (signing in through the browser
-// only when the Keychain holds no bridge session, or when the owner chooses Sign In…), open the link, refresh the bridge
-// session before each access token expires (retrying, as a restart does, while the network or the bridge is down, and
-// holding it while the keychain is locked), sign out when the bridge ends the sign-in, quit, publish the status the menu
-// shows, and while linked, sync the Mac's messages to the bridge and reset its copy (F005-F007). Split out: the status
-// (app-status.ts), the options (app-options.ts), the sync with its cloud-copy view and reset (F007) and captioning choice
-// (F008, linked-sync.ts), and its one-alert gate (alert-gate.ts), (F012) the sender of the queued texts (sender.ts), and
-// (F016) the owner's time zone sent to the bridge each time the link opens (owner-timezone.ts). The status is a
-// latest-value snapshot with listeners; the link's open send requests and their changes pass through, and to the
-// sender. F017: the tray popover's panels make their bridge calls through callBridge, as the sync and the sender do.
-// F019: whether every send is paused is held by sendPause (send-pause.ts), read on becoming linked and cleared on
-// leaving; the sender holds every send while it says paused, and resumes on its change to not paused. F023: the sync's
-// health and the unseen failed sends (failed-sends.ts) pass through for the menu-bar status (status-view.ts). F024: the
-// permissions check (permissions.ts) polls from start() until stop(), in every state, and its lost permission is the
-// status's first attention source.
+// The app's core, with Electron kept at the edge (main.ts): the bridge session and its refresh, the live link, the
+// status the menu shows, and what runs while linked (message sync, the sender, send pause, time zone sync).
 import type { StoredOAuthTokens } from '@modelcontextprotocol/client';
 import type { User } from 'firebase/auth';
 import { AlertGate } from './alert-gate.js';
@@ -35,13 +22,11 @@ type OutboxListener = (change: OutboxChange) => void;
 type StartOptions = Pick<SignInOptions, 'replaceStored' | 'restartOnly'>;
 
 const NO_SEND_REQUESTS: ReadonlyMap<string, SendRequestFields> = new Map();
-// Refresh halfway through each access token's lifetime, counted from when the session call returned them: well before expiry
-// for production's hour, and for the emulator's 5 s tokens still 1.5 s ahead of the earliest exp the bridge can
-// give (its exp counts whole seconds from issue, so a 5 s token may expire 4 s after it arrives). A revoked
-// session is then caught promptly and the refresh token keeps rotating.
+// Refresh halfway through each token's lifetime. The emulator's 5 s tokens may expire 4 s after arrival (exp counts
+// whole seconds from issue), so this still lands ahead of expiry, and a revoked session is caught promptly.
 const REFRESH_AT_LIFETIME_FRACTION = 1 / 2;
 
-/** When the next refresh is due, in ms from now: partway through the lifetime of tokens received at `receivedAtMs`, never negative. */
+/** Ms from now until the next refresh is due, never negative. */
 export function refreshDelayMs({ expiresInS, receivedAtMs, nowMs }: { expiresInS: number; receivedAtMs: number; nowMs: number }): number {
   return Math.max(0, receivedAtMs + expiresInS * 1_000 * REFRESH_AT_LIFETIME_FRACTION - nowMs);
 }
@@ -51,30 +36,27 @@ export class BridgeApp {
   private readonly listeners = new Set<StatusListener>();
   private readonly outboxListeners = new Set<OutboxListener>();
   private latest: AppStatus | undefined;
-  // While linked only: the latest bridge access token (memory only, never logged).
+  // Set only while linked; memory only, never logged.
   private accessToken: string | undefined;
   private link: Link | undefined;
-  // The message sync while linked, with its cloud-copy view and reset (linked-sync.ts).
   private readonly messageSync: LinkedSync;
-  // The sender of the queued texts while linked (F012), only with message sync's chat.db.
+  // Only with message sync's chat.db.
   private readonly sender: Sender | undefined;
-  // The owner's time zone kept in step with the bridge's while linked (F016), when the options ask for it.
   private readonly ownerTimezone: OwnerTimezoneSync | undefined;
-  /** Whether every send is paused (F019): the app's one owner of it, read by the menu, the sender and the popover. */
+  /** The app's single owner of the send-pause flag, read by the menu, the sender and the popover. */
   readonly sendPause: SendPause;
-  /** Whether a failed send is unseen (F023), cleared when History is opened. */
+  /** Whether a failed send is unseen; cleared when History is opened. */
   readonly failedSends: FailedSends;
-  /** What macOS allows the app (F024): checked from start() until stop(), and on the Permissions panel's ask. */
+  /** Polled from start() until stop(), in every state. */
   readonly permissions: PermissionCheck;
-  // The sign-in page opened for the sign-in in progress (set only while signing in); memory only, since it
-  // carries the PKCE challenge.
+  // Set only while signing in; memory only, since it carries the PKCE challenge.
   private pendingSignInPage: URL | undefined;
-  // The next bridge-session refresh or outage retry, and the one in progress, if any (stop waits for it).
+  // stop() waits for the refresh in progress.
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshing: Promise<void> | undefined;
-  // From start() until stop(): only then does a refresh or retry schedule another, or open the link.
+  // Only while running does a refresh or retry schedule another, or open the link.
   private running = false;
-  // The start or refresh "Unlock Keychain…" runs, while it is in progress (another click then does nothing).
+  // A second "Unlock Keychain…" click while one is in progress does nothing.
   private unlocking: Promise<void> | undefined;
 
   constructor(private readonly options: AppOptions) {
@@ -98,37 +80,36 @@ export class BridgeApp {
     if (options.ownerTimezone !== undefined) this.ownerTimezone = new OwnerTimezoneSync({ ...options.ownerTimezone, logger, call: (request) => this.syncCall(request) });
   }
 
-  /** The last status published, or undefined until the first one is published. */
+  /** Undefined until the first status is published. */
   get status(): AppStatus | undefined {
     return this.latest;
   }
 
-  /** The Firebase user the link is signed in as, or null while unlinked. */
+  /** Null while unlinked. */
   get firebaseUser(): User | null {
     return this.link?.auth.currentUser ?? null;
   }
 
-  /** What the menu's cloud-copy line shows while linked (F007): see LinkedSync.cloudCopy. */
   get cloudCopy(): CloudCopyView | undefined {
     return this.messageSync.cloudCopy;
   }
 
-  /** The owner's captioning choice kept on this Mac (F008): saved at once; none without message sync. */
+  /** Saved on this Mac at once; none without message sync. */
   get captioning(): LinkedSync['captioning'] {
     return this.messageSync.captioning;
   }
 
-  /** The running sync's health (F023): its last confirmed pass and whether it fails persistently; none while none runs. */
+  /** None while no sync runs. */
   get syncHealth(): LinkedSync['health'] {
     return this.messageSync.health;
   }
 
-  /** Each change to the sync's health, and the sync stopping (F023). */
+  /** Fires on each health change, and when the sync stops. */
   onSyncHealth(listener: () => void): () => void {
     return this.messageSync.onHealth(listener);
   }
 
-  /** The open send requests the link holds, by requestId; empty while unlinked. */
+  /** By requestId; empty while unlinked. */
   get openSendRequests(): ReadonlyMap<string, SendRequestFields> {
     return this.link?.outbox ?? NO_SEND_REQUESTS;
   }
@@ -138,42 +119,34 @@ export class BridgeApp {
     return () => this.listeners.delete(listener);
   }
 
-  /** Each change to the cloud-copy view while linked (F007). */
   onCloudCopy(listener: (view: CloudCopyView) => void): () => void {
     return this.messageSync.onChange(listener);
   }
 
-  /** Each change to the open send requests, in the order it happened, while linked. */
+  /** Changes arrive in the order they happened. */
   onOutboxChange(listener: OutboxListener): () => void {
     this.outboxListeners.add(listener);
     return () => this.outboxListeners.delete(listener);
   }
 
   /**
-   * Makes a bridge call (F017: a tray popover panel's) as the sync and sender make theirs: rejects as not linked while
-   * unlinked, renews an expired bridge session, and holds the app at an API mismatch.
+   * A popover panel's bridge call, made like the sync's: rejects while unlinked, renews an expired session, and holds
+   * the app at an API mismatch.
    */
   callBridge<T>(request: (call: BridgeCallOptions) => Promise<T>): Promise<T> {
     return this.syncCall(request);
   }
 
   /**
-   * Starts the bridge session (first launch: through the browser; a restart: from the Keychain), then opens the live link.
-   * A browser sign-in that fails or times out after opening the sign-in page publishes Signed out, and the start
-   * rejects; starting again signs in through the browser once more, keeping the registration the Keychain holds.
-   * A start that fails once the Keychain holds a bridge session (a restart, or a browser sign-in that saved its tokens
-   * and whose link then fails), other than as below, publishes the outage and resolves, and is retried until it links.
-   * A restart the bridge refuses for good ends the sign-in as a refused refresh does (Signed out, the Keychain item
-   * deleted) and resolves. A start whose stored credential cannot be used (the Keychain read refused as locked, an item
-   * that is not a readable bridge credential, or with `restartOnly`, no bridge session at all) publishes Keychain
-   * locked or Signed out and resolves. A start whose link the bridge refuses for another API version publishes the
-   * API mismatch and resolves. None of these opens the browser, and only the outage is retried.
+   * Starts the bridge session (browser on first launch, Keychain on restart), then opens the live link. Rejects only
+   * when it fails before the Keychain holds a session; later failures publish a status and resolve. Only an outage
+   * is retried, and none of these opens the browser.
    */
   async start({ replaceStored = false, restartOnly = false }: StartOptions = {}): Promise<void> {
     this.running = true;
-    // F024: permissions are local, so they are checked whatever the link does (a start again leaves the poll running).
+    // Permissions are local, so they are checked whatever the link does (a second start leaves the poll running).
     this.permissions.start();
-    // Whether the Keychain holds a bridge session to retry from: from a restart's first refresh, or once a browser sign-in saved its tokens.
+    // Whether the Keychain holds a bridge session to retry from.
     let sessionStored = false;
     try {
       const tokens = await this.startSession({
@@ -186,7 +159,7 @@ export class BridgeApp {
       sessionStored = true;
       const receivedAtMs = Date.now();
       const link = await this.openLiveLink(tokens);
-      // A stop() that landed meanwhile has returned without this link: close it here, so nothing stays linked.
+      // A stop() that landed meanwhile returned without this link, so close it here.
       if (!this.running) {
         await link.close();
         return;
@@ -200,20 +173,14 @@ export class BridgeApp {
     }
   }
 
-  /**
-   * The owner chose "Sign In…": starts again through the browser, registering anew over an item that is not a readable
-   * bridge credential or that still holds the bridge session of a sign-in the bridge ended (its delete failed).
-   */
+  /** "Sign In…": signs in through the browser, replacing whatever unusable item the Keychain holds. */
   signIn(): Promise<void> {
     return this.start({ replaceStored: true });
   }
 
   /**
-   * The owner chose "Unlock Keychain…": with a link open, runs the refresh the locked keychain held (one read, so macOS
-   * shows its unlock prompt), which resumes the refresh schedule once it succeeds, or signs out as any failed refresh
-   * does when the Keychain holds no usable bridge session or the bridge refuses it. Otherwise restarts from the Keychain
-   * (also one read), which signs out as any restart does when the bridge refuses it, and with no bridge session there,
-   * publishes Signed out without opening the browser. A call while that refresh or start is still in progress does nothing.
+   * "Unlock Keychain…": runs the held refresh if a link is open, otherwise restarts from the Keychain. Either way it is
+   * one Keychain read (so macOS shows its unlock prompt) and never opens the browser.
    */
   async unlockKeychain(): Promise<void> {
     if (this.unlocking) return;
@@ -225,7 +192,7 @@ export class BridgeApp {
     }
   }
 
-  /** The owner chose "Reset Cloud Copy…" (F007): asks to confirm, and on Reset resets (see LinkedSync.reset). */
+  /** "Reset Cloud Copy…": asks to confirm, then resets (see LinkedSync.reset). */
   resetCloudCopy(): Promise<void> {
     return this.messageSync.reset();
   }
@@ -237,12 +204,11 @@ export class BridgeApp {
   }
 
   /**
-   * Closes the link and ends the refresh and retry schedule, waiting for one in progress. A start still in progress
-   * is not waited for: it may finish its own stored-credential refresh, then closes any link it opens.
+   * Closes the link and ends the refresh schedule, waiting for a refresh in progress. A start in progress is not
+   * waited for; it closes any link it opens.
    */
   async stop(): Promise<void> {
-    // Stopped first, so a start, refresh or retry still in progress schedules nothing. A link a refresh or retry
-    // opens is closed here; one a start opens, that start closes.
+    // Cleared first, so a start, refresh or retry still in progress schedules nothing.
     this.running = false;
     clearTimeout(this.refreshTimer);
     await this.refreshing;
@@ -254,8 +220,8 @@ export class BridgeApp {
   }
 
   /**
-   * The owner quits: close the link and exit successfully, so the LaunchAgent's KeepAlive leaves the app quit.
-   * The Keychain item stays, so the next start relinks without the browser.
+   * Exits 0 so the LaunchAgent's KeepAlive leaves the app quit. The Keychain item stays, so the next start relinks
+   * without the browser.
    */
   async quit(): Promise<void> {
     try {
@@ -265,11 +231,8 @@ export class BridgeApp {
     }
   }
 
-  // A start whose stored credential cannot be used or whose link the bridge refused for another API version, or any
-  // failed start once the Keychain holds a bridge session (a restart, or a browser sign-in that saved its tokens), logs
-  // why (one line, quoting nothing of the item or of `security`'s output) and says so in the menu: a refusal from the
-  // bridge ends the sign-in as a refused refresh does, and any other failure is retried as an outage. Any failure before
-  // the Keychain holds a session rejects the start. Once stopped (even mid-start), the menu is left as it is.
+  // Logs one line (quoting nothing of the Keychain item or `security`'s output). A failure before the Keychain holds a
+  // session rejects the start; after that, a bridge refusal ends the sign-in and anything else is retried as an outage.
   private async afterFailedStart(error: unknown, sessionStored: boolean): Promise<void> {
     const held = heldStartStatus(error);
     if (!held && !sessionStored) throw error;
@@ -293,8 +256,7 @@ export class BridgeApp {
         fetch,
       });
     } catch (error) {
-      // Only a browser sign-in that opened its page leaves one pending; a failure before the page opens publishes
-      // nothing here (start publishes the others, as afterFailedStart says).
+      // Only a sign-in that opened its page publishes Signed out here; earlier failures publish nothing.
       if (this.pendingSignInPage !== undefined) this.updateStatus({ state: 'signedOut' });
       throw error;
     } finally {
@@ -311,22 +273,20 @@ export class BridgeApp {
     this.refreshAfter(refreshDelayMs({ expiresInS: expires_in, receivedAtMs, nowMs: Date.now() }));
   }
 
-  // One timer for the next refresh and for a retry, so stop() cancels either the same way; once stopped, none is set.
+  // One timer serves both refresh and retry, so stop() cancels either the same way.
   private refreshAfter(delayMs: number): void {
     if (!this.running) return;
     this.refreshTimer = setTimeout(() => void this.refreshNow(), delayMs);
   }
 
-  // Runs a bridge-session refresh (or outage retry) now, as the one in progress that stop() waits for. Any refresh or
-  // retry still armed is dropped: this one arms the next as it ends.
+  // Any armed refresh is dropped: this one arms the next as it ends.
   private refreshNow(): Promise<void> {
     clearTimeout(this.refreshTimer);
     this.refreshing = this.refreshSession();
     return this.refreshing;
   }
 
-  // The first refresh that succeeds makes the app Linked; a restart that got no answer has no link yet, so the retry
-  // that succeeds opens it. A failed refresh ends as afterFailedRefresh says.
+  // A restart that got no answer has no link yet, so the retry that succeeds opens it.
   private async refreshSession(): Promise<void> {
     const { bridge, logger, fetch } = this.options;
     try {
@@ -347,15 +307,8 @@ export class BridgeApp {
     }
   }
 
-  // Whichever refresh failed (scheduled, an outage retry, or the held refresh "Unlock Keychain…" runs with a link open):
-  // a Keychain read refused because the keychain is locked keeps the credential and the link, even during an outage,
-  // but publishes Keychain locked and schedules nothing: only "Unlock Keychain…" refreshes again (never from memory,
-  // since the rotated refresh token could not be saved). A Keychain that holds no usable bridge session ends the
-  // sign-in, leaving any item for "Sign In…" to replace; a refusal from the bridge ends it too, and the item with it. A
-  // retry whose link the bridge refused for another API version keeps the credential, publishes the API mismatch and
-  // schedules nothing, as such a start does. Any other failure (no answer from the bridge, at discovery, at the token
-  // request or at the link, or an answer that is neither a success nor a refusal) keeps the credential and the link and
-  // is retried as an outage, however each retry fails.
+  // A locked keychain schedules nothing: only "Unlock Keychain…" refreshes again, never from memory, since the rotated
+  // refresh token could not be saved. Any failure that is not a refusal or a mismatch is retried as an outage.
   private async afterFailedRefresh(error: unknown): Promise<void> {
     const unusable = unusableCredentialState(error);
     if (unusable === 'keychainLocked') this.holdUntilUnlocked();
@@ -365,25 +318,22 @@ export class BridgeApp {
     else this.retryAfterOutage();
   }
 
-  // Every end of a sign-in while the app runs comes here, and none opens the browser: the link closes, and the menu
-  // shows Signed out. When the bridge ended the sign-in, the whole Keychain item goes, registration and tokens, so
-  // "Sign In…" registers again: a revoked registration cannot be reused. Once stopped (even mid-refresh), the menu is
-  // left as it is.
+  // Never opens the browser. When the bridge ended the sign-in, the whole Keychain item goes (a revoked registration
+  // cannot be reused), so "Sign In…" registers again.
   private async endSignIn(status: SignedOutStatus): Promise<void> {
     await this.closeLink();
     if (status.reason === 'bridgeEnded') await this.forgetCredential();
     if (this.running) this.updateStatus(status);
   }
 
-  /** Signs out as when the bridge ends the sign-in, once this Mac's own registration was revoked (the Connected Apps panel). */
+  /** Signs out after this Mac's own registration was revoked from the Connected Apps panel. */
   async endRevokedSignIn(): Promise<void> {
-    // A refresh in progress settles first: it either fails now, ending the sign-in itself, or got tokens the revoke
-    // already killed and must not open a link once the sign-in has ended.
+    // Let a refresh in progress settle first, so tokens the revoke already killed cannot open a link afterwards.
     await this.refreshing;
     await this.endSignIn({ state: 'signedOut', reason: 'bridgeEnded' });
   }
 
-  // A delete that fails is logged (its exit status only), and the sign-out goes on.
+  // A failed delete is logged (exit status only) and the sign-out goes on.
   private async forgetCredential(): Promise<void> {
     try {
       await this.keychain.delete();
@@ -392,12 +342,10 @@ export class BridgeApp {
     }
   }
 
-  // The keychain is locked: publish so, and arm nothing. Once stopped (even mid-refresh), the menu is left as it is.
   private holdUntilUnlocked(): void {
     if (this.running) this.updateStatus({ state: 'keychainLocked' });
   }
 
-  // No refresh or retry stays armed, and the link closes (its listener, then its Firebase sign-in).
   private async closeLink(): Promise<void> {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = undefined;
@@ -406,15 +354,12 @@ export class BridgeApp {
     await link?.close();
   }
 
-  // The bridge refused the link or a sync call for another API version: publish so (which stops message sync), and
-  // close any link. Once stopped, the menu is left as it is.
   private async holdAtApiMismatch(error: ApiVersionMismatchError): Promise<void> {
     if (this.running) this.updateStatus(apiMismatchStatus(error));
     await this.closeLink();
   }
 
-  // The outage is named by whether the Mac has a network, and published only when that changes, so a retry that
-  // fails the same way leaves the menu as it is. Once stopped (even mid-start or mid-retry), nothing is retried.
+  // Published only when the outage kind changes, so a retry that fails the same way leaves the menu as it is.
   private retryAfterOutage(): void {
     if (!this.running) return;
     const { isOnline = () => true, retryDelayMs = OUTAGE_RETRY_DELAY_MS } = this.options;
@@ -428,7 +373,6 @@ export class BridgeApp {
     return openLink({ bridge, accessToken: access_token, logger, fetch, apiVersion, onChange: (change) => this.publishOutboxChange(change) });
   }
 
-  // Becoming Linked (the first link, or a relink) starts what runs while linked.
   private publishLinked(): void {
     this.updateStatus({ state: 'linked', host: this.options.bridge.baseUrl.host });
     this.options.logger.info('linked');
@@ -438,7 +382,7 @@ export class BridgeApp {
     this.ownerTimezone?.start();
   }
 
-  // Each sync call (push or wipe) and send call (F012) renews an expired bridge session as the app's other bridge calls do.
+  // An API mismatch on any call holds the app at that status.
   private async syncCall<T>(request: (call: BridgeCallOptions) => Promise<T>): Promise<T> {
     const accessToken = this.accessToken;
     if (accessToken === undefined) throw new Error('not linked');
@@ -450,10 +394,8 @@ export class BridgeApp {
     });
   }
 
-  // Makes a bridge call with this access token. When the bridge answers 401 because the session expired while the app
-  // runs and is linked, the bridge session is refreshed now (or the refresh in progress is awaited) and, while still
-  // running and linked, the call is made once more with the new token, silently. A refused refresh signs out as any
-  // refresh does, and the call's refusal stands.
+  // On a 401 while linked, refreshes (or awaits the refresh in progress) and retries the call once with the new token.
+  // If the refresh fails, the call's refusal stands.
   private async withRenewedSession<T>(accessToken: string, call: (accessToken: string) => Promise<T>): Promise<T> {
     try {
       return await call(accessToken);
@@ -467,7 +409,6 @@ export class BridgeApp {
     }
   }
 
-  // The options of a call to the bridge made with this access token.
   private bridgeCall(accessToken: string): BridgeCallOptions {
     const { bridge, fetch, apiVersion } = this.options;
     return { bridge, accessToken, fetch, apiVersion };
@@ -485,8 +426,7 @@ export class BridgeApp {
     await this.options.openBrowser(url);
   }
 
-  // Leaving Linked drops the access token, stops the message sync, the sender and the owner's time zone sync, and (F019)
-  // forgets whether sending is paused.
+  // Leaving Linked drops the access token, stops everything that runs while linked, and forgets the send pause.
   private updateStatus(status: AppStatus): void {
     if (status.state !== 'linked') {
       this.accessToken = undefined;

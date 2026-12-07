@@ -1,9 +1,5 @@
-// The send history (F021): the outbox is the history (D03), so this reads it and keeps nothing of its own. Every
-// request, newest first by createdAt (its single-field index), a page at a time after the request `before` names. Each
-// entry is the request as outbox.status shows it (outbox-store.ts's sendStatusOf: its attempts carry no bodies, D03),
-// with its own text (the only text in history, as the pending-sends list shows it) and the app that requested it,
-// resolved from oauthClients by its creator (connected-apps.ts: the raw client_id never leaves the bridge). A read only:
-// nothing here writes or logs.
+// The send history: the outbox is the history, so this reads it and keeps nothing of its own. Each entry carries its
+// text and requesting app, never the raw client_id. A read only: nothing here writes or logs.
 import type { Query } from 'firebase-admin/firestore';
 import { requestingApps, type RequestingApp } from './connected-apps.js';
 import { db } from './firebase.js';

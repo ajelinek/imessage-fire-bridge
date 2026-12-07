@@ -1,16 +1,6 @@
-// F007 fixtures: "the fixture history" the Mac's Messages database holds before the app first links (1,200 rows across
-// a one-to-one iMessage chat, a one-to-one SMS chat and the "Hiking Crew" group: texts, some kept only in attributedBody
-// and some inline replies, system rows, tapbacks and take-backs, edits, unsends and receipts, every row chat-linked),
-// written through a HistoryWriter, which keeps the cloud copy each row it writes should give (a test-side model, built
-// from the fixture's own inputs, not from the app's code), and the check that the cloud copy matches it. Built on
-// sync-support's FixtureMessages; nothing here opens the real chat.db. Also the stand-in for an app stopped after its
-// nth confirmed push call (heldAfterConfirmedCalls), the app
-// linked with a history written first (linkedWithHistory, linkedWithFixtureHistory, withHistoryLoaded, historyLoaded),
-// a new text's reaching the cloud copy once (expectNewTextSyncedOnce), and the restart after which a finished load is
-// not rerun (afterQuietRestart). For the reset (F007): the owner's answer to the reset alert (answerResetAlert,
-// RESET_ALERT), "a forged message" (writeForgedMessage), "the bridge's other records" (writeOtherRecords, compared field
-// for field by expectOtherRecordsUnchanged) and the bridge's "sync wiped" lines (wipedCountsLogged). The writer also
-// restores an older backup of chat.db (F007 TS007), and takes the Contacts names and group name sentinels expect (TS008).
+// The fixture history (1,200 rows across a one-to-one iMessage chat, an SMS chat and a group) written through a
+// HistoryWriter that models the expected cloud copy, plus helpers for linking with a history, the cloud-copy reset and
+// the bridge's other records. Built on sync-support's FixtureMessages; nothing here opens the real chat.db.
 import { randomUUID } from 'node:crypto';
 import { expect, onTestFinished, vi } from 'vitest';
 import {
@@ -64,8 +54,8 @@ import {
 /**
  * A text as the writer writes it: its text, kept only in attributedBody when given, from the owner or from a member of
  * the chat (its first unless given), its sent time (now unless given), its delivered and read times, the message it
- * answers as an inline reply, its Messages ID (a new one unless given; F007 TS008's sentinels), and chatLink false to
- * write it with no chat link (F007 TS009: a load skips it, so it is not expected stored).
+ * answers as an inline reply, its Messages ID (a new one unless given), and chatLink false to
+ * write it with no chat link (a load skips it, so it is not expected stored).
  */
 export type HistoryText = {
   text: string;
@@ -91,10 +81,10 @@ type ExpectedMessage = SyncedDocument & { reactions: StoredReaction[] };
 /** A tapback row as written: its ROWID, its sender, its message's Messages ID, its kind, whether it takes one back, and when. */
 type TapbackRow = { rowid: number; from: string; target: string; kind: TapbackKind; removed: boolean; at: Date };
 
-// The fixture history's size (F007 specs): 1,200 rows, of them these texts, system rows, tapbacks and take-backs; and
+// The fixture history's size: 1,200 rows, of them these texts, system rows, tapbacks and take-backs; and
 // how many texts are edited, unsent, and have delivered and read times.
 const TEXTS = 1_100;
-// The bridge's settings document (D03 system/settings), one of "the bridge's other records".
+// The bridge's settings document (system/settings), one of "the bridge's other records".
 const SETTINGS_PATH = 'system/settings';
 const SYSTEM_ROWS = 40;
 const TAPBACKS = 50;
@@ -104,7 +94,7 @@ const UNSENT = 5;
 const WITH_RECEIPTS = 300;
 // The SMS chat's other person, and the group's name.
 const SMS_FRIEND = '+15552223333';
-export const HIKING_CREW = 'Hiking Crew';
+const HIKING_CREW = 'Hiking Crew';
 // Every so many texts, one kept only in attributedBody, one inline reply, one tapback (on Jane's newest text) and one
 // system row in the group; every so many tapbacks, its take-back right after it.
 const ATTRIBUTED_BODY_EVERY = 10;
@@ -132,7 +122,7 @@ const FORGED_TEXT = 'Forged text';
 const TRUSTED_HANDLES = ['+15553334444', 'trusted@example.com'];
 
 /**
- * The names the cloud copy should give (F007 TS008's sentinels): the group's display name ("Hiking Crew" unless
+ * The names the cloud copy should give: the group's display name ("Hiking Crew" unless
  * given), and the Contacts name of each handle a card names (none unless given).
  */
 export type HistoryNames = { groupName?: string; contactNames?: ReadonlyMap<string, string> };
@@ -211,8 +201,8 @@ export class HistoryWriter {
   }
 
   /**
-   * chat.db is replaced by an older backup holding only its first `rows` rows (FixtureMessages.restoreOlderBackup, F007
-   * TS007): the later rows are no longer expected, as delete has it.
+   * chat.db is replaced by an older backup holding only its first `rows` rows (FixtureMessages.restoreOlderBackup): the
+   * later rows are no longer expected, as delete has it.
    */
   restoreOlderBackup(rows: number): void {
     this.fixture.restoreOlderBackup(rows);
@@ -282,7 +272,7 @@ function textRow({ text, guid, attributedBodyOnly = false, fromMe = false, from,
 }
 
 /**
- * Writes the fixture history (F007 specs) in one transaction into Jane's one-to-one iMessage chat, a new one-to-one SMS
+ * Writes the fixture history in one transaction into Jane's one-to-one iMessage chat, a new one-to-one SMS
  * chat with SMS_FRIEND and a new "Hiking Crew" group of Jane and GROUP_MEMBER: 1,100 texts in turn across the three
  * chats, a minute apart (every 10th kept only in attributedBody, every 20th an inline reply to its chat's previous
  * text, 300 with delivered and read times, every other one from the owner), 40 system rows in the group, 50 tapbacks
@@ -389,8 +379,8 @@ export type HistoryWrite<Written extends FixtureHistory> = (history: HistoryWrit
 /**
  * Runs the steps with the Mac's Messages database holding the history `write` writes before the app first links (with
  * no connected app but this Mac), and the app linked as sync-call-record's recorded setup has it, with the scenario's
- * own sync settings (`messageSync`, e.g. F007 TS006's clock); `alsoBeforeLink` gives what the test also starts
- * recording on the app, or scripts on its sync calls, or the apps it connects (F007 TS011's Claude Code), before it
+ * own sync settings (`messageSync`, e.g. a clock); `alsoBeforeLink` gives what the test also starts
+ * recording on the app, or scripts on its sync calls, or the apps it connects (e.g. Claude Code), before it
  * links, which the steps get with the history as written.
  */
 export async function linkedWithHistory<Written extends FixtureHistory, Extra extends object>(
@@ -446,22 +436,6 @@ export async function afterQuietRestart(
   });
 }
 
-/**
- * Runs the steps once "the app's history load has finished": the Mac's Messages database holds the fixture history,
- * written before the app first links (linkedWithFixtureHistory, with the scenario's own sync settings `messageSync`),
- * its menu shows the cloud copy up to date and its sync calls have settled.
- */
-export function withHistoryLoaded(steps: (loaded: LoadedHistory) => Promise<void>, messageSync: Partial<MessageSyncPaths> = {}): Promise<void> {
-  return linkedWithFixtureHistory(
-    async (linked, written) => {
-      await historyLoaded(linked);
-      await steps({ ...linked, ...written });
-    },
-    messageSync,
-    () => ({}),
-  );
-}
-
 /** "The app's history load has finished": its menu shows the cloud copy up to date and its sync calls have settled. */
 export async function historyLoaded({ launched, syncCalls }: Pick<RecordedLinkedApp, 'launched' | 'syncCalls'>): Promise<void> {
   await waitForUpToDate(launched.app, LOAD_BUDGET_MS);
@@ -494,7 +468,7 @@ export async function writeForgedMessage(chat: FixtureChat): Promise<string> {
  * test ends.
  */
 export async function writeOtherRecords(): Promise<OtherRecords> {
-  // Scheduled, not queued: a linked app with message sync sends a queued request (F012), changing it.
+  // Scheduled, not queued: a linked app with message sync sends a queued request, changing it.
   const request = await createSendRequest('scheduled');
   const updatedAt = timestamp(Date.now());
   const settings = { sendsPaused: { booleanValue: false }, maxAttempts: { integerValue: '15' }, defaultPhoneRegion: { stringValue: 'US' }, updatedAt };
@@ -508,7 +482,7 @@ export async function writeOtherRecords(): Promise<OtherRecords> {
   return records;
 }
 
-// A trusted list entry (D03 trustedUsers) for this handle: a phone, or an email.
+// A trusted list entry for this handle: a phone, or an email.
 function trustedEntry(handle: string, index: number, addedAt: { timestampValue: string }): object {
   const contact = handle.includes('@') ? { email: { stringValue: handle } } : { phone: { stringValue: handle } };
   return { mapValue: { fields: { id: { stringValue: `trusted-${index}` }, fullName: { stringValue: `Trusted ${index}` }, ...contact, addedAt } } };
@@ -516,7 +490,7 @@ function trustedEntry(handle: string, index: number, addedAt: { timestampValue: 
 
 /**
  * Each of the bridge's other records is unchanged, field for field (its create and update times included), except that
- * a wipe call increments system/settings' data.syncEpoch (F011), with its updatedAt: its other fields are unchanged, and
+ * a wipe call increments system/settings' data.syncEpoch, with its updatedAt: its other fields are unchanged, and
  * data holds nothing else.
  */
 export async function expectOtherRecordsUnchanged(records: OtherRecords): Promise<void> {
@@ -558,8 +532,8 @@ export function wipedCountsLogged(logOffset: number, clientId: string, wipeCalls
   });
 }
 
-/** The reset alert (F007), deliberately not imported from the app's menu. */
-export const RESET_ALERT = {
+/** The reset alert, deliberately not imported from the app's menu. */
+const RESET_ALERT = {
   type: 'warning',
   message: 'Reset the cloud copy?',
   detail:

@@ -1,6 +1,4 @@
-// The refused sync calls' credentials and answers, shared by F005's refused push calls (sync-refusals.test.ts, TS015)
-// and F007's refused wipe calls (wipe-refusals.test.ts, TS015): each row names the credential the test's call carries,
-// how the test gets it from the tokens it holds, and the answer the bridge gives it. Kept apart from
+// The refused sync calls' credentials and answers, shared by the refused push and wipe call tests. Kept apart from
 // sync-call-record.ts, which is near its size limit.
 import { expect } from 'vitest';
 import { API_VERSION, INCOMPATIBLE_API_VERSION_ERROR, INCOMPATIBLE_API_VERSION_STATUS } from '../../function/src/api-contract.js';
@@ -24,7 +22,7 @@ export type Refusal = {
 
 export const BRIDGE_VERSION = String(API_VERSION);
 export const NOT_SIGNED_IN = 'not signed in (401)';
-// Not "not the Mac app" (F009), which the revoked app's base-URL token would also be refused as once the app linked.
+// Not "not the Mac app", which the revoked app's base-URL token would also be refused as once the app linked.
 const SIGNED_OUT = 'not signed in (401), saying the owner signed the app out';
 export const API_MISMATCH = "an API mismatch (409 incompatible_api_version) naming the bridge's version";
 
@@ -62,7 +60,7 @@ export const VERSION_BELOW_REFUSAL: Refusal = {
 
 /**
  * Another app signs in for the bridge's public address, before the app links: the app, signing in after it, is the Mac
- * app (F009: the latest base-URL sign-in is the Mac app's, and signs any earlier one out of base-URL access). Its access
+ * app (the latest base-URL sign-in is the Mac app's, and signs any earlier one out of base-URL access). Its access
  * token is re-signed to outlast the scenario.
  */
 export async function otherAppBeforeLink(): Promise<OtherApp> {

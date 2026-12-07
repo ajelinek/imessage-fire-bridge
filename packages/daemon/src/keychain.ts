@@ -1,18 +1,12 @@
-// The app's one Keychain item, through macOS's /usr/bin/security.
-// `security -i` reads its command line from stdin and the value goes in hex (-X), so no secret is ever on a
-// process argv. The item's ACL trusts /usr/bin/security, which created it (accepted risk, F003 overview).
-// Interactive mode reads stdin in 4096-byte lines: a command of up to 4095 bytes arrives whole, a longer one
-// is split and its first part runs alone, without the keychain path that ends it (measured on macOS 27 by a
-// read-only probe on a test keychain; test/keychain.test.ts holds the bound). So a longer command is refused
-// before `security` starts; the stored value is hex, so it gets about half of what the line has left.
+// The app's one Keychain item, through /usr/bin/security. Security: `security -i` reads commands from stdin and the
+// value goes in hex (-X), so no secret is ever on a process argv; the item's ACL trusts /usr/bin/security (accepted risk).
+// Interactive mode reads 4096-byte lines and runs a longer command split, so one over 4095 bytes is refused up front.
 import { spawn } from 'node:child_process';
 
 export const KEYCHAIN_SERVICE = 'imessage-fire-bridge';
 
 export type ProcessResult = { status: number | null; stdout: string; stderr: string };
-/** Starts `command` with `args`, writes `input` to its stdin, and resolves when it exits. */
 export type RunProcess = (command: string, args: readonly string[], input: string) => Promise<ProcessResult>;
-/** A read refusal that is not a plain failure: nothing stored, or a keychain that is locked and stays so. */
 type ReadRefusal = 'itemNotFound' | 'locked';
 /** Production omits `path` (the login keychain) and `run`; tests pass a dedicated keychain and/or an injected runner. */
 export type KeychainOptions = { account: string; path?: string; run?: RunProcess };
@@ -21,17 +15,13 @@ const SECURITY = '/usr/bin/security';
 const PROMPT = 'security> ';
 // What `security` prints on stderr once it has deleted an item (measured on macOS 27 on a test keychain).
 const DELETED_MESSAGE = 'password has been deleted.';
-/** The longest command line, in bytes, that `security -i` reads as one command. */
+/** Measured on macOS 27; test/keychain.test.ts holds the bound. */
 export const MAX_COMMAND_LINE_BYTES = 4095;
 // Interactive mode splits its command line on whitespace, so arguments may not contain any (or quotes).
 const UNSAFE_ARGUMENT = /[\s"'\\]/;
-// The read refusals the app tells apart, each by the exit status `security` gives its OSStatus (the low byte), or
-// else by its message where interactive mode reports it only on stderr. Only a missing item (errSecItemNotFound,
-// -25300) means there is nothing stored (a delete tells only this refusal apart); any other failure must not pass for
-// a first launch. A locked keychain that stays locked is one cause: the owner cancelled macOS's unlock prompt
-// (errSecUserCanceled, -128), macOS could not show it (errSecInteractionNotAllowed, -25308), or the password was wrong
-// (errSecAuthFailed, -25293). Their exits are worked out from the OSStatus, not yet captured from a real run (a manual
-// production check).
+// Matched by exit status (the OSStatus's low byte), else by stderr. Only errSecItemNotFound means nothing is stored;
+// any other failure must not pass for a first launch. The locked exits (-128, -25308, -25293) are derived from the
+// OSStatus, not yet captured from a real run.
 const READ_REFUSALS: readonly { cause: ReadRefusal; statuses: readonly number[]; message: RegExp }[] = [
   { cause: 'itemNotFound', statuses: [44], message: /could not be found in the keychain/ },
   {
@@ -41,7 +31,7 @@ const READ_REFUSALS: readonly { cause: ReadRefusal; statuses: readonly number[];
   },
 ];
 
-/** A Keychain read refused because the keychain is locked and stays so; its message holds no `security` output. */
+/** The keychain is locked and stays so; the message holds no `security` output. */
 export class KeychainLockedError extends Error {
   constructor(exitStatus: number | null) {
     super(`the keychain is locked (${securityExit(exitStatus)})`);
@@ -60,10 +50,7 @@ export class Keychain {
     this.run = run;
   }
 
-  /**
-   * The item's value, or undefined when there is none; throws KeychainLockedError when the keychain is locked and
-   * stays so, and another error when it cannot be read otherwise (denied). No error quotes `security`'s output.
-   */
+  /** Undefined when there is no item; throws KeychainLockedError when locked. No error quotes `security`'s output. */
   async read(): Promise<string | undefined> {
     const { status, stdout, stderr } = await this.security(['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', this.account, '-w']);
     if (status === 0 && stderr === '') return stdout;
@@ -73,17 +60,14 @@ export class Keychain {
     throw new Error(`Keychain read failed (${securityExit(status)})`);
   }
 
-  /** Creates or replaces the item's value; a failure's error quotes nothing of `security`'s output. */
+  /** A failure's error quotes nothing of `security`'s output. */
   async write(value: string): Promise<void> {
     const hex = Buffer.from(value, 'utf8').toString('hex');
     const { status, stderr } = await this.security(['add-generic-password', '-U', '-s', KEYCHAIN_SERVICE, '-a', this.account, '-X', hex]);
     if (status !== 0 || stderr !== '') throw new Error(`Keychain write failed (${securityExit(status)})`);
   }
 
-  /**
-   * Deletes the item, registration and tokens together; no item to delete is not an error. A failure's error quotes
-   * nothing of `security`'s output.
-   */
+  /** No item to delete is not an error. A failure's error quotes nothing of `security`'s output. */
   async delete(): Promise<void> {
     const { status, stderr } = await this.security(['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', this.account]);
     if (status === 0 && stderr === DELETED_MESSAGE) return;
@@ -119,8 +103,7 @@ function withoutPrompts(output: string): string {
   return output.replaceAll(PROMPT, '').trim();
 }
 
-// A Keychain error names a failed `security` call by its exit status alone: the app logs the error's message, and
-// what `security` printed can hold the item's value. Interactive mode can exit 0 and report the failure on stderr.
+// Security: errors name only the exit status, since what `security` printed can hold the item's value.
 function securityExit(status: number | null): string {
   return `security exit ${status ?? '-'}`;
 }

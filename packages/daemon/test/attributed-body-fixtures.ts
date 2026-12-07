@@ -1,8 +1,6 @@
-// attributedBody blobs as Messages writes them when the text column is NULL: a typedstream-archived NSAttributedString.
-// The short and medium blobs are the iphone plugin's reference blobs, byte for byte (its tests/test_server.py). Other
-// texts are archived in the same form by `attributedBody`, which swaps the medium blob's string run for the given
-// text: its byte length (one byte below 0x80, 0x81 + uint16 LE, or 0x82 + uint32 LE), the UTF-8 bytes, and the
-// attribute run's UTF-16 length, encoded the same way.
+// attributedBody blobs as Messages writes them when the text column is NULL (a typedstream-archived NSAttributedString).
+// The short and medium blobs are the iphone plugin's reference blobs; `attributedBody` builds others by swapping the
+// medium blob's string run and its length prefixes for the given text.
 
 export const SHORT_BLOB = Buffer.from(
   '040b73747265616d747970656481e803840140848484124e5341747472696275746564537472696e' +

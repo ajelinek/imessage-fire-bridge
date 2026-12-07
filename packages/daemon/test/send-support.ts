@@ -1,13 +1,6 @@
-// F012 and F013 send fixtures, on the emulator bridge with a fixture Mac (sync-support's withMacFixture): the linked app
-// launched with a Messages stand-in whose osascript runner records each call and, as Messages would, writes the owner's
-// row into the fixture chat.db (or fails, writes nothing, writes a row with a send error, or writes it late), so no
-// test runs the real osascript; texts queued and their status read through /trpc with the app's own token; and (F013)
-// the bridge's send settings, set for a test. F014: the stand-in also answers ioreg (the screen locked or not), records
-// the new conversation open would show, and sends it when the verify-then-press script runs with that handle and text
-// as its argv and the front window shows that conversation (else it aborts as the script does, pressing nothing; or it
-// fails, or denies Accessibility), so no test runs the real ioreg, open or System Events. F016: a text may be queued
-// with a sendAt (scheduled), and the app launched with a stand-in for the Mac's time zone. F027: and with the
-// permissions check's macOS stand-ins.
+// Send fixtures on the emulator bridge with a fixture Mac: the linked app launched with a Messages stand-in (osascript,
+// ioreg, open and System Events) that records each call and writes rows as Messages would, so no test runs the real
+// tools; texts queued and read through /trpc, and the bridge's send settings.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { FetchLike } from '@modelcontextprotocol/client';
@@ -49,7 +42,7 @@ export type Queued = { requestId: string; to: string; text: string };
 type MessagesSend = { target: string; text: string; service: string };
 /**
  * The launch options of a sending app: the fixture Mac's message sync, the Messages stand-in, and the bridge fetch,
- * (F016) the owner's time zone seam and (F027) the permissions check's macOS stand-ins, if any.
+ * the owner's time zone seam and the permissions check's macOS stand-ins, if any.
  */
 export type SendingOptions = {
   messageSync: MacFixture['appOptions']['messageSync'];
@@ -59,7 +52,7 @@ export type SendingOptions = {
   permissions?: PermissionCheckOptions;
 };
 export type Sending = { mac: MacFixture; jane: FixtureChat; messages: FakeMessages; launched: LaunchedApp; keychain: TestKeychain; token: string; options: SendingOptions };
-/** The bridge's send settings (D03 system/settings data), as a test sets them; F015's claim lease too, when given. */
+/** The bridge's send settings (system/settings data), as a test sets them, with the claim lease when given. */
 export type SendSettings = { maxAttempts: number; imessageAttemptsBeforeSms: number; backoffBaseSeconds: number; backoffMaxSeconds: number; claimLeaseSeconds?: number };
 
 // How long the app waits for a sent row, and how often it reads chat.db meanwhile (shortened from 60 s and 2 s).
@@ -186,7 +179,7 @@ export async function withSendingApp(
 
 /**
  * A client queues a text through outbox.create (a new requestId and text unless given); the bridge answers queued, or
- * (F016) scheduled when it is given a sendAt (a local date-time, in its timezone when given).
+ * scheduled when it is given a sendAt (a local date-time, in its timezone when given).
  */
 export async function queueSend(
   token: string,
@@ -237,12 +230,12 @@ export function sentAsSms({ args }: OsascriptCall): boolean {
   return args[1]?.includes(SMS_ACCOUNT) ?? false;
 }
 
-/** At the end of the test, removes any pause of all sends from system/settings (F019), its other fields kept. */
+/** At the end of the test, removes any pause of all sends from system/settings, its other fields kept. */
 export function resumeWhenFinished(): void {
   onTestFinished(() => writeFirestoreDocument('system/settings', {}, ['data.sendsPaused', 'data.sendsPausedAt']));
 }
 
-/** Sets the bridge's send settings for texts queued from now to the end of the test (F013), then removes them. */
+/** Sets the bridge's send settings for texts queued from now to the end of the test, then removes them. */
 export async function useSendSettings(settings: SendSettings): Promise<void> {
   await writeSendSettings(settings);
   onTestFinished(() => writeSendSettings(null));

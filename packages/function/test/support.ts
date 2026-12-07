@@ -1,8 +1,5 @@
-// Emulator-suite helpers: an MCP client's OAuth flow (self-registered or by published identity) against
-// the Hosting emulator, owner sign-in on the Auth emulator, and the Mac app's /firebase-token exchange and Firebase
-// session. Re-exports the Firebase accounts and sessions (emulator-accounts.ts), the Firestore records
-// (firestore-records.ts) and the re-signed tokens (token-copies.ts), so tests import them all from here.
-// Trimmed from the F001 spike's lib.ts (emulator paths only).
+// Emulator-suite helpers: an MCP client's OAuth flow against the Hosting emulator, owner sign-in, and the Mac app's
+// /firebase-token exchange. Re-exports emulator-accounts, firestore-records and token-copies, so tests import from here.
 // The Google popup is replaced by posting an emulator Firebase ID token to /authorize-complete.
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -55,11 +52,11 @@ export const RESOURCE_METADATA_URL = `${PUBLIC_BASE_URL.origin}/.well-known/oaut
 /** What a refused reply must not carry: a token issued by /token or a tool result run by /mcp. */
 export const ISSUED_OR_RUN = ['access_token', 'refresh_token', 'result'];
 /** Where every test client asks to be sent back after sign-in: the address its DCR registration and the Claude fixture declare. */
-export const REDIRECT_URI = 'http://127.0.0.1:7777/callback';
+const REDIRECT_URI ='http://127.0.0.1:7777/callback';
 export const STATE = 'test-state';
 /** The send basis a send the owner asked for names (outbox.create's and send_text's askedBy). */
 export const ASKED_BY_OWNER = { kind: 'owner' } as const;
-/** The bridge's invalid_grant description for a sign-in code or refresh token once the owner has signed its app out (F004). */
+/** The bridge's invalid_grant description for a sign-in code or refresh token once the owner has signed its app out. */
 const SIGNED_OUT_DESCRIPTION = 'The owner signed this app out of the bridge. Sign in again.';
 
 /** The URL of a fixture the Hosting emulator serves from hosting/emulator-test/. */
@@ -241,7 +238,7 @@ export async function freshAccessToken(connection: Connection): Promise<string> 
   return connection.tokens.access_token;
 }
 
-/** Registers a client and signs the owner in through it: the TS001 flow up to tokens. */
+/** Registers a client and signs the owner in through it: the OAuth flow up to tokens. */
 export async function connectAsOwner(): Promise<Connection> {
   return connectWith(await ownerIdToken());
 }

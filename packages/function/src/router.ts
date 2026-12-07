@@ -1,42 +1,6 @@
-// The bridge's one tRPC router (D04), mounted at /trpc behind the Mac app's bearer check and the API-version check
-// (index.ts). Procedures get the verified token's { uid, clientId } as context and take zod-checked input. Error
-// answers never echo input: the formatter keeps only the error's code. F005 adds sync.pushMessages: the Mac's new
-// chat.db rows, already decoded and named on the Mac (the bridge recomputes nothing), stored in one batched write; F006
-// adds updates to messages already stored (an edit's text, isOtp and editedAt; an unsend's text, isOtp and retractedAt;
-// a delivered or read receipt's deliveredAt or readAt) and tapbacks' reactions on them, merged into them in the same
-// write (message-store.ts). F007 adds sync.wipe for a reset: each call deletes up to 400 documents of the cloud copy,
-// messages first, then chats (message-store.ts), and takes no input, so no caller can name another collection. F008 adds
-// a message's attachments: each one's Messages attachment ID, name, MIME type and the caption the Mac made for it (the
-// bridge composes the stored text from the body and the captions, message-store.ts, and never captions); no field
-// carries a file's path, its contents or a captioning command. F009 adds the read namespace: the owner's chats, most
-// recent first (all, or a person's), and a chat's thread, page by page from the cloud copy (message-reads.ts), one-time
-// codes left out. Its procedures are what the MCP read tools call (mcp.ts). F010 adds the search procedures to it: the
-// messages with a query's words (by chat, sender or sent time), newest first, and the chats by name (message-search.ts).
-// F011 adds read.messagesSince: the messages stored after an opaque cursor, in chat.db ROWID order, a page at a time,
-// one-time codes left out; a cursor from before a reset (sync.wipe increments syncEpoch) is stale (message-reads.ts).
-// F012 adds the outbox namespace (outbox-store.ts): any signed-in client queues a text (create) and reads a request's
-// status; only the Mac app claims a request, marks it sending and records its attempt, as only it syncs (macAppOnly).
-// Its logs carry the requestId, status and client, never the recipient or text. F013 retries a failed attempt: its record
-// puts the request in retry_wait (or failed, its attempts exhausted), and a later claim answers which service the next
-// attempt sends through; an attempt may be recorded as RCS, the service of the row that confirmed it. F014: a claim also
-// answers the previous attempt's method, and a ui attempt (a new conversation) fails for its own reasons (screen_locked,
-// accessibility_denied), short codes like any other. F015: markSending takes the attempt's method and the Mac app's
-// start time, and the Mac app recovers a claimed or sending request whose lease has ended (recover) with the row it found
-// in chat.db, if any. F016: create takes an optional sendAt (a local date-time with no offset) and timezone (an IANA zone,
-// only with a sendAt); a sendAt with no zone and none known for the owner is a PRECONDITION_FAILED. The settings
-// namespace's setOwnerTimezone, the Mac app's only, keeps the owner's zone in step with the Mac's. F017: any signed-in
-// client (agents and the Mac app's popover) lists the open requests with their text (listPending), edits a scheduled or
-// queued one's text, recipient or time (edit), and cancels a scheduled, queued or retry_wait one (cancel), through
-// pending-sends.ts; a change its status does not allow is a normal answer (changed: false, with a reason), logged by its
-// reason only. F021: any signed-in client reads the send history (history): every request, newest first, with its
-// attempts, its text and the app that requested it (send-history.ts), a page at a time; a read, so it logs nothing.
-// F025: the settings namespace's get and update, the Mac app's only (no MCP tool), read and change the owner's settings
-// (settings.ts); a value its rules refuse is a normal answer naming each problem, logged by field name. F018 adds the
-// trusted namespace (trusted-people.ts): any signed-in client lists the owner's trusted people;
-// only the Mac app adds, updates and removes one (macAppProcedure), so no agent ever writes the list, whatever its tools.
-// Its logs carry the entry's id and the client, never a name, phone number or email. F019: any signed-in client reads
-// whether every send is paused (settings.sendsPaused); only the Mac app pauses or resumes (settings.setSendsPaused,
-// send-pause.ts), and while paused a claim takes nothing and answers paused.
+// The bridge's tRPC router, mounted at /trpc behind the Mac app's bearer and API-version checks (index.ts). Errors carry
+// only their code, never the input. Only the Mac app syncs, sends, and changes settings or the trusted list (macAppProcedure).
+// Logs carry ids, statuses and the client, never a recipient, text, name, phone number or email.
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import { initTRPC, TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -52,6 +16,7 @@ import {
   MAX_PARTICIPANTS,
   MAX_SEND_TEXT_LENGTH,
   MAX_TEXT_LENGTH,
+  REACTION_TYPES,
   type ConnectedApp,
   type OutboxStatus,
 } from './api-contract.js';
@@ -113,8 +78,7 @@ export type RevokedApp = { revoked: string; isThisCaller: boolean };
 // A string within a limit in UTF-16 code units (String.length), as api-contract.ts and the app measure it: zod's max
 // counts code points, which lets a string of astral characters through at up to twice the limit.
 const utf16Max = (max: number) => z.string().refine((value) => value.length <= max);
-// Firestore document ids, as api-contract.ts's isDocumentId takes them (within the limit in UTF-8 bytes, never a path
-// separator).
+// Firestore document ids: within the UTF-8 byte limit, never a path separator.
 const documentId = z.string().refine(isDocumentId);
 const handle = utf16Max(MAX_HANDLE_LENGTH).refine((value) => value.length > 0);
 const name = utf16Max(MAX_NAME_LENGTH).nullable();
@@ -123,8 +87,7 @@ const service = z.enum(['iMessage', 'SMS', 'MMS', 'RCS']);
 const time = z.number().int().nonnegative();
 const epochMs = time.nullable();
 const text = utf16Max(MAX_TEXT_LENGTH).nullable();
-// An attachment of a message (F008): its Messages attachment ID, name and MIME type (null when chat.db has none), and its
-// caption, only when the Mac made one.
+// A message's attachment: name and MIME type are null when chat.db has none; a caption only when the Mac made one.
 const attachment = z.object({
   guid: documentId,
   name,
@@ -148,10 +111,10 @@ const message = z.object({
   readAt: epochMs,
   editedAt: epochMs.optional(),
   retractedAt: epochMs.optional(),
-  // The Messages ID of the message an inline reply answers (F006); set once, at insert, and never updated.
+  // The Messages ID of the message an inline reply answers; set once, at insert, and never updated.
   replyToGuid: documentId.nullable().optional(),
   error: z.number().int(),
-  // The message's attachments (F008), only when it has any; its text stays the body, within MAX_TEXT_LENGTH.
+  // Only when it has any; its text stays the body, within MAX_TEXT_LENGTH.
   attachments: z.array(attachment).max(MAX_ATTACHMENTS_PER_MESSAGE).optional(),
 });
 const chat = z.object({
@@ -163,8 +126,8 @@ const chat = z.object({
   participantHandles: z.array(handle).max(MAX_PARTICIPANTS),
   lastMessageAt: epochMs,
 });
-// A stored message's current state, as the Mac read it after the message changed (F006): at least one of its fields
-// (an unsend carries no editedAt, and nothing clears a stored editedAt, retractedAt, deliveredAt or readAt).
+// A stored message's changed state, at least one field. An unsend carries no editedAt, and nothing clears a stored
+// editedAt, retractedAt, deliveredAt or readAt.
 const update = z
   .object({
     messageGuid: documentId,
@@ -176,14 +139,13 @@ const update = z
     readAt: time.optional(),
   })
   .refine(({ messageGuid: _id, ...fields }) => Object.values(fields).some((value) => value !== undefined));
-// A tapback on a stored message (F006): who sent it ("me" for the owner, else their handle), its type, its emoji (only,
-// and always, for the emoji type), when it was sent, and removed when it takes back its sender's tapback of that type
-// (and emoji).
+// A tapback on a stored message: `from` is "me" for the owner, else a handle; an emoji only (and always) for the emoji
+// type; `removed` takes back its sender's tapback of that type (and emoji).
 const reaction = z
   .object({
     messageGuid: documentId,
     from: handle,
-    type: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question', 'emoji']),
+    type: z.enum(REACTION_TYPES),
     emoji: utf16Max(MAX_EMOJI_LENGTH)
       .refine((emoji) => emoji.length > 0)
       .optional(),
@@ -206,22 +168,20 @@ const pushMessagesInput = z
     return items > 0 && items <= MAX_MESSAGES_PER_CALL;
   });
 
-// A page of the read namespace (F009): at most this many chats or messages, this many unless the call asks for fewer.
+// Read page sizes: the max, and the default when the call asks for none.
 const MAX_CHATS_PER_PAGE = 50;
 const CHATS_PER_PAGE = 20;
 const MAX_MESSAGES_PER_PAGE = 100;
 const MESSAGES_PER_PAGE = 50;
 const pageSize = (max: number, size: number) => z.number().int().min(1).max(max).default(size);
-// The chats, most recent first: only those a person (a phone number or email, in any common form) is in, when one is
-// named; the page after the chat `before` (the previous page's nextBefore).
+// `person` keeps only the chats that handle is in; `before` is the previous page's nextBefore.
 export const listChatsInput = z.object({ person: handle.optional(), limit: pageSize(MAX_CHATS_PER_PAGE, CHATS_PER_PAGE), before: documentId.optional() });
 // A chat's thread, newest page first: the page before the message `before` (the previous page's nextBefore).
 export const readThreadInput = z.object({ chatGuid: documentId, limit: pageSize(MAX_MESSAGES_PER_PAGE, MESSAGES_PER_PAGE), before: documentId.optional() });
-// The messages stored since a cursor (F011): the page after `cursor` (a previous call's), or a starting cursor without one.
+// The page after `cursor` (a previous call's), or a starting cursor without one.
 export const messagesSinceInput = z.object({ cursor: z.string().regex(CURSOR_PATTERN).optional(), limit: pageSize(MAX_MESSAGES_PER_PAGE, MESSAGES_PER_PAGE) });
 
-// A search (F010): a query with a word in it, within a length; at most this many hits per call, this many unless the
-// call asks for fewer.
+// A search query needs a word in it; hit counts are the max per call and the default.
 const MAX_MESSAGE_QUERY_LENGTH = 500;
 const MAX_CHAT_QUERY_LENGTH = 200;
 const MAX_MESSAGE_HITS = 50;
@@ -230,8 +190,7 @@ const MAX_CHAT_HITS = 20;
 const CHAT_HITS = 10;
 const searchQuery = (max: number) => utf16Max(max).refine((query) => query.trim().length > 0);
 const sentTime = z.iso.datetime({ offset: true });
-// The messages with the query's words, newest first: only a chat's, a sender's (a phone number or email, in any common
-// form), or those sent at or after `after` and before `before`, when asked.
+// Optional filters: a chat, a sender handle, and a sent-time window [after, before).
 export const searchMessagesInput = z
   .object({
     query: searchQuery(MAX_MESSAGE_QUERY_LENGTH),
@@ -245,18 +204,16 @@ export const searchMessagesInput = z
 // The chats whose name has the query's words, most recently active first.
 export const searchChatsInput = z.object({ query: searchQuery(MAX_CHAT_QUERY_LENGTH), limit: pageSize(MAX_CHAT_HITS, CHAT_HITS) });
 
-// A send (F012): its requestId (the caller's UUID, so a retry never sends twice), a recipient of at most this many
-// characters (a handle or a chat's GUID, normalized by outbox-store.ts) and a text with a word in it; an attempt's error
-// and a failure's reason are short, non-sensitive codes or notes.
+// A send's requestId is the caller's UUID, so a retry never sends twice. An attempt's error and a failure's reason are
+// short, non-sensitive codes or notes.
 const MAX_RECIPIENT_LENGTH = 1_000;
 const MAX_REASON_LENGTH = 200;
 export const sendRequestInput = z.object({ requestId: z.uuid() });
 const note = utf16Max(MAX_REASON_LENGTH).refine((value) => value.length > 0);
-// F016: when to send, as a local date-time with no offset naming a real date and time, and an IANA zone (at most this
-// many characters) to read it in.
+// When to send: a local date-time with no offset that names a real time, read in an IANA zone.
 const MAX_TIMEZONE_LENGTH = 100;
 const timeZone = utf16Max(MAX_TIMEZONE_LENGTH).refine(isTimeZone);
-// A send's recipient, text and time, as a create takes them and (F017) an edit changes them.
+// A send's recipient, text and time, as a create takes them and an edit changes them.
 const recipient = utf16Max(MAX_RECIPIENT_LENGTH).refine((to) => to.trim().length > 0);
 const sendText = utf16Max(MAX_SEND_TEXT_LENGTH).refine((body) => body.trim().length > 0);
 const localDateTime = z
@@ -269,17 +226,16 @@ const askedBy = z.discriminatedUnion('kind', [z.object({ kind: z.literal('owner'
 export const createSendFields = sendRequestInput.extend({ to: recipient, text: sendText, sendAt: localDateTime.optional(), timezone: timeZone.optional(), askedBy });
 // A zone is only ever given with a sendAt.
 const createSendInput = createSendFields.refine(({ sendAt, timezone }) => timezone === undefined || sendAt !== undefined);
-// F017: the open requests, oldest due first: at most this many, this many unless the call asks for fewer.
+// The open requests, oldest due first.
 const MAX_PENDING_PER_PAGE = 100;
 const PENDING_PER_PAGE = 50;
 export const listPendingInput = z.object({ limit: pageSize(MAX_PENDING_PER_PAGE, PENDING_PER_PAGE) });
-// F021: the send history, newest first: at most this many, this many unless the call asks for fewer; the page after the
-// request `before` (the previous page's last requestId).
+// The send history, newest first; `before` is the previous page's last requestId.
 const MAX_HISTORY_PER_PAGE = 100;
 const HISTORY_PER_PAGE = 50;
 export const sendHistoryInput = z.object({ limit: pageSize(MAX_HISTORY_PER_PAGE, HISTORY_PER_PAGE), before: sendRequestInput.shape.requestId.optional() });
-// An edit's fields (F017): a new recipient, text or time, each only when changed; a sendAt of null sends it now. The MCP
-// tool takes them as they are, and the procedure refines them: at least one change, and a zone only with a local sendAt.
+// An edit's fields, each only when changed; a sendAt of null sends it now. The MCP tool takes them unrefined; the
+// procedure requires at least one change, and a zone only with a local sendAt.
 export const editSendFields = sendRequestInput.extend({ to: recipient.optional(), text: sendText.optional(), sendAt: localDateTime.nullable().optional(), timezone: timeZone.optional() });
 const editSendInput = editSendFields
   .refine(({ to, text, sendAt }) => to !== undefined || text !== undefined || sendAt !== undefined)
@@ -287,8 +243,7 @@ const editSendInput = editSendFields
 // The service an attempt went through (the row that confirmed it may be on RCS), and how it was sent.
 const attemptService = z.enum(['iMessage', 'SMS', 'RCS']);
 const sendMethod = z.enum(['chat', 'participant', 'ui']);
-// A claimed request the Mac app is about to send (F015: by this method, from this time by its own clock, epoch ms, both
-// kept while it is sending).
+// A claimed request the Mac app is about to send: its method and start time (the Mac's clock, epoch ms), kept while sending.
 const markSendingInput = sendRequestInput.extend({ method: sendMethod.optional(), startedAt: time.optional() });
 // One attempt the Mac app made, and what it made of the request: sent as its Messages ID, or failed (to retry) or
 // unconfirmed (it may have gone out; never retried) for a reason.
@@ -306,15 +261,13 @@ const recordAttemptInput = sendRequestInput
     reason: note.optional(),
   })
   .refine(({ outcome, sentMessageGuid, reason }) => (outcome === 'sent' ? sentMessageGuid !== undefined : reason !== undefined));
-// What the Mac app found in chat.db for a request whose lease ended (F015), and the status it found it for (its view of
-// the request, which may be out of date): for a sending one, the owner's row with its text, by its Messages ID, service,
-// sent time and whether it has a send error, or null for none; a claimed one's is ignored.
+// What the Mac app found in chat.db for a request whose lease ended, and the status it saw (possibly stale): for a
+// sending one, the owner's matching row or null; a claimed one's finding is ignored.
 const recoverInput = sendRequestInput.extend({
   status: z.enum(['claimed', 'sending']),
   found: z.object({ sentMessageGuid: documentId, service: attemptService, at: time, error: z.boolean() }).nullable(),
 });
-// F025: a change of the owner's settings, at least one of them; only their JS types are checked here (a wrong type
-// is only a broken client's), their ranges and rules are settings.ts's.
+// A settings change, at least one field. Only JS types are checked here; ranges and rules are settings.ts's.
 const settingValue = z.number().optional();
 const settingsPatchInput = z
   .strictObject({
@@ -327,9 +280,8 @@ const settingsPatchInput = z
   })
   .refine((patch) => Object.values(patch).some((value) => value !== undefined));
 
-// A trusted person (F018): a full name with a word in it, and a phone number and an email, each optional (at least one);
-// the email as normalizeRecipient takes one. The phone number is checked by trusted-people.ts, in the owner's default
-// phone region (F025), refused there as a BAD_REQUEST. An update or remove names the entry by its id.
+// A trusted person: a full name and at least one of phone and email. trusted-people.ts checks the phone in the owner's
+// default region (a BAD_REQUEST when invalid). An update or remove names the entry by its id.
 const trustedPersonFields = z.object({
   fullName: utf16Max(MAX_NAME_LENGTH).refine((value) => value.trim().length > 0),
   phone: utf16Max(MAX_HANDLE_LENGTH).optional(),
@@ -405,10 +357,10 @@ export const appRouter = t.router({
       logSend('attempt recorded', input.requestId, status, ctx);
       return { status };
     }),
-    // F017: any client lists the open requests, and edits or cancels one (the Mac app any, another client only its
-    // own); a refusal is an answer, not an error.
+    // Any client lists the open requests, and edits or cancels one (the Mac app any, another client only its own); a
+    // refusal is an answer, not an error.
     listPending: t.procedure.input(listPendingInput).query(({ input, ctx }) => listPendingSends(input, ctx)),
-    // F021: any client reads the send history; a `before` that names no request is NOT_FOUND.
+    // A `before` that names no request is NOT_FOUND.
     history: t.procedure.input(sendHistoryInput).query(async ({ input }) => (await sendHistory(input)) ?? notFound()),
     edit: t.procedure.input(editSendInput).mutation(async ({ input, ctx }) => {
       const edited = (await editSend(input, ctx)) ?? notFound();
@@ -431,16 +383,14 @@ export const appRouter = t.router({
       return recovered;
     }),
   }),
-  // F016: the owner's time zone, which a sendAt with no zone of its own is read in. F025: the owner's settings. F019:
-  // whether every send is paused.
+  // The owner's time zone (for a sendAt with no zone of its own), settings, and the global send pause.
   settings: t.router({
     setOwnerTimezone: macAppProcedure.input(z.object({ timezone: timeZone })).mutation(async ({ input, ctx }) => {
       const timezone = await setOwnerTimezone(input.timezone);
       console.log(`settings owner timezone set: client=${ctx.clientId}`);
       return { timezone };
     }),
-    // F025: the owner's settings; a refused change is an answer, logged by the names of the fields it refused (never a
-    // value).
+    // A refused change is an answer, logged by the names of the fields it refused (never a value).
     get: macAppProcedure.query(() => getOwnerSettings()),
     update: macAppProcedure.input(settingsPatchInput).mutation(async ({ input, ctx }) => {
       const answer = await updateOwnerSettings(input);
@@ -455,9 +405,8 @@ export const appRouter = t.router({
       return view;
     }),
   }),
-  // F018: the owner's trusted people. Any client reads the list; only the Mac app changes it. A phone number that is none
-  // in the owner's default region is a BAD_REQUEST, a phone number or email on another entry a CONFLICT, an add to a full
-  // list a PRECONDITION_FAILED, an unknown id NOT_FOUND.
+  // Any client reads the trusted list; only the Mac app changes it. An invalid phone is a BAD_REQUEST, a phone or email on
+  // another entry a CONFLICT, an add to a full list a PRECONDITION_FAILED, an unknown id NOT_FOUND.
   trusted: t.router({
     list: t.procedure.query(() => listTrustedPeople()),
     add: macAppProcedure.input(trustedPersonInput).mutation(async ({ input, ctx }) => trustedChange('add', await addTrustedPerson(input), ctx)),
@@ -480,10 +429,7 @@ export const appRouter = t.router({
   }),
 });
 
-/**
- * The procedures' context from a verified access token (the bearer check or the MCP endpoint's ran first), and whether
- * its check admits only the Mac app (/trpc's base-URL bearer check does, F009; the MCP endpoint's does not).
- */
+/** The procedures' context from a verified access token; macApp only behind /trpc's base-URL bearer check, never MCP's. */
 export function contextOf(auth: AuthInfo | undefined, { macApp }: { macApp: boolean }): Context {
   const uid = auth?.extra?.['uid'];
   const clientId = auth?.clientId;

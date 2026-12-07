@@ -34,7 +34,7 @@ export function expiredAccessToken(accessToken: string): Promise<string> {
 /**
  * A token with this live one's claims, each override replacing one (undefined drops it), signed with the emulator
  * bridge's own key and good for lifetimeS from now: a test's stand-in for a token that outlives the emulator's 5-second
- * access tokens (F005), or one the bridge never issued (another subject, no version).
+ * access tokens, or one the bridge never issued (another subject, no version).
  */
 export async function longLivedCopy(liveToken: string, lifetimeS: number, overrides: Record<string, unknown> = {}): Promise<string> {
   const { key, claims } = await liveClaims(liveToken, 'token');

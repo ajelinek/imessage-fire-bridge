@@ -1,12 +1,6 @@
-// F008 fixtures for attachment captioning: an attachment file on the fixture Mac (a photo, its attachment row's fields,
-// FixtureAttachment), fixture captioner scripts (sh, written by the test into a temp folder) that print a caption,
-// record each run's argv and environment (and, when asked, its working folder and which paths it could read) to files
-// beside them, sleep, exit non-zero, print nothing or start a child
-// that outlives them, and the owner's captioning choice saved through the app's own setting. Also every document the
-// bridge's database holds, in every collection, read as an administrator (TS009), and a stand-in for the Captioning
-// window (its view and IPC as main.ts gives the window's controller them, TS002, TS007), and the recorded linked app with the owner's custom command saved in it
-// (withCaptioning), with the placeholder, caption and timeout the caption scenarios share. No fixture runs the real
-// claude, codex or opencode.
+// Attachment-captioning fixtures: a photo attachment on the fixture Mac, fixture captioner scripts that record each run,
+// a stand-in for the Captioning window, and the linked app with a custom captioning command saved. No fixture runs the
+// real claude, codex or opencode.
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -30,7 +24,7 @@ export const TEST_TIMEOUT_MS = 60_000;
 /**
  * How a fixture captioner run behaves: the caption it prints (none unless given), its exit code (0 unless given), how
  * long it sleeps first (none unless given), and whether it first starts a child that sleeps on (its process ID
- * recorded), for the timeout's kill (TS005), holding the run's output unless childLeavesOutput.
+ * recorded), for the timeout's kill, holding the run's output unless childLeavesOutput.
  */
 export type CaptionerBehavior = { caption?: string; exitCode?: number; sleepS?: number; startsChild?: boolean; childLeavesOutput?: boolean; recordsFolder?: boolean; reads?: string[] };
 /** The working folder a run recorded (with recordsFolder): its physical path, its mode (octal) and a copy of its files. */
@@ -72,7 +66,7 @@ export type CaptioningApp = RecordedLinkedApp & { captioner: FixtureCaptioner; d
 const PHOTO_BYTES = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex');
 
 /**
- * A photo the Mac received (F008): its file, written in this folder under this name, and the attachment row Messages
+ * A photo the Mac received: its file, written in this folder under this name, and the attachment row Messages
  * writes for it: a new attachment ID, that path, image/jpeg and the transfer name.
  */
 export function photoAttachment(dir: string, name = 'IMG_0001.jpeg'): FixtureAttachment & { filename: string } {
@@ -91,7 +85,7 @@ export function fixtureCaptioner(dir: string, behavior: CaptionerBehavior = {}):
 }
 
 /**
- * A fixture executable named `name` in this folder (a preset's CLI, TS008), behaving as given: it records its argv (one
+ * A fixture executable named `name` in this folder (a preset's CLI), behaving as given: it records its argv (one
  * line per argument, a blank line after each run) and environment, then sleeps, prints the caption and exits with the
  * exit code. It uses only the shell's built-ins and absolute paths, since the app sets its own search path.
  */
@@ -194,7 +188,7 @@ export function processGone(pid: number): boolean {
   }
 }
 
-/** Every document in every collection of the bridge's database, read as an administrator (TS009). */
+/** Every document in every collection of the bridge's database, read as an administrator. */
 export async function everyBridgeDocument(): Promise<FirestoreDocument[]> {
   return (await Promise.all((await collectionIds()).map((id) => collectionDocuments(id)))).flat();
 }

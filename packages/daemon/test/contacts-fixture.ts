@@ -1,6 +1,6 @@
-// The F005 Contacts fixture: an AddressBook source database (Sources/<id>/AddressBook-v22.abcddb) in a temp folder the
-// app is pointed at in place of ~/Library/Application Support/AddressBook, written card by card with node:sqlite. Only
-// the tables and columns the app reads are created. It never opens the real Contacts.
+// The Contacts fixture: an AddressBook source database (Sources/<id>/AddressBook-v22.abcddb) in a temp folder the app
+// is pointed at in place of ~/Library/Application Support/AddressBook, written with node:sqlite. Only the tables and
+// columns the app reads are created. It never opens the real Contacts.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

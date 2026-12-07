@@ -1,20 +1,6 @@
-// The stand-in's record of each sync call (F005): the app's calls to the bridge's tRPC router (/trpc), made through the
-// bridge stand-in (support's switchableBridge), with when each was made, its body as sent and that body's size in
-// bytes, the ROWIDs of the messages it carried, the Authorization header it carried (kept in memory, never logged), and
-// how it was answered (its status and body); a test may script how each of the app's next sync calls is answered
-// (answerWith: with an HTTP error, or held: accepted and never answered or passed on), or have the stand-in itself
-// answer them (`bridge`, e.g. answerOnceAsExpiredSession on SYNC_CALL_PATH). Every other bridge call passes through
-// unrecorded, as do the settings.* procedures (F016's owner zone, F019's pause read on Linked): they are not sync calls.
-// F007 adds each call's procedure (sync.pushMessages or sync.wipe) and when it was answered, and an answer
-// the stand-in keeps from the app until the test releases it (holdAnswer, holdNthAnswer), and the failing or held
-// answers to a procedure's calls from its nth on (answerFromNth). Also TSM004's setup for a scenario that
-// reads that record (withRecordedLinkedApp), TSM004's pauses of the app (sleepAndWake, stopAndStart,
-// tenSecondsAfterLinked), a replay's setback of the app's saved watermark (rewindWatermark), a first start's
-// replacement of it (replaceWatermark), and the sync calls a test sends straight to the bridge as the app
-// (appTestToken, appTestCredential, sendSyncCall, resendLastSyncCall), with the bodies they carry (wellFormedSyncCall,
-// sentinelSyncCall) and the check that a refused one is never logged as pushed (expectNotPushed),
-// and the app's log lines for confirmed calls with their counts (pushedLines, carriesChanges, carriedCounts, total),
-// and the calls that carried changes with the counts they were answered with (answeredChangeCalls, answeredCounts).
+// The bridge stand-in's record of each of the app's sync calls (/trpc: body, size, ROWIDs, the Authorization header kept
+// in memory and never logged, the answer), scripted or held answers, the recorded linked-app setup, app pauses and
+// watermark rewinds, and sync calls a test sends straight to the bridge. settings.* calls pass through unrecorded.
 import { randomInt, randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -51,12 +37,12 @@ import {
 } from './support.js';
 
 const TRPC_PATH_PREFIX = '/trpc/';
-/** Bridge calls under this prefix are the app's settings calls (F016, F019), never sync calls: passed through unrecorded. */
+/** Bridge calls under this prefix are the app's settings calls, never sync calls: passed through unrecorded. */
 const SETTINGS_PATH_PREFIX = `${TRPC_PATH_PREFIX}settings.`;
-/** The app's sync calls' procedures on the bridge's tRPC router: its push calls and (F007) its wipe calls. */
+/** The app's sync calls' procedures on the bridge's tRPC router: its push calls and its wipe calls. */
 export const PUSH_PROCEDURE = 'sync.pushMessages';
 export const WIPE_PROCEDURE = 'sync.wipe';
-/** Whether this sync call is a wipe call (F007), one that removes documents from the cloud copy. */
+/** Whether this sync call is a wipe call, one that removes documents from the cloud copy. */
 export function isWipeCall({ procedure }: SyncCall): boolean {
   return procedure === WIPE_PROCEDURE;
 }
@@ -64,7 +50,7 @@ export function isWipeCall({ procedure }: SyncCall): boolean {
 export const SYNC_CALL_PATH = `${TRPC_PATH_PREFIX}${PUSH_PROCEDURE}`;
 /** The HTTP status of a sync call the bridge answered. */
 export const ANSWERED_STATUS = 200;
-/** The safety poll, lengthened beyond the scenario (TSM004), so only the scenario's own steps start a sync pass. */
+/** The safety poll, lengthened beyond the scenario, so only the scenario's own steps start a sync pass. */
 export const POLL_BEYOND_SCENARIO_MS = 10 * 60 * 1_000;
 /**
  * "A lifetime longer than the scenario" for a test's minted tokens: the emulator's own access tokens last 5 seconds.
@@ -75,7 +61,7 @@ const AFTER_LINKED_MS = 10_000;
 /** The restarted app has signed in again and replayed its pass within this long. */
 export const REPLAY_BUDGET_MS = 15_000;
 // The app's watermark file in its data folder (history-state.ts): the bridge it belongs to, the last ROWID the bridge
-// confirmed, (from F006) the change cursor and (from F007) the history load's fields.
+// confirmed, the change cursor and the history load's fields.
 const WATERMARK_FILE = 'message-sync.json';
 
 /**
@@ -84,10 +70,10 @@ const WATERMARK_FILE = 'message-sync.json';
 export type SyncCredential = { accessToken?: string; apiVersion: string };
 
 /**
- * One sync call the app made or tried: when (epoch ms), its procedure (F007), its body (the bytes as sent, as text) and
+ * One sync call the app made or tried: when (epoch ms), its procedure, its body (the bytes as sent, as text) and
  * its size in bytes, the ROWIDs of the messages it carried, in order, its Authorization header (undefined when it
  * carried none), the HTTP status it was answered with (undefined until it is answered, and for a call refused at the
- * connection), the answer's body as text (F006; undefined until it is answered), and when the app got the answer (F007).
+ * connection), the answer's body as text (undefined until it is answered), and when the app got the answer.
  */
 export type SyncCall = {
   atMs: number;
@@ -103,7 +89,7 @@ export type SyncCall = {
 /** A sync call the stand-in holds: accepted, and never answered or passed on; it ends only when the app abandons it. */
 export const HELD = 'held';
 /**
- * A sync call whose answer the stand-in keeps (F007): the call reaches the bridge, and its answer reaches the app only
+ * A sync call whose answer the stand-in keeps: the call reaches the bridge, and its answer reaches the app only
  * once `released` settles (or the app abandons the call); `held` is told when the stand-in starts keeping it.
  */
 export type HeldAnswer = { held(): void; released: Promise<void> };
@@ -123,9 +109,9 @@ export type AnswerHold = { hold: HeldAnswer; reached: Promise<void>; release(): 
 export type SyncCallRecord = { fetch: FetchLike; calls: SyncCall[]; answerWith(script: SyncCallScript): void };
 
 /**
- * TSM004's recorded setup: the Mac fixture with its one-to-one iMessage chat with "+15551234567" (`jane`), the
+ * The recorded setup: the Mac fixture with its one-to-one iMessage chat with "+15551234567" (`jane`), the
  * stand-in's record of the app's sync calls, the stand-in itself (`bridge`), the confirmation alert stand-in (`alerts`,
- * F007's reset alert), and the app launched with them (`options`) and linked as the owner.
+ * for the reset alert), and the app launched with them (`options`) and linked as the owner.
  */
 export type RecordedLinkedApp = {
   mac: MacFixture;
@@ -143,10 +129,10 @@ export type RecordedLinkedApp = {
  * records the app's sync calls), the confirmation alert stand-in (which records each alert and answers it with the
  * button a step chooses), the Mac's Messages database holding a one-to-one iMessage chat with "+15551234567",
  * and the app linked as the owner, with the safety poll lengthened beyond the scenario, the Mac's network read from the
- * stand-in and the outage retry shortened (as in F005's TS012, so the app recovers from the stand-in's outages within
+ * stand-in and the outage retry shortened (so the app recovers from the stand-in's outages within
  * the scenario), and the scenario's own sync settings (`messageSync`, e.g. a shortened sync call timeout) and Messages
  * database (`chatDb`, e.g. an older macOS's missing columns), and what it does before the app first links
- * (`beforeLink`: the rows it writes then, which F007's first-run load stores, what it starts watching on the app, how
+ * (`beforeLink`: the rows it writes then, which the first-run load stores, what it starts watching on the app, how
  * the app's first sync calls are answered, and the apps it connects first, awaited before the link).
  */
 export async function withRecordedLinkedApp(
@@ -182,7 +168,7 @@ type Paused = { launched: LaunchedApp; keychain: TestKeychain; options: { messag
 type PauseSteps = { whilePaused(): Promise<void>; resumed(resumedAtMs: number): Promise<void> };
 /**
  * A stop and start's steps: a pause's, with the restarted app given to what runs once it resumes, and to what runs
- * before it starts (e.g. what starts watching on it, F007).
+ * before it starts (e.g. what starts watching on it).
  */
 type RestartSteps = {
   whilePaused(): Promise<void>;
@@ -234,11 +220,11 @@ export function rewindWatermark({ messageSync }: { messageSync: MessageSyncPaths
   writeFileSync(path, JSON.stringify({ ...saved, rowid: to }));
 }
 
-/** What a first start finds in place of the app's watermark file: a file from F005 or none (F006 TS016). */
+/** What a first start finds in place of the app's watermark file: an older file with no change cursor, or none. */
 export type WatermarkReplacement = 'from F005' | 'none';
 
 /**
- * Replaces the app's saved watermark file, once it is checked to hold a change cursor: with the file F005 wrote (the
+ * Replaces the app's saved watermark file, once it is checked to hold a change cursor: with an older-format file (the
  * same bridge and ROWID only, no change cursor), or with no file. The app must be stopped.
  */
 export function replaceWatermark({ messageSync }: { messageSync: MessageSyncPaths }, by: WatermarkReplacement): void {
@@ -437,12 +423,12 @@ export async function resendLastSyncCall({ calls }: Pick<SyncCallRecord, 'calls'
   return last;
 }
 
-/** How a sentinel sync call varies: its message count, text length, service, Messages IDs and (F008) attachments. */
+/** How a sentinel sync call varies: its message count, text length, service, Messages IDs and attachments. */
 type SentinelCallOptions = { messages?: number; textLength?: number; service?: string; messageGuid?: () => string; attachments?: (s: Sentinels) => object[] };
 
 /**
  * The well-formed sync call's shape with sentinel texts, handles, names and Messages IDs: its message repeated
- * `messages` times, varied as given, and (F008) carrying the attachments given.
+ * `messages` times, varied as given, and carrying the attachments given.
  */
 export function sentinelSyncCall(
   s: Sentinels,

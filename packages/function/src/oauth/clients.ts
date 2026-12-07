@@ -1,9 +1,6 @@
-// The OAuth clients the bridge knows: self-registered (DCR) clients stored in `oauthClients`, and clients
-// with a published identity (CIMD), whose metadata document is fetched from their URL client_id on demand.
-// That fetch is the bridge reaching out to a URL a stranger chose, so it refuses hosts that are or resolve
-// to a non-public address (checked when connecting, so a DNS answer cannot change after the check), any
-// redirect, a document over 16 KiB, and a server slower than the timeout. The one exemption is the
-// emulator allowance: under the Functions emulator, the bridge's own public origin (the Hosting emulator).
+// OAuth clients: self-registered (DCR) ones stored in `oauthClients`, and CIMD ones fetched from their URL client_id.
+// That fetch reaches a URL a stranger chose, so it refuses non-public addresses (checked at connect time), redirects,
+// oversize documents and slow servers; only the emulator's own origin is exempt.
 import { createHash } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns';
 import { once } from 'node:events';
@@ -24,22 +21,19 @@ export type CimdFetchOptions = {
 type Env = Readonly<Record<string, string | undefined>>;
 type FetchPlan = { guarded: boolean; timeoutMs: number };
 
-// A self-registration that never completes a sign-in is deleted by Firestore TTL on `expireAt` after this
-// long (scripts/deploy-policies.mjs); the first code exchange clears it.
+// An unused self-registration is deleted by Firestore TTL on `expireAt`; the first code exchange clears it.
 const REGISTRATION_TTL_SECONDS = 24 * 60 * 60;
 const CLIENTS_COLLECTION = 'oauthClients';
 /**
- * At most this many self-registrations (DCR) may be waiting for their first sign-in at once: a cost guard on
- * the public /register. Counted, then written, outside a transaction, so concurrent registrations can overshoot
- * it slightly. A slot frees when its registration completes a sign-in or its expireAt passes.
+ * Cost guard on the public /register: at most this many registrations awaiting a first sign-in. Counted outside a
+ * transaction, so concurrent registrations can overshoot it slightly.
  */
 export const PENDING_REGISTRATION_CAP = 20;
 const CIMD_FETCH_TIMEOUT_MS = 5_000;
 // A metadata document is a few hundred bytes; 16 KiB leaves room for long names and many redirect URIs.
 const CIMD_MAX_BYTES = 16 * 1024;
-// Addresses a published identity must never reach: this-network, private, carrier-grade NAT, loopback,
-// link-local, IETF protocol assignments, benchmarking, multicast and reserved; IPv6 unspecified, loopback,
-// unique-local, link-local and multicast. BlockList also matches IPv4-mapped IPv6 against the IPv4 rules.
+// Addresses a CIMD fetch must never reach: private, loopback, link-local, CGNAT, multicast, reserved and the like.
+// BlockList also matches IPv4-mapped IPv6 against the IPv4 rules.
 const NON_PUBLIC_SUBNETS: readonly (readonly [network: string, prefix: number, family: 'ipv4' | 'ipv6'])[] = [
   ['0.0.0.0', 8, 'ipv4'],
   ['10.0.0.0', 8, 'ipv4'],
@@ -66,7 +60,7 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
     private readonly baseUrl: URL,
   ) {}
 
-  // A revoked client is still found, so it can sign in again on the consent page (F004): its tokens are refused by version.
+  // A revoked client is still found, so it can sign in again on the consent page: its tokens are refused by version.
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
     // A CIMD client is only read here, never recorded: /authorize is unauthenticated (see approvedClientRecord).
     if (isCimdClientId(clientId, this.baseUrl)) return fetchClientMetadataDocument(clientId, { trustedOrigin: emulatorOrigin(this.baseUrl) });
@@ -75,12 +69,8 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
   }
 
   /**
-   * What every code exchange merges into a client's record, once the owner has approved it: a used
-   * self-registration no longer expires, the sign-in is recorded as the client's last consent (lastSeenAt) and
-   * last use, a revoked client is signed in again at the token version its code was issued under (never a new
-   * one: only a revoke moves it), and a CIMD client is recorded only now, so strangers cannot grow the collection
-   * by pointing /authorize at URLs of their own. A sign-in for the base URL also makes the client the Mac app (macApp,
-   * F009); any other sign-in leaves macApp as it is.
+   * Merged at every approved code exchange. Keeps the code's token version (only a revoke moves it), and records a CIMD
+   * client only now, so strangers cannot grow the collection by pointing /authorize at their own URLs.
    */
   approvedClientRecord(client: OAuthClientInformationFull, tokenVersion: number, macApp = false): Record<string, unknown> {
     const signedIn = {
@@ -105,9 +95,8 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
       `oauth DCR: client=${full.client_id} name=${full.client_name ?? '-'} auth=${full.token_endpoint_auth_method ?? '(default)'} ` +
         `redirects=${full.redirect_uris.join(',')}`,
     );
-    // Only a hash of the secret is stored; the client gets the secret once, in the registration reply, and
-    // the token endpoint hashes the secret it presents (hashClientSecret). JSON round trip drops undefined
-    // fields, which Firestore rejects.
+    // Only a hash of the secret is stored; the client sees the secret once, in this reply. The JSON round trip drops
+    // undefined fields, which Firestore rejects.
     const stored = full.client_secret === undefined ? full : { ...full, client_secret: hashClientSecret(full.client_secret) };
     await clientRef(this.db, full.client_id).set({
       clientId: full.client_id,
@@ -120,36 +109,33 @@ export class FirestoreClientsStore implements OAuthRegisteredClientsStore {
     return full;
   }
 
-  /** Self-registrations still waiting for their first sign-in. Only these carry an expireAt still ahead (a
-   * sign-in clears it; CIMD records have none), so a single-field range needs no composite index. */
+  /** Only pending self-registrations carry a future expireAt, so a single-field range needs no composite index. */
   private async pendingRegistrations(): Promise<number> {
     const query = clientsCollection(this.db).where('expireAt', '>', Timestamp.now());
     return (await query.count().get()).data().count;
   }
 }
 
-/** The `oauthClients` collection: one record per client the bridge knows. */
 export function clientsCollection(db: Firestore) {
   return db.collection(CLIENTS_COLLECTION);
 }
 
-/** A client's `oauthClients` record, keyed by a hash of its client_id (CIMD ids are URLs). */
+/** Keyed by a hash of the client_id, since CIMD ids are URLs. */
 export function clientRef(db: Firestore, clientId: string) {
   return clientsCollection(db).doc(sha256Hex(clientId));
 }
 
-/** The Admin-only pointer to the Mac app's record, `{ recordId, designatedAt }` (A4): every Mac-app designation reads and
- * writes it in its transaction, so concurrent designations conflict and retry. Missing until the first Mac-app sign-in. */
+/** Admin-only pointer to the Mac app's record; every designation reads and writes it, so concurrent ones conflict and retry. */
 export function macAppPointerRef(db: Firestore) {
   return db.collection('oauthMeta').doc('macApp');
 }
 
-/** Whether this is the form of a `clientRef` record id (a SHA-256 in hex). */
+/** A `clientRef` record id is a SHA-256 in hex. */
 export function isClientRecordId(id: string): boolean {
   return /^[0-9a-f]{64}$/.test(id);
 }
 
-/** The form a self-registered client's secret is stored and compared in: its SHA-256, never the secret itself. */
+/** Secrets are stored and compared as their SHA-256, never in the clear. */
 export function hashClientSecret(clientSecret: string): string {
   return sha256Hex(clientSecret);
 }
@@ -158,10 +144,7 @@ export function expiresAt(epochSeconds: number): Timestamp {
   return Timestamp.fromMillis(epochSeconds * 1000);
 }
 
-/**
- * Whether a client_id is a published identity URL (CIMD). Only https URLs, except under the Functions
- * emulator, where an http URL on exactly the bridge's own public origin (the Hosting emulator) also counts.
- */
+/** Only https URLs, except under the emulator, where http on exactly the bridge's own origin also counts. */
 export function isCimdClientId(clientId: string, baseUrl: URL, env: Env = process.env): boolean {
   if (clientId.startsWith('https://')) return true;
   const trustedOrigin = emulatorOrigin(baseUrl, env);
@@ -169,8 +152,8 @@ export function isCimdClientId(clientId: string, baseUrl: URL, env: Env = proces
 }
 
 /**
- * SEP-991 Client ID Metadata Document: the client_id is a URL (see isCimdClientId) serving the client's
- * metadata, which must declare that same client_id. Anything refused or invalid is undefined (an unknown client).
+ * SEP-991 Client ID Metadata Document: the document at the client_id URL must declare that same client_id.
+ * Anything refused or invalid is undefined (an unknown client).
  */
 export async function fetchClientMetadataDocument(clientId: string, options: CimdFetchOptions = {}): Promise<OAuthClientInformationFull | undefined> {
   const url = URL.parse(clientId);
@@ -184,14 +167,14 @@ export async function fetchClientMetadataDocument(clientId: string, options: Cim
   }
 }
 
-/** Whether an IP address is on the public internet (see NON_PUBLIC_SUBNETS). Anything that is not an IP address is not. */
+/** Anything that is not an IP address is not public. */
 export function isPublicAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 0) return false;
   return !NON_PUBLIC_ADDRESSES.check(address, family === 4 ? 'ipv4' : 'ipv6');
 }
 
-/** dns.lookup for the identity fetch's connection: refuses a host if any address it resolves to is not public. */
+/** Refuses a host if any address it resolves to is not public. */
 export function publicOnlyLookup(...[hostname, options, callback]: Parameters<LookupFunction>): void {
   dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
     if (error) return callback(error, []);
@@ -204,7 +187,7 @@ export function publicOnlyLookup(...[hostname, options, callback]: Parameters<Lo
   });
 }
 
-/** Whether the function runs under the Functions emulator: the one gate for every emulator-only behavior. */
+/** The one gate for every emulator-only behavior. */
 export function isFunctionsEmulator(env: Env = process.env): boolean {
   return env['FUNCTIONS_EMULATOR'] === 'true';
 }
@@ -213,12 +196,11 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-/** The bridge's own public origin when it runs under the Functions emulator: the emulator allowance. */
 function emulatorOrigin(baseUrl: URL, env: Env = process.env): string | undefined {
   return isFunctionsEmulator(env) ? baseUrl.origin : undefined;
 }
 
-/** GETs the document as JSON on a fresh connection; a guarded fetch only connects to public addresses. */
+/** A fresh connection each time; a guarded fetch only connects to public addresses. */
 async function readDocument(url: URL, { guarded, timeoutMs }: FetchPlan): Promise<unknown> {
   // An IP-literal host is connected to without a lookup, so it is checked here.
   const literal = url.hostname.replace(/^\[(.*)\]$/, '$1');

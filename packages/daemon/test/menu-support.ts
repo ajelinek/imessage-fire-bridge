@@ -1,14 +1,5 @@
-// Menu-reading helpers for the Mac app's core: the menu the tray would show for the app's current status, read as
-// the owner sees it (lines, whether each can be chosen, whether a checkbox is checked, submenus, icon, tooltip), and
-// choosing from it; and (F007) the cloud-copy line it shows, recorded each time the core publishes a change to it (or
-// anything else read from the menu then), whether "Reset Cloud Copy…" can be chosen, the cloud-copy section's lines and
-// whether the reset prompt line shows; (F008) the Linked menu's "Attachment Captioning…" item, last in the cloud-copy
-// section; (F017) its "Open Bridge Panel…" item, right after the "Bridge: <host>" line; and (F019) its "Pause All
-// Sends" checkbox right after that, checked while the app holds sending as paused, wired to the app's send pause; and
-// (F023) the Linked menu's status section right after it (its last-synced and counts lines and a line per attention
-// source), the menu built with main.ts's own section builder (menuSectionsFor); and (F027) the "Run Health Check…" item
-// every state's menu offers (Linked: right after "Open Bridge Panel…"; elsewhere right after the state's action, or its
-// detail line). support.ts re-exports this module, so tests import these from there.
+// Menu-reading helpers for the Mac app's core: the tray menu for the app's current status as the owner sees it, choosing
+// from it, and the labels and lines tests expect. support.ts re-exports this module, so tests import from there.
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, vi } from 'vitest';
 import type { BridgeApp } from '../src/app.js';
@@ -20,7 +11,7 @@ import { menuFor, menuSectionsFor, type MenuIcon, type MenuIntents, type MenuVie
  * whether it is selected (checkbox items only), its shortcut and its submenu.
  */
 export type MenuLine = { line: string; canBeChosen?: boolean; selected?: boolean; shortcut?: string; submenu?: MenuLine[] };
-/** Intents that do nothing, for reading a menu (F027: and for a test to override the one it chooses). */
+/** Intents that do nothing, for reading a menu (and for a test to override the one it chooses). */
 export const NO_INTENTS: MenuIntents = {
   quit: () => {},
   signIn: () => {},
@@ -31,51 +22,51 @@ export const NO_INTENTS: MenuIntents = {
   openPopover: () => {},
   setSendsPaused: () => {},
 };
-/** The Linked menu's reset item (F007). */
+/** The Linked menu's reset item. */
 export const RESET_ITEM = 'Reset Cloud Copy…';
-/** The Linked menu's item that opens the Captioning window (F008), last in the cloud-copy section. */
+/** The Linked menu's item that opens the Captioning window, last in the cloud-copy section. */
 export const CAPTIONING_ITEM = 'Attachment Captioning…';
-/** The Linked menu's item that opens the tray popover (F017), right after the "Bridge: <host>" line. */
+/** The Linked menu's item that opens the tray popover, right after the "Bridge: <host>" line. */
 export const POPOVER_ITEM = 'Open Bridge Panel…';
-/** The Linked menu's checkbox that pauses and resumes all sends (F019), right after "Open Bridge Panel…". */
+/** The Linked menu's checkbox that pauses and resumes all sends, right after "Open Bridge Panel…". */
 export const PAUSE_ITEM = 'Pause All Sends';
-/** The item every state's menu offers that opens the tray popover on the Health Check panel (F027). */
+/** The item every state's menu offers that opens the tray popover on the Health Check panel. */
 export const HEALTH_CHECK_ITEM = 'Run Health Check…';
-/** The status section's last-synced line (F023): "Last synced <time>", or "Not synced yet" before the first pass. */
+/** The status section's last-synced line: "Last synced <time>", or "Not synced yet" before the first pass. */
 const LAST_SYNCED_LINE = /^(?:Last synced .+|Not synced yet)$/;
-/** The status section's counts line with nothing pending or scheduled (F023). */
+/** The status section's counts line with nothing pending or scheduled. */
 export const NOTHING_PENDING = countsLine(0, 0);
-/** The status section's line while sync fails persistently (F023), which cannot be chosen. */
+/** The status section's line while sync fails persistently, which cannot be chosen. */
 export const SYNC_ERROR_LINE = 'Messages aren’t syncing; retrying on its own';
-/** The status section's line while a failed send is unseen (F023), which opens the popover on History. */
+/** The status section's line while a failed send is unseen, which opens the popover on History. */
 export const FAILED_SEND_LINE = 'A send failed — Show in History…';
-/** The status section's first attention line while a permission seen allowed is lost (F024), which opens the popover on Permissions. */
+/** The status section's first attention line while a permission seen allowed is lost, which opens the popover on Permissions. */
 export const PERMISSION_LOST_LINE = 'A permission was lost — Check Permissions…';
-/** The status section's counts line (F023): "<n> pending · <m> scheduled". */
+/** The status section's counts line: "<n> pending · <m> scheduled". */
 export function countsLine(pending: number, scheduled: number): string {
   return `${pending} pending · ${scheduled} scheduled`;
 }
-/** The cloud-copy line once the cloud copy is up to date (F007). */
+/** The cloud-copy line once the cloud copy is up to date. */
 export const UP_TO_DATE = 'Cloud copy up to date';
-/** The cloud-copy line while a reset's wipe runs (F007). */
+/** The cloud-copy line while a reset's wipe runs. */
 export const RESETTING = 'Resetting cloud copy…';
-/** The cloud-copy line while a history load runs (F007); capture group 1 is the percent. */
+/** The cloud-copy line while a history load runs; capture group 1 is the percent. */
 export const LOADING_LINE = /^Loading history… (\d+)%$/;
-/** The Linked menu's cloud-copy section when the cloud copy is up to date (F007, F008), after the Bridge line's separator. */
+/** The Linked menu's cloud-copy section when the cloud copy is up to date, after the Bridge line's separator. */
 export const UP_TO_DATE_LINES: MenuLine[] = [
   { line: UP_TO_DATE, canBeChosen: false },
   { line: RESET_ITEM, canBeChosen: true },
   { line: CAPTIONING_ITEM, canBeChosen: true },
 ];
-// The cloud-copy line's texts (F007): a history load's percent, a reset's wipe, or up to date.
+// The cloud-copy line's texts: a history load's percent, a reset's wipe, or up to date.
 const CLOUD_COPY_LINE = /^(?:Loading history… \d+%|Resetting cloud copy…|Cloud copy up to date)$/;
-/** The Linked menu's prompt line while a reset is recommended (F007 TS007). */
+/** The Linked menu's prompt line while a reset is recommended. */
 export const RESET_PROMPT = 'Cloud copy may be out of date. Reset recommended.';
 /** The emulator build's bridge host, which the Linked menu names. */
 export const LINKED_HOST = bridgeTarget('emulator').baseUrl.host;
 /** The detail line of the Signed out menu after the bridge ends the app's sign-in. */
 export const BRIDGE_ENDED_DETAIL = 'The bridge ended this sign-in.';
-/** The menu's dates and times are formatted for en-US in UTC (F004 specs). */
+/** The menu's dates and times are formatted for en-US in UTC. */
 export const MENU_DATES = { locale: 'en-US', timeZone: 'UTC' } as const;
 
 /** The menu's status and detail lines, and the menu-bar tooltip, for the app's current status. */
@@ -91,7 +82,7 @@ export function menuIconShown(app: BridgeApp): MenuIcon {
 
 /**
  * The labels of the actions the menu offers for the app's current status, between the detail line and the first
- * separator, but for "Run Health Check…", which every state's menu offers (F027).
+ * separator, but for "Run Health Check…", which every state's menu offers.
  */
 export function menuActionsShown(app: BridgeApp): string[] {
   const { items } = currentMenu(app, NO_INTENTS);
@@ -125,9 +116,9 @@ export function clickMenuItem(item: MenuItemConstructorOptions | undefined): voi
 
 /**
  * Clicks the enabled menu item with this label (given `submenuItem`, that item in its submenu), as the owner would;
- * resolves once the app has acted on it. "Attachment Captioning…" (F008) and "Open Bridge Panel…" (F017) open the window
- * the test gives, if any (F023: "A send failed — Show in History…" opens it on the panel it names); "Pause All Sends"
- * (F019) sets the app's send pause, as main.ts does.
+ * resolves once the app has acted on it. "Attachment Captioning…" and "Open Bridge Panel…" open the window
+ * the test gives, if any ("A send failed — Show in History…" opens it on the panel it names); "Pause All Sends"
+ * sets the app's send pause, as main.ts does.
  */
 export async function chooseFromMenu(app: BridgeApp, label: string, submenuItem?: string, window?: { open(panelId?: string): void }): Promise<void> {
   const actions: Promise<void>[] = [];
@@ -154,18 +145,18 @@ export function shortDate(epochMs: number, now: number): string {
   return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, month: 'short', day: 'numeric', ...withYear }).format(epochMs);
 }
 
-/** A menu time (F023): the short time, in the menu's pinned locale and time zone. */
+/** A menu time: the short time, in the menu's pinned locale and time zone. */
 export function shortTime(epochMs: number): string {
   return new Intl.DateTimeFormat(MENU_DATES.locale, { timeZone: MENU_DATES.timeZone, timeStyle: 'short' }).format(epochMs);
 }
 
-/** The Linked menu's "Pause All Sends" line (F019), with whether it is checked (selected); undefined when it shows none. */
+/** The Linked menu's "Pause All Sends" line, with whether it is checked (selected); undefined when it shows none. */
 export function pauseItemShown(app: BridgeApp): MenuLine | undefined {
   return menuLinesShown(app).find(({ line }) => line === PAUSE_ITEM);
 }
 
 /**
- * The Linked menu's status section (F023): its lines after "Pause All Sends" and the separator below it, up to the next
+ * The Linked menu's status section: its lines after "Pause All Sends" and the separator below it, up to the next
  * separator ("Last synced <time>", the counts line, then a line per attention source); none outside Linked.
  */
 export function statusSectionShown(app: BridgeApp): MenuLine[] {
@@ -177,10 +168,10 @@ export function statusSectionShown(app: BridgeApp): MenuLine[] {
 }
 
 /**
- * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", "Open Bridge Panel…" (F017), "Run
- * Health Check…" (F027), "Pause All Sends" (F019), a separator, the status section with nothing pending or scheduled
- * and no attention line (F023; its last-synced line by pattern), a separator, the cloud-copy section while the cloud
- * copy is up to date (F007), a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails
+ * Resolves once the whole Linked menu reads, in order, "Linked", "Bridge: <host>", "Open Bridge Panel…", "Run
+ * Health Check…", "Pause All Sends", a separator, the status section with nothing pending or scheduled
+ * and no attention line (its last-synced line by pattern), a separator, the cloud-copy section while the cloud
+ * copy is up to date, a separator and "Quit iMessage Fire Bridge", each with whether it can be chosen; fails
  * after `timeoutMs`.
  */
 export function waitForLinkedMenu(app: BridgeApp, timeoutMs: number): Promise<void> {
@@ -192,27 +183,27 @@ export function waitForLinkedMenu(app: BridgeApp, timeoutMs: number): Promise<vo
   return vi.waitFor(() => expect(menuLinesShown(app).map(({ line, canBeChosen }) => [line, canBeChosen])).toEqual(lines), { timeout: timeoutMs, interval: 50 });
 }
 
-/** The cloud-copy line the menu shows for the app's current status (F007), or undefined when it shows none. */
+/** The cloud-copy line the menu shows for the app's current status, or undefined when it shows none. */
 export function cloudCopyLineShown(app: BridgeApp): string | undefined {
   return menuLinesShown(app).find(({ line }) => CLOUD_COPY_LINE.test(line))?.line;
 }
 
-/** Resolves once the menu's cloud-copy line reads "Cloud copy up to date" (F007), failing after `timeoutMs`. */
+/** Resolves once the menu's cloud-copy line reads "Cloud copy up to date", failing after `timeoutMs`. */
 export function waitForUpToDate(app: BridgeApp, timeoutMs: number): Promise<void> {
   return vi.waitFor(() => expect(cloudCopyLineShown(app)).toBe(UP_TO_DATE), { timeout: timeoutMs, interval: 50 });
 }
 
-/** Whether the menu's "Reset Cloud Copy…" can be chosen (F007); undefined when the menu shows none. */
+/** Whether the menu's "Reset Cloud Copy…" can be chosen; undefined when the menu shows none. */
 export function resetCanBeChosen(app: BridgeApp): boolean | undefined {
   return menuLinesShown(app).find(({ line }) => line === RESET_ITEM)?.canBeChosen;
 }
 
-/** Whether the menu shows the reset prompt line (F007 TS007). */
+/** Whether the menu shows the reset prompt line. */
 export function resetPromptShown(app: BridgeApp): boolean {
   return menuLinesShown(app).some(({ line }) => line === RESET_PROMPT);
 }
 
-/** The Linked menu's cloud-copy section (F007): from its cloud-copy line up to the next separator; none when it shows none. */
+/** The Linked menu's cloud-copy section: from its cloud-copy line up to the next separator; none when it shows none. */
 export function cloudCopySectionShown(app: BridgeApp): MenuLine[] {
   const lines = menuLinesShown(app);
   const start = lines.findIndex(({ line }) => CLOUD_COPY_LINE.test(line));
@@ -221,19 +212,19 @@ export function cloudCopySectionShown(app: BridgeApp): MenuLine[] {
   return section.slice(0, section.findIndex(({ line }) => line === '(separator)'));
 }
 
-/** What this reader reads from the app's menu each time the core publishes a change to the cloud copy's view, in order (F007). */
+/** What this reader reads from the app's menu each time the core publishes a change to the cloud copy's view, in order. */
 export function recordShown<T>(app: BridgeApp, read: (app: BridgeApp) => T): T[] {
   const shown: T[] = [];
   app.onCloudCopy(() => shown.push(read(app)));
   return shown;
 }
 
-/** The cloud-copy line the menu shows each time the core publishes a change to the cloud copy's view, in order (F007). */
+/** The cloud-copy line the menu shows each time the core publishes a change to the cloud copy's view, in order. */
 export function recordCloudCopyLines(app: BridgeApp): (string | undefined)[] {
   return recordShown(app, cloudCopyLineShown);
 }
 
-/** When the app first publishes Signed out from now on, which the menu shows from that moment (F005, F007). */
+/** When the app first publishes Signed out from now on, which the menu shows from that moment. */
 export function whenSignedOut(app: BridgeApp): Promise<number> {
   return new Promise((resolve) => {
     const stopListening = app.onStatus(({ state }) => {

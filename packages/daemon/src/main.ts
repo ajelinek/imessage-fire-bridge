@@ -1,22 +1,5 @@
-// Electron composition root: a menu-bar Tray whose menu follows the core's status and, while linked, its cloud-copy
-// view. F008 adds the
-// app's one window, the Captioning window (captioning-window.ts holds its controller): small, not resizable, centered
-// and brought to the front, its page (renderer/captioning.html) in a sandbox with context isolation and no Node, given
-// only its preload's two functions, kept from navigating or opening other windows; closing it never quits the app or
-// stops sync. F017 adds the tray popover (popover-window.ts holds its controller, each panel its own module): a
-// frameless panel under the tray icon, hidden when it loses focus or its page asks (Escape), shown again by the Linked
-// menu's "Open Bridge Panel…". Both windows share one hardening: a sandboxed page with context isolation and no Node,
-// given only its preload's functions, kept from navigating or opening other windows. A later panel adds one entry to
-// the popover's panels below. F021 adds the Send History panel. F025 adds the Settings panel and keep-awake
-// (keep-awake.ts), which holds Electron's powerSaveBlocker while the owner's setting is on and sends are pending. F019:
-// the Linked menu's "Pause All Sends" sets the core's send pause, and the menu follows every change of it. F023: the
-// menu also follows every change of the status (status-view.ts: outbox, pause, sync health, failed sends), its sections
-// built by menu.ts's menuSectionsFor; the popover opens on the panel the menu names. F024: the core checks what macOS
-// allows it (Accessibility through systemPreferences, never prompting), and the popover gains the Permissions panel,
-// which opens System Settings' panes through
-// shell.openExternal. F027: the popover gains the Health Check panel, on the core's health check (health-check.ts: one
-// test text followed through the bridge), which runs only when the owner asks there; every state's menu opens it. The Dock icon is hidden by
-// LSUIElement, set when scripts/build-app.mjs packages the app.
+// Electron composition root: the menu-bar Tray, the Captioning window, and the tray popover with its panels.
+// Every window is hardened the same way (see hardenedWindow). The Dock icon is hidden by LSUIElement, set at packaging.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -63,17 +46,17 @@ const POPOVER_GAP = 4;
 type WindowPage = { preload: string; page: string; title: string };
 type HardenedWindow = { window: BrowserWindow; bringToFront: () => void; view: Omit<PopoverWindowView, 'show'> };
 
-// The app lives in the menu bar: closing any of its windows (Captioning, the tray popover) leaves it running and syncing (D10).
+// The app lives in the menu bar: closing any of its windows leaves it running and syncing.
 app.on('window-all-closed', () => {});
 void app.whenReady().then(start);
 
 async function start(): Promise<void> {
   const core = bridgeCore();
   const captioning = new CaptioningWindow({ setting: () => core.captioning, createWindow: captioningWindow, ipc: ipcMain });
-  // F025: keep-awake, which the Settings panel turns on or off as the bridge's setting says (off until then).
+  // Off until the Settings panel turns it on, as the bridge's setting says.
   const blocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number) => powerSaveBlocker.stop(id) };
   const keepAwake = new KeepAwake({ core, blocker, logger: consoleLogger });
-  // The popover's panels, in order: one entry per panel (F017, F021, F018, F004, F025, F024, F027).
+  // The popover's panels, in display order.
   const popover = new PopoverWindow({
     createWindow: popoverWindow,
     ipc: ipcMain,
@@ -95,7 +78,7 @@ async function start(): Promise<void> {
     resetCloudCopy: () => void core.resetCloudCopy().catch(logFailure('resetting the cloud copy')),
     openCaptioning: () => captioning.open(),
     openPopover: (panelId) => popover.open(panelId),
-    // F019: the menu is shown again either way, so the checkbox always shows the state the core holds.
+    // The menu is shown again either way, so the checkbox always shows the state the core holds.
     setSendsPaused: (paused) =>
       void core.sendPause
         .set(paused)
@@ -103,14 +86,11 @@ async function start(): Promise<void> {
         .finally(show),
   };
   const show = () => showMenu(core, intents);
-  // F023: the status, the pause (F019) and every other part of the menu-bar status.
   onStatusViewChange(core, show);
   core.onCloudCopy(show);
   await core.start().catch(logFailure('start'));
 }
 
-// The app's core on this Mac: its Messages and Contacts, its data folder, the system's power events, and (F024) what
-// macOS allows it.
 function bridgeCore(): BridgeApp {
   return new BridgeApp({
     bridge: fixedBridge(),
@@ -126,9 +106,9 @@ function bridgeCore(): BridgeApp {
       userDataDir: app.getPath('userData'),
       power: powerMonitor,
     },
-    // F016: the owner's time zone on the bridge follows the Mac's.
+    // The owner's time zone on the bridge follows the Mac's.
     ownerTimezone: {},
-    // F024: Accessibility is asked without a prompt; Full Disk Access and Automation are probed in the core.
+    // Accessibility is asked without a prompt; Full Disk Access and Automation are probed in the core.
     permissions: { accessibility: () => systemPreferences.isTrustedAccessibilityClient(false) },
   });
 }
@@ -158,7 +138,6 @@ async function confirm(alert: ConfirmAlert): Promise<number> {
   return (await dialog.showMessageBox(alert)).response;
 }
 
-// The Captioning window, as its controller uses it: small, centered, and focused once its page is ready to show.
 function captioningWindow(): CaptioningWindowView {
   const { bringToFront, view } = hardenedWindow(
     { ...CAPTIONING_WINDOW_SIZE, title: 'Attachment Captioning', center: true },
@@ -167,8 +146,7 @@ function captioningWindow(): CaptioningWindowView {
   return { ...view, focus: bringToFront };
 }
 
-// The tray popover (F017), as its controller uses it: frameless, under the tray icon, shown and focused once its page
-// is ready to show, hidden when it loses focus or its page asks (Escape); shown again under the icon.
+// The tray popover: frameless, under the tray icon, hidden when it loses focus or its page asks (Escape).
 function popoverWindow(): PopoverWindowView {
   const { window, bringToFront, view } = hardenedWindow(
     { ...POPOVER_SIZE, ...popoverPosition(), title: 'iMessage Fire Bridge', frame: false, roundedCorners: true, skipTaskbar: true },
@@ -186,9 +164,8 @@ function popoverWindow(): PopoverWindowView {
   };
 }
 
-// A window whose page (renderer/<page>) runs in a sandbox with context isolation and no Node, given only its preload's
-// functions, never navigating away or opening another window, brought to the front once ready to show; and the view of
-// it a controller uses.
+// Security: the page runs sandboxed with context isolation and no Node, sees only its preload's functions, and can
+// never navigate away or open another window.
 function hardenedWindow(options: BrowserWindowConstructorOptions, { preload, page, title }: WindowPage): HardenedWindow {
   const window = new BrowserWindow({
     ...options,
@@ -218,7 +195,7 @@ function hardenedWindow(options: BrowserWindowConstructorOptions, { preload, pag
   return { window, bringToFront, view };
 }
 
-// Where the popover goes: centered under the tray icon, kept within the work area of the icon's display.
+// Centered under the tray icon, kept within the work area of the icon's display.
 function popoverPosition(): { x: number; y: number } {
   const icon = tray?.getBounds() ?? { ...screen.getCursorScreenPoint(), width: 0, height: 0 };
   const area = screen.getDisplayNearestPoint(icon).workArea;

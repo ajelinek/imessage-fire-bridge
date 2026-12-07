@@ -1,7 +1,5 @@
-// Random strings a test plants in what the app handles and then searches the logs and answers for: sentinels, the
-// runs of N characters of a secret that a text may hold, the random phone numbers the F005 specs use as handles,
-// the random emoji sequences the F006 specs use as a tapback's emoji, the random two-byte IDs F007's use as Messages
-// IDs, and the sentinels one sync call is made of (Sentinels), each kept for the search.
+// Random strings a test plants in what the app handles and then searches the logs and answers for: sentinels, secret
+// runs, random phone numbers, tapback emoji and two-byte Messages IDs, and the sentinels one sync call is made of.
 import { randomInt } from 'node:crypto';
 
 /** The length of the random part of a sentinel. */
@@ -23,7 +21,7 @@ export function sentinelOfLength(length: number, unit = sentinel()): string {
 const TWO_BYTE_ALPHABET = String.fromCharCode(...Array.from({ length: 0x40 }, (_, offset) => 0xc0 + offset)).replace(/[×÷]/gu, '');
 
 /**
- * A new random "two-byte ID" of this many characters (F007 TS010's sentinel Messages ID), each an accented Latin
+ * A new random "two-byte ID" of this many characters (a sentinel Messages ID), each an accented Latin
  * letter: `length` UTF-16 code units, twice as many UTF-8 bytes.
  */
 export function twoByteId(length: number): string {

@@ -1,18 +1,11 @@
-// The tray popover's preload (F017), CommonJS (.cts) because a sandboxed preload cannot be an ES module, as
-// captioning-preload.cts is. From its PANELS table it exposes, per panel, only typed functions to the page (contextBridge,
-// with context isolation): window.popover.<panel>.onSnapshot(callback), which gets each snapshot main sends on the
-// panel's channel, and one function per intent, which sends the page's input and resolves with main's answer; and the
-// shell's window.popover.hide(), which asks main to hide the popover (Escape with no dialog open). No ipcRenderer, no
-// channel the page can name, no Node. A sandboxed preload can require no module of the app's, so each panel's channels
-// are named again here, as its main-side module names them (a test checks they match). A later panel adds one entry.
-// F023: Send History's seen intent, and the shell's window.popover.onSelect(callback), which
-// gets the id of the panel main asks the page to select (once, when it opens the popover on a panel). F024: the
-// Permissions panel's entry. F027: the Health Check panel's.
+// The tray popover's preload: CommonJS because a sandboxed preload cannot be an ES module. Per panel it exposes only
+// onSnapshot and one function per intent, plus hide and onSelect: no ipcRenderer, no channel the page can name, no Node.
+// The sandbox allows no app imports, so channels are named again here; a test checks they match the panels'.
 import electron = require('electron');
 
 const { contextBridge, ipcRenderer } = electron;
 
-/** A panel's channels: the one its snapshots come on, and one per intent, by the name the page calls it with. */
+/** intents maps the name the page calls to its IPC channel. */
 type PanelChannels = { snapshot: string; intents: Readonly<Record<string, string>> };
 
 const PANELS: Readonly<Record<string, PanelChannels>> = {
@@ -27,11 +20,10 @@ const PANELS: Readonly<Record<string, PanelChannels>> = {
     intents: { add: 'trusted-people:add', update: 'trusted-people:update', remove: 'trusted-people:remove', refresh: 'trusted-people:refresh' },
   },
 };
-// The shell's own channels: hide the popover; and (F023) select a panel, as main asks.
+// The shell's own channels: hide the popover, and select a panel as main asks.
 const HIDE_CHANNEL = 'popover:hide';
 const SELECT_CHANNEL = 'popover:select';
 
-/** A panel's functions for the page: its snapshots, and its intents, each answered by main. */
 function panelApi({ snapshot, intents }: PanelChannels): Record<string, (input: unknown) => unknown> {
   const api: Record<string, (input: unknown) => unknown> = {
     onSnapshot: (callback: unknown): void => {

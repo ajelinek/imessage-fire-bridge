@@ -1,18 +1,11 @@
-// Contacts names for chat.db handles, read-only from the AddressBook source databases
-// (<contactsDir>/Sources/*/AddressBook-v22.abcddb) with the built-in node:sqlite, the way the iphone plugin's
-// contacts.py reads them. Phone numbers match on their last 10 digits, emails case-insensitively; a name is the card's
-// first and last name, else its organization. The first card (by source, then record) wins, so duplicates resolve the
-// same way every time. Contacts that can't be read give no names, and say so (readable false), so sync goes on without
-// them and the bridge keeps the names it already has. Names, and read errors (they could quote card data), are never
-// logged.
+// Contacts names for chat.db handles, read-only from the AddressBook source databases. The first card (by source, then
+// record) wins, so duplicates resolve the same way every time. Unreadable Contacts give no names (readable false), so
+// the bridge keeps the names it has. Privacy: names, and read errors (they could quote card data), are never logged.
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-/**
- * Looks up the Contacts name for a handle (a phone number or email), or null when no card has it. `readable` is false
- * when the Contacts exist but can't be read, so every name is null without saying the handle has no card.
- */
+/** `readable` false: the Contacts exist but can't be read, so a null name does not mean the handle has no card. */
 export type ContactNames = { readable: boolean; nameFor(handle: string): string | null };
 type CardRow = { first: string | null; last: string | null; organization: string | null; value: string | null };
 
@@ -46,7 +39,7 @@ function namesFrom(byKey: ReadonlyMap<string, string>, readable: boolean): Conta
   return { readable, nameFor: (handle) => byKey.get(handleKey(handle) ?? '') ?? null };
 }
 
-// The key a handle or a card's number or email matches on: an email lowercased, a phone number's last 10 digits.
+// An email matches lowercased, a phone number on its last 10 digits.
 function handleKey(value: string): string | undefined {
   if (value.includes('@')) return value.toLowerCase();
   const digits = value.replace(/\D/g, '');
@@ -96,7 +89,6 @@ function sourceDatabases(contactsDir: string): string[] | undefined {
   }
 }
 
-// When this file last changed, or undefined when it is missing or can't be read.
 function modifiedAt(path: string): number | undefined {
   try {
     return statSync(path, { throwIfNoEntry: false })?.mtimeMs;

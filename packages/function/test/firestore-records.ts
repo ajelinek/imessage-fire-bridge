@@ -1,6 +1,5 @@
-// The Firestore emulator's REST API as the Admin SDK would use it: the bridge's client records (`oauthClients`),
-// outbox, single-use code markers and (F009) Mac-app pointer, and plain document writes, listings and deletes, (F008)
-// the database's collection ids, and (F009, F010) a seeded cloud copy of chats and messages.
+// The Firestore emulator's REST API as the Admin SDK would use it: the bridge's client records, outbox, code markers,
+// Mac-app pointer, collection ids, a seeded cloud copy, and plain document writes, listings and deletes.
 import { createHash } from 'node:crypto';
 import { BRIDGE_DATABASE_ID, PROJECT_ID } from '../src/web-config.js';
 import { jwtPayload } from './token-copies.js';
@@ -21,7 +20,7 @@ export const EMULATOR_OWNER_TOKEN = 'owner';
 export const EMULATOR_OWNER_HEADERS = { authorization: `Bearer ${EMULATOR_OWNER_TOKEN}` };
 // Documents asked for per page of a listing (the emulator may return fewer, with a token for the next page).
 const RECORD_PAGE_SIZE = 1_000;
-// The bridge's Admin-only pointer to the Mac app's record (F009).
+// The bridge's Admin-only pointer to the Mac app's record.
 const MAC_APP_POINTER_PATH = 'oauthMeta/macApp';
 // The most writes one commit carries (Firestore's limit).
 const MAX_COMMIT_WRITES = 500;
@@ -89,7 +88,7 @@ export async function deletePendingRegistrations(): Promise<void> {
   await deleteDocuments((await clientRecords()).filter((record) => (timestampMillis(record.fields, 'expireAt') ?? 0) > now));
 }
 
-/** The bridge's pointer to the Mac app's record (F009, oauthMeta/macApp; Firestore REST field values), or undefined if none. */
+/** The bridge's pointer to the Mac app's record (oauthMeta/macApp; Firestore REST field values), or undefined if none. */
 export function macAppPointer(): Promise<FirestoreFields | undefined> {
   return firestoreRecord(MAC_APP_POINTER_PATH);
 }
@@ -124,7 +123,7 @@ function clientRecordPath(clientId: string): string {
   return `oauthClients/${clientRecordId(clientId)}`;
 }
 
-/** The id of every top-level collection in the bridge's database (F008 TS009: every collection is searched). */
+/** The id of every top-level collection in the bridge's database. */
 export async function collectionIds(): Promise<string[]> {
   const response = await fetch(`${FIRESTORE_EMULATOR_DOCUMENTS}:listCollectionIds`, {
     method: 'POST',
@@ -155,7 +154,7 @@ export async function collectionDocuments(collection: string): Promise<Firestore
 
 /**
  * Deletes these documents as the Admin SDK would: by name in commits of at most MAX_COMMIT_WRITES, since the emulator
- * finds no document at a URL whose id is near Firestore's 1,500-byte limit once percent-encoded (F007 TS010).
+ * finds no document at a URL whose id is near Firestore's 1,500-byte limit once percent-encoded.
  */
 export async function deleteDocuments(documents: FirestoreDocument[]): Promise<void> {
   for (let start = 0; start < documents.length; start += MAX_COMMIT_WRITES) {
@@ -180,12 +179,12 @@ export async function seedCloudCopy(chats: Record<string, PlainFields>, messages
   }
 }
 
-/** The bridge's system/<id> document (F011 settings, F018 trustedUsers), as the emulator lists it; undefined when absent. */
+/** The bridge's system/<id> document (settings or trustedUsers), as the emulator lists it; undefined when absent. */
 export async function systemDocument(id: string): Promise<FirestoreDocument | undefined> {
   return (await collectionDocuments('system')).find(({ name }) => name.endsWith(`/system/${id}`));
 }
 
-/** Writes these plain fields into a document as the Admin SDK would (F018: a trusted list written directly). */
+/** Writes these plain fields into a document as the Admin SDK would (e.g. a trusted list written directly). */
 export function writePlainDocument(path: string, fields: PlainFields): Promise<void> {
   return writeFirestoreDocument(path, restFields(fields));
 }
@@ -203,8 +202,8 @@ export async function clearSendState(): Promise<void> {
 }
 
 /**
- * Makes system/settings' data these send settings (and only these), which a text queued from then on copies (F012,
- * F013): its limits and backoff. Null removes the data, so texts queue with the defaults again.
+ * Makes system/settings' data these send settings (and only these), which a text queued from then on copies:
+ * its limits and backoff. Null removes the data, so texts queue with the defaults again.
  */
 export function writeSendSettings(settings: Record<string, number> | null): Promise<void> {
   if (settings === null) return writeFirestoreDocument('system/settings', {}, ['data']);

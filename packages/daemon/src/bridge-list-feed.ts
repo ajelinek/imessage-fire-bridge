@@ -1,27 +1,17 @@
-// A tray popover panel's snapshot from the bridge (F017's Pending Sends, F021's Send History, F025's Settings), main
-// side: the one owner of the snapshot is the bridge, and the feed only refetches it, through the core's bridge calls,
-// when the popover opens, on every change to the open send requests while linked (a request leaving the open set, i.e.
-// finishing, is one; a panel may opt out), on becoming linked, after each change the panel makes, and on the page's
-// refresh intent (Try Again). At most one fetch runs, with one more after it when asked meanwhile. Its snapshot says not
-// linked outside Linked, loading on becoming linked, failed with the panel's fixed message (never the error's), or the
-// bridge's answer. Each panel gives its own bridge call and failure message, and its own intents beside refresh; a
-// change through the bridge is answered from its result or with a fixed line (not linked, the panel's line for the
-// bridge's refusal status, else "couldn't reach"). Also the shape checks of the page's untrusted input. Nothing here
-// logs.
+// Main-side feed for a tray popover panel whose data the bridge owns: it refetches on open, on outbox changes, on
+// linking, after each change and on refresh, with at most one fetch running. Failures show fixed lines, never the
+// error's text. Nothing here logs.
 import type { AppStatus } from './app-status.js';
 import type { BridgeApp } from './app.js';
 import { BridgeRefusalError, type BridgeCallOptions } from './link.js';
 import type { PopoverPanel } from './popover-window.js';
 
-/** What a feed's panel shows: not linked, the first fetch loading, a fetch that failed, or the bridge's answer. */
 export type BridgeListSnapshot<Loaded extends object> = { state: 'notLinked' } | { state: 'loading' } | { state: 'failed'; message: string } | ({ state: 'loaded' } & Loaded);
-/** The core a feed reads its status from and makes its bridge calls through. */
 export type BridgeListCore = Pick<BridgeApp, 'status' | 'callBridge' | 'onStatus' | 'onOutboxChange'>;
-/** A list panel's channels: its snapshot's, and its refresh intent's. */
 export type BridgeListChannels = { snapshot: string; refresh: string };
-/** When a feed refetches beyond its defaults: on every change to the open send requests unless a panel opts out. */
+/** A panel may opt out of refetching on every change to the open send requests. */
 export type BridgeListOptions = { refetchOnOutboxChange?: boolean };
-/** A change through the bridge: the call, its answer from the result, the answer to a failure's line, and the lines by refusal status. */
+/** `refusals` maps a bridge refusal status to the panel's line for it. */
 export type BridgeChange<Result, Answer> = {
   call: (options: BridgeCallOptions) => Promise<Result>;
   answer: (result: Result) => Answer;
@@ -50,7 +40,7 @@ export class BridgeListFeed<Loaded extends object> {
     private readonly options: BridgeListOptions = {},
   ) {}
 
-  /** The popover panel this feed publishes: its snapshot, refresh and these other intents; it refreshes on every open. */
+  /** The popover panel this feed publishes; it refreshes on every open. */
   panel(channels: BridgeListChannels, intents: PopoverPanel['intents'] = {}): PopoverPanel {
     return {
       snapshotChannel: channels.snapshot,
@@ -79,7 +69,7 @@ export class BridgeListFeed<Loaded extends object> {
     });
   }
 
-  /** Makes the change through the bridge while linked: its answer, or a failure's (not linked, refused, unreachable); then refetches. */
+  /** Answers a failure (not linked, refused, unreachable) with a fixed line; always refetches after. */
   async change<Result, Answer>({ call, answer, failed, refusals }: BridgeChange<Result, Answer>): Promise<Answer> {
     if (this.core.status?.state !== 'linked') return failed(NOT_LINKED_LINE);
     try {
