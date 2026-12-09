@@ -48,7 +48,7 @@ An AI client adds the bridge's URL as a connector, signs in as the owner, and ca
 The owner builds the menu-bar app from source; it starts at login, signs in once, and stays linked to the bridge.
 
 - The owner builds and signs the app from source in one step; it starts at login and restarts on its own after a crash
-- First launch opens the browser once for the owner's sign-in; later launches, and restarts after a crash, need no browser
+- First launch shows "Signed out"; "Sign In…" opens the browser once for the owner's sign-in (owner decision, 2026-12-09); later launches, and restarts after a crash, need no browser
 - The app's credential lives only in the macOS Keychain, never in a file
 - Once signed in, the app receives new and changed send requests in real time, under read-only owner access, and stays linked through sign-in refreshes on runs longer than an hour
 - The menu shows whether the app is signed in, linked, or needs attention; a revoked or expired sign-in returns the app to "Sign in"

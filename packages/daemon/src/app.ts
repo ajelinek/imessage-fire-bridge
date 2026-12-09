@@ -138,9 +138,17 @@ export class BridgeApp {
   }
 
   /**
-   * Starts the bridge session (browser on first launch, Keychain on restart), then opens the live link. Rejects only
-   * when it fails before the Keychain holds a session; later failures publish a status and resolve. Only an outage
-   * is retried, and none of these opens the browser.
+   * What a launch runs (main.ts): a restart from the Keychain, never the browser. With no session stored (a first
+   * launch, or a sign-in never finished) the menu shows "Signed out", and the browser opens only from "Sign In…".
+   */
+  launch(): Promise<void> {
+    return this.start({ restartOnly: true });
+  }
+
+  /**
+   * Starts the bridge session (the browser when none is stored, unless `restartOnly`; the Keychain otherwise), then
+   * opens the live link. Rejects only when it fails before the Keychain holds a session; later failures publish a
+   * status and resolve. Only an outage is retried, and none of these opens the browser.
    */
   async start({ replaceStored = false, restartOnly = false }: StartOptions = {}): Promise<void> {
     this.running = true;

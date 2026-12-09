@@ -1,6 +1,7 @@
-// F003 TSM001: on first launch with nothing in the Keychain, the app registers itself with the bridge, opens
-// the browser once on the consent page, and links the Mac once the owner signs in there (or on the same page
-// reopened from the menu); a sign-in never finished times out to "Signed out", and "Sign In…" starts it again.
+// F003 TSM001: on first launch with nothing in the Keychain, the app shows "Signed out" and opens no browser; "Sign
+// In…" registers it with the bridge, opens the browser once on the consent page, and links the Mac once the owner
+// signs in there (or on the same page reopened from the menu); a sign-in never finished times out to "Signed out",
+// and "Sign In…" starts it again.
 // "Launching the app" starts its core in-process on a dedicated test keychain, with a test browser opener
 // standing in for the browser: the test loads the consent page, signs the owner in, and follows the redirect
 // back to the app.
@@ -32,14 +33,23 @@ const REOPEN_WAIT_MS = 5_000;
 const FORGED_RETURN_STATUS = 400;
 const AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
 
-test('on first launch the owner signs in once in the browser and the app becomes linked @TS001 @happyPath', async () => {
+test('on first launch the app shows "Signed out", and the owner signs in once in the browser from "Sign In…" and the app becomes linked @TS001 @happyPath', async () => {
   // Given: the bridge on the emulator suite, the owner's account, the same API version, an empty Keychain.
   const idToken = await ownerIdToken();
   await withLaunchedApp(async ({ app, browser, logs, commands }, keychain) => {
     expect(await readAppItem(keychain)).toBeUndefined();
 
     // When the owner launches the app.
-    const launched = app.start();
+    await app.launch();
+
+    // Then the menu shows "Signed out" with its "Sign In…" action, no browser has been opened, and the app has not
+    // registered itself with the bridge.
+    expect(menuShown(app)).toEqual({ lines: ['Signed out', 'Sign in to link this Mac to the bridge.'], tooltip: 'iMessage Fire Bridge: Signed out' });
+    expect(browser.opened).toEqual([]);
+    expect(await readAppItem(keychain)).toBeUndefined();
+
+    // When the owner chooses "Sign In…" from the menu.
+    const launched = chooseFromMenu(app, 'Sign In…');
     const consentUrl = await browser.firstOpen;
 
     // Then the menu says to finish in the browser, the registration is in the Keychain, and the browser

@@ -34,6 +34,7 @@ import { permissionsPanel } from './permissions-panel.js';
 import { POPOVER_HIDE_CHANNEL, PopoverWindow, type PopoverWindowView } from './popover-window.js';
 import { sendHistoryPanel } from './send-history-panel.js';
 import { settingsPanel } from './settings-panel.js';
+import { runSingleInstance } from './single-instance.js';
 import { onStatusViewChange } from './status-view.js';
 import { trustedPeoplePanel } from './trusted-people-panel.js';
 
@@ -48,7 +49,15 @@ type HardenedWindow = { window: BrowserWindow; bringToFront: () => void; view: O
 
 // The app lives in the menu bar: closing any of its windows leaves it running and syncing.
 app.on('window-all-closed', () => {});
-void app.whenReady().then(start);
+// One copy per Mac: a second launch quits before it reads the Keychain or the outbox, and this copy shows its menu.
+runSingleInstance(
+  {
+    requestLock: () => app.requestSingleInstanceLock(),
+    onSecondInstance: (listener) => void app.on('second-instance', listener),
+    quit: () => app.quit(),
+  },
+  { start: () => void app.whenReady().then(start), showRunning: () => tray?.popUpContextMenu() },
+);
 
 async function start(): Promise<void> {
   const core = bridgeCore();
@@ -88,7 +97,8 @@ async function start(): Promise<void> {
   const show = () => showMenu(core, intents);
   onStatusViewChange(core, show);
   core.onCloudCopy(show);
-  await core.start().catch(logFailure('start'));
+  // A launch never opens the browser: with no session stored it shows "Signed out" and waits for "Sign In…".
+  await core.launch().catch(logFailure('start'));
 }
 
 function bridgeCore(): BridgeApp {
@@ -120,7 +130,8 @@ function fixedBridge(): BridgeTarget {
   return parseBridgeConfig(readFileSync(join(app.getAppPath(), BRIDGE_CONFIG_FILE), 'utf8'));
 }
 
-// The Tray appears with the first status: a restart from the Keychain publishes none until it links or fails. The
+// The Tray appears with the first status: a launch publishes Signed out at once when no session is stored, and a
+// restart from the Keychain publishes none until it links or fails. The
 // menu is rebuilt on every status or cloud-copy change, its dates in the system's locale and time zone.
 function showMenu(core: BridgeApp, intents: MenuIntents): void {
   if (core.status === undefined) return;
