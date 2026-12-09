@@ -178,8 +178,9 @@ The deploy does these steps, in this order:
    (it reads your `gcloud` login for this).
 2. **Pins you as the owner.** It looks up the users in Authentication and writes your UID as `OWNER_UID` into
    `dist/function/.env.<your-project-id>`, on every run. It also adds `PUBLIC_URL=https://<your-project-id>.web.app`
-   there if it's missing. Access tokens last 3600 seconds by default; add `ACCESS_TOKEN_TTL_SECONDS=<seconds>` to that
-   file to change it.
+   and `ACCESS_TOKEN_TTL_SECONDS=3600` there if they're missing, so the publish never stops to ask for them. Access
+   tokens last 3600 seconds; change `ACCESS_TOKEN_TTL_SECONDS` in that file to change it, and the deploy keeps your
+   value.
 3. **Sets up the function's own service account**, `imessage-bridge@<your-project-id>.iam.gserviceaccount.com`,
    if it doesn't exist yet, and grants it only what the bridge needs:
    - `roles/datastore.user`: reads and writes Firestore.

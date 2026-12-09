@@ -14,7 +14,7 @@ import { join, matchesGlob, relative } from 'node:path';
 import { doc, getDoc } from 'firebase/firestore';
 import { assert, expect, onTestFinished, test } from 'vitest';
 import { DEPLOY_POLICIES } from '../scripts/deploy-policies.mjs';
-import { authConfigRequest, deployCommands, ownerLookupRequest, ownerUidOf, resolveProjectId } from '../scripts/deploy.mjs';
+import { authConfigRequest, deployCommands, deployParams, ownerLookupRequest, ownerUidOf, resolveProjectId } from '../scripts/deploy.mjs';
 import { DEPLOY_DIR, REPO_ROOT } from '../scripts/package.mjs';
 import { PROJECT_ID } from '../src/web-config.js';
 import {
@@ -190,6 +190,21 @@ test('a deploy targets the project passed to it, else the default project, else 
   expect(resolveProjectId('owner-bridge-1234', rcPath)).toBe('owner-bridge-1234');
 });
 
+// firebase-tools prompts for a param missing from the .env file even when it has a default, and refuses outright
+// when it can't prompt (no terminal), so the deploy must write a value for every param the function declares.
+test('a deploy writes a value for every param the function declares, so the publish never stops to ask for one', () => {
+  const { defaults, forced } = deployParams('owner-bridge-1234', 'owner-uid-5678');
+  const written: Record<string, string> = { ...defaults, ...forced };
+  const declared = functionParams();
+  expect(Object.keys(written).sort()).toEqual(declared.map(({ name }) => name).sort());
+  // Each default matches the one in src/index.ts, and the per-project values are the project's own.
+  for (const { name, fallback } of declared) {
+    if (fallback !== undefined) expect(written[name]).toBe(fallback);
+  }
+  expect(defaults.PUBLIC_URL).toBe('https://owner-bridge-1234.web.app');
+  expect(forced).toEqual({ OWNER_UID: 'owner-uid-5678' });
+});
+
 // The emulator suite runs the bridge from the deploy configuration: one firebase.json, whose functions source
 // is the generated (built) directory and whose Hosting sends the domain root to the api function.
 function expectEmulatorsRunDeployConfiguration(): void {
@@ -211,6 +226,14 @@ function functionRuntimeSettings(): { accountId: string; secret: string } {
   const secret = source.match(/defineSecret\('(\w+)'\)/)?.[1];
   assert(accountId && secret, 'src/index.ts names a runtime service account and the signing secret');
   return { accountId, secret };
+}
+
+// The non-secret params src/index.ts declares (defineString, defineInt, ...), each with its default if it has one.
+function functionParams(): { name: string; fallback?: string }[] {
+  const source = readFileSync(join(REPO_ROOT, 'packages/function/src/index.ts'), 'utf8');
+  const declared = [...source.matchAll(/define(?!Secret)\w+\('(\w+)'(?:, \{[^}]*?default: ([^,}\s]+))?/g)];
+  assert(declared.length > 0, 'src/index.ts declares its params');
+  return declared.map(([, name = '', fallback]) => ({ name, fallback: fallback?.replace(/^'|'$/g, '') }));
 }
 
 function firebaseConfig(): FirebaseConfig {
