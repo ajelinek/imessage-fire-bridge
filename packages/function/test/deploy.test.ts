@@ -7,6 +7,7 @@
 // The deploy itself, real TTL deletion, the real Auth setting and the real grants are manual prod checks (docs/SETUP.md step 9).
 // Hardening (D02 section 5): a deploy publishes none of the emulator suite's Hosting fixtures (firebase.json's
 // hosting.ignore, which only the deploy applies), while the Hosting emulator still serves them.
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -137,8 +138,10 @@ test(
 
     // Then it grants the service account the function runs as (src/index.ts) exactly four roles: Firestore, reading
     // users, the signing secret, and Token Creator on itself, each once, alongside the F002 publish and policy steps.
-    const { accountId, secret } = functionRuntimeSettings();
-    const runtimeAccount = `${accountId}@${PROJECT_ID}.iam.gserviceaccount.com`;
+    // That account is the whole email the built function declares when the deploy reads it: firebase-tools grants
+    // the signing secret to the declared value as is, and refuses the publish on the short 'imessage-bridge@' form.
+    const { runtimeAccount, secret } = functionRuntimeSettings();
+    expect(runtimeAccount).toBe(`imessage-bridge@${PROJECT_ID}.iam.gserviceaccount.com`);
     const member = `--member=serviceAccount:${runtimeAccount}`;
     const grants = commands.filter((command) => command.includes('add-iam-policy-binding'));
     expect(grants).toEqual([
@@ -219,13 +222,20 @@ function expectEmulatorsRunDeployConfiguration(): void {
   expect(deployCommands(PROJECT_ID)).toContainEqual(['firebase', 'deploy', '--only', 'functions,firestore:rules,hosting', '--project', PROJECT_ID]);
 }
 
-// The runtime service account id (before its trailing '@') and the signing secret, as src/index.ts declares them.
-function functionRuntimeSettings(): { accountId: string; secret: string } {
+// The runtime service account the built function declares, read as the deploy's discovery reads it (firebase-tools
+// loads the generated source with GCLOUD_PROJECT set to the project), and the signing secret src/index.ts declares.
+function functionRuntimeSettings(): { runtimeAccount: string; secret: string } {
+  const probe = "const { api } = await import('./lib/index.js'); console.log(JSON.stringify(api.__endpoint.serviceAccountEmail)); process.exit(0);";
+  const declared = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+    cwd: DEPLOY_DIR,
+    env: { ...process.env, GCLOUD_PROJECT: PROJECT_ID },
+    encoding: 'utf8',
+  });
+  const runtimeAccount: unknown = JSON.parse(declared.trim().split('\n').at(-1) ?? 'null');
   const source = readFileSync(join(REPO_ROOT, 'packages/function/src/index.ts'), 'utf8');
-  const accountId = source.match(/serviceAccount: '([\w-]+)@'/)?.[1];
   const secret = source.match(/defineSecret\('(\w+)'\)/)?.[1];
-  assert(accountId && secret, 'src/index.ts names a runtime service account and the signing secret');
-  return { accountId, secret };
+  assert(typeof runtimeAccount === 'string' && secret, 'the function declares a runtime service account and the signing secret');
+  return { runtimeAccount, secret };
 }
 
 // The non-secret params src/index.ts declares (defineString, defineInt, ...), each with its default if it has one.

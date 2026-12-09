@@ -136,7 +136,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
 - **Secrets and sensitive data**:
   - No service-account keys anywhere.
   - Function secrets live in Secret Manager.
-  - The function runs as its own service account, `imessage-bridge@<project>.iam.gserviceaccount.com` (`serviceAccount: 'imessage-bridge@'` in `index.ts`), not the default compute account. `pnpm run deploy` creates it if missing and grants it only these roles, all with add-binding:
+  - The function runs as its own service account, `imessage-bridge@<project>.iam.gserviceaccount.com` (declared in `index.ts` as that whole email, built from `GCLOUD_PROJECT`: firebase-tools 15.18 grants the signing secret to the declared value unexpanded, so the short `imessage-bridge@` form fails the publish), not the default compute account. `pnpm run deploy` creates it if missing and grants it only these roles, all with add-binding:
     - `roles/datastore.user` on the project: Firestore.
     - `roles/firebaseauth.viewer` on the project: Admin `getUser`, used by refresh and `verifyIdToken(checkRevoked)`.
     - `roles/secretmanager.secretAccessor` on `OAUTH_SIGNING_KEY`.

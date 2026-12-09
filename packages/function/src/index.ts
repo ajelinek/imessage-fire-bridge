@@ -30,9 +30,14 @@ const TRPC_BODY_LIMIT_BYTES = 1_200 * 1_024;
 // Params and secrets only resolve at request time, so the app is built on the first request.
 let server: Express | undefined;
 
+// Runs as imessage-bridge@<project>.iam.gserviceaccount.com, which the deploy creates and grants (scripts/deploy.mjs).
+// The whole email, not the short 'imessage-bridge@': firebase-tools (15.18) grants the signing secret to the declared
+// value as is, and the short form is an invalid member there. firebase-tools sets GCLOUD_PROJECT when it reads this.
+const project = process.env.GCLOUD_PROJECT;
+const runtimeAccount = project ? `imessage-bridge@${project}.iam.gserviceaccount.com` : 'imessage-bridge@';
+
 export const api = onRequest(
-  // Runs as imessage-bridge@<project>.iam.gserviceaccount.com, which the deploy creates and grants (scripts/deploy.mjs).
-  { region: 'us-central1', invoker: 'public', timeoutSeconds: 540, secrets: [signingKey], serviceAccount: 'imessage-bridge@' },
+  { region: 'us-central1', invoker: 'public', timeoutSeconds: 540, secrets: [signingKey], serviceAccount: runtimeAccount },
   (req, res) => {
     server ??= buildServer();
     server(req, res);
