@@ -104,11 +104,23 @@ async function deploy(projectId) {
   console.log(`deploy: ${projectId} is live at https://${projectId}.web.app`);
 }
 
+/**
+ * The function's params (src/index.ts) for `.env.<projectId>`: `defaults` fill only missing keys, so an owner's own
+ * value stays; OWNER_UID is re-pinned on every deploy. Every param needs a value here, even one with a default in
+ * src/index.ts: firebase-tools otherwise prompts for it, and refuses the deploy where it can't prompt.
+ */
+export function deployParams(projectId, ownerUid) {
+  return {
+    defaults: { PUBLIC_URL: `https://${projectId}.web.app`, ACCESS_TOKEN_TTL_SECONDS: '3600' },
+    forced: { OWNER_UID: ownerUid },
+  };
+}
+
 // Function params are not secrets, but .env* files are never committed: they live in the generated source, and
-// packaging keeps them across rebuilds. PUBLIC_URL is a default; OWNER_UID is re-pinned on every deploy.
+// packaging keeps them across rebuilds.
 function writeParams(projectId, ownerUid) {
   mkdirSync(DEPLOY_DIR, { recursive: true });
-  updateKeys(`.env.${projectId}`, { defaults: { PUBLIC_URL: `https://${projectId}.web.app` }, forced: { OWNER_UID: ownerUid }, label: 'deploy' });
+  updateKeys(`.env.${projectId}`, { ...deployParams(projectId, ownerUid), label: 'deploy' });
 }
 
 async function identityToolkit({ method, url, body }, projectId, token) {

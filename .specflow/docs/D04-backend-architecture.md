@@ -147,7 +147,7 @@ Code lives in `packages/function` (F002 absorbed the spike's function code; the 
 ## 5. Operations
 
 - **Config**:
-  - Params live in `.env.<project>` inside the generated `dist/function`: `PUBLIC_URL`, `OWNER_UID` and `ACCESS_TOKEN_TTL_SECONDS` (default 3600). The deploy adds `PUBLIC_URL=https://<project>.web.app` if it is missing and writes `OWNER_UID` on every run. Packaging keeps the file across rebuilds.
+  - Params live in `.env.<project>` inside the generated `dist/function`: `PUBLIC_URL`, `OWNER_UID` and `ACCESS_TOKEN_TTL_SECONDS` (default 3600). The deploy adds `PUBLIC_URL=https://<project>.web.app` and `ACCESS_TOKEN_TTL_SECONDS=3600` if they are missing (firebase-tools prompts for any param without a value, default or not, and refuses a non-interactive deploy) and writes `OWNER_UID` on every run. Packaging keeps the file across rebuilds.
   - The secret is `OAUTH_SIGNING_KEY`, set with `firebase functions:secrets:set … --data-file=-`.
   - The emulator's `OWNER_UID` is the test suite's fixed owner (`scripts/emulator-env.mjs`).
 - **Deploy**: `pnpm run deploy [--project <id>]` (the default project is `.firebaserc`'s). Needs the `firebase` and `gcloud` CLIs signed in to the project. Every step is idempotent, so it is safe to re-run.
