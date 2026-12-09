@@ -104,7 +104,7 @@ const ATTACHMENT_TABLES = "SELECT COUNT(*) AS tables FROM sqlite_master WHERE ty
 // A chat whose only participant is the handle: its iMessage chat first, then the oldest.
 const ONE_TO_ONE_CHAT = `SELECT c.guid AS guid FROM chat c
   JOIN chat_handle_join j ON j.chat_id = c.ROWID JOIN handle h ON h.ROWID = j.handle_id
-  WHERE h.id = ?1 COLLATE NOCASE AND (?2 IS NULL OR c.service_name = ?2)
+  WHERE h.id = ? COLLATE NOCASE AND (? IS NULL OR c.service_name = ?)
     AND (SELECT COUNT(*) FROM chat_handle_join k WHERE k.chat_id = c.ROWID) = 1
   ORDER BY c.service_name = 'iMessage' DESC, c.ROWID LIMIT 1`;
 const PARTICIPANTS = 'SELECT h.id AS handle FROM chat_handle_join j JOIN handle h ON h.ROWID = j.handle_id WHERE j.chat_id = ? ORDER BY h.ROWID';
@@ -168,7 +168,7 @@ export class ChatDb {
 
   /** The GUID of this handle's one-to-one chat (its iMessage chat first), or only its chat on `service` when given. */
   oneToOneChat(handle: string, service?: string): string | undefined {
-    return (this.db.prepare(ONE_TO_ONE_CHAT).get(handle, service ?? null) as { guid: string } | undefined)?.guid;
+    return (this.db.prepare(ONE_TO_ONE_CHAT).get(handle, service ?? null, service ?? null) as { guid: string } | undefined)?.guid;
   }
 
   sentRowsSince({ chatGuid = null, handle = null }: { chatGuid?: string | null; handle?: string | null }, sinceMs: number): ChatDbRow[] {
