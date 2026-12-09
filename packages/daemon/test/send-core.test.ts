@@ -4,6 +4,7 @@
 // (TS001, TS003), the new-conversation send's argv, URL and preconditions (TS001, TS002, TS004, TS005), and the script's
 // --method (TS007); its verify-then-press abort (ui_unverified), and matching by the normalized text hash. No send
 // runs: osascript, ioreg and open are a recording stand-in, and the argument check runs nothing.
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { ChatDb } from '../src/chat-db.js';
@@ -293,3 +294,13 @@ test('a forced method sends to a handle as asked, and the chat method only to a 
     expect(forcedSendTarget(chatDb(), jane.guid, 'chat')).toEqual({ method: 'chat', target: jane.guid });
     expect(() => forcedSendTarget(chatDb(), NO_CHAT, 'chat')).toThrow('no one-to-one chat');
   }));
+
+// Node 22.17's node:sqlite refuses numbered parameters (?1, ?2) bound by position ("column index out of range"), while
+// Electron's Node 24 accepts them, so a query could pass in the app and fail on the Node 22 the setup guide names.
+// Every node:sqlite query takes plain ? parameters, repeating an argument where the query uses it twice.
+test('every node:sqlite query takes plain ? parameters, which each supported Node binds by position', () => {
+  for (const file of ['chat-db.ts', 'contacts.ts']) {
+    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+    expect(source.match(/\?\d+/g) ?? [], file).toEqual([]);
+  }
+});
