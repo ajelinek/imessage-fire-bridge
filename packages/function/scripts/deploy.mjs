@@ -15,7 +15,7 @@ import { DEPLOY_POLICIES } from './deploy-policies.mjs';
 import { DEPLOY_DIR, REPO_ROOT, updateKeys } from './package.mjs';
 
 const IDENTITY_TOOLKIT = 'https://identitytoolkit.googleapis.com';
-// The function's runtime service account id; src/index.ts names the same one (`serviceAccount: 'imessage-bridge@'`).
+// The function's runtime service account id; src/index.ts declares the same account, as its whole email.
 const RUNTIME_ACCOUNT_ID = 'imessage-bridge';
 const SIGNING_SECRET = 'OAUTH_SIGNING_KEY';
 

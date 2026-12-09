@@ -43,7 +43,7 @@ test('the guide deploys with the one-command deploy and builds the Mac app for p
 test('the guide names the real signing secret, database id, connector path and runtime service account', () => {
   const secret = read('packages/function/src/index.ts').match(/defineSecret\('(\w+)'\)/)?.[1];
   const mcpPath = read('packages/function/src/index.ts').match(/const mcpUrl = new URL\('(\/[\w-]+)', baseUrl\)/)?.[1];
-  const account = read('packages/function/src/index.ts').match(/serviceAccount: '([\w-]+)@'/)?.[1];
+  const account = read('packages/function/src/index.ts').match(/`([\w-]+)@\$\{project\}\.iam\.gserviceaccount\.com`/)?.[1];
   const database = (JSON.parse(read('firebase.json')) as { firestore: { database: string }[] }).firestore[0]?.database;
   expect([secret, mcpPath, account, database]).not.toContain(undefined);
   expect(guide()).toContain(`${account}@<your-project-id>.iam.gserviceaccount.com`);
