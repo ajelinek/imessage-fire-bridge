@@ -266,7 +266,8 @@ again after a rebuild. The Permissions check in step 14 tells you which ones.
 
 ## 12. Start at login
 
-The LaunchAgent from step 10 starts the app every time you log in. It also restarts the app if it crashes.
+The LaunchAgent from step 10 starts the app every time you log in. It also restarts the app if it crashes. Only one
+copy runs at a time: opening the app again while it runs shows its menu instead of starting a second copy.
 
 - **Quit** from the menu stops it until your next login.
 - To stop it from starting at login, remove the job:

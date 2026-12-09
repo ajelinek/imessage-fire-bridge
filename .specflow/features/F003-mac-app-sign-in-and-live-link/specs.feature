@@ -50,12 +50,15 @@ Feature: Mac App Sign-In and Live Link
   #---------------------------------------------------------------------------
 
   @TS001 @happyPath @status_done
-  Scenario: On first launch the owner signs in once in the browser and the app becomes linked
+  Scenario: On first launch the app shows "Signed out", and the owner signs in once in the browser from "Sign In…" and the app becomes linked
     Given the bridge is running on the emulator suite behind its public address
     And the owner's account exists and is enabled
     And the app and the bridge share the same API version
     And the Keychain holds nothing for the app
     When the owner launches the app
+    Then the menu shows "Signed out" with its "Sign In…" action
+    And no browser has been opened, and the app has not registered itself with the bridge
+    When the owner chooses "Sign In…" from the menu
     Then the menu shows "Signing in…" with the detail "Finish in your browser."
     And the app has registered itself with the bridge and stored that registration in the Keychain
     And the browser has been opened exactly once, on the bridge's consent page
