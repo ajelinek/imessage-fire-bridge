@@ -14,6 +14,10 @@ const SOURCE_COPY: Readonly<Record<AttentionSource['id'], { tooltip: string; ite
     tooltip: 'a permission was lost',
     item: (intents) => ({ label: 'A permission was lost — Check Permissions…', click: () => intents.openPopover(PERMISSIONS_PANEL_ID) }),
   },
+  noFullDiskAccess: {
+    tooltip: 'no Full Disk Access',
+    item: (intents) => ({ label: 'No Full Disk Access: messages can’t sync or send — Check Permissions…', click: () => intents.openPopover(PERMISSIONS_PANEL_ID) }),
+  },
   syncError: { tooltip: 'messages aren’t syncing', item: () => ({ label: 'Messages aren’t syncing; retrying on its own', enabled: false }) },
   failedSends: { tooltip: 'a send failed', item: (intents) => ({ label: 'A send failed — Show in History…', click: () => intents.openPopover(SEND_HISTORY_PANEL_ID) }) },
 };

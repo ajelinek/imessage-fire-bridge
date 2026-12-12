@@ -57,19 +57,21 @@ test('a new handle whose participant send fails is sent in a new conversation on
 
 test('an SMS attempt that reaches the new-conversation method opens an sms: URL @F014-TS002', { timeout: 60_000 }, () =>
   withSendingApp(async ({ messages, token }) => {
-    // Given one attempt as iMessage, and Messages failing the participant send.
+    // Given one attempt as iMessage, and Messages failing both participant sends, as iMessage and then as SMS.
     await useSendSettings({ ...SMALL, imessageAttemptsBeforeSms: 1 });
-    messages.plan = ['fails', 'sends'];
+    messages.plan = ['fails', 'fails', 'sends'];
 
     // When a client queues a text to a new handle.
     const request = await queueSend(token, NEW_HANDLE);
 
-    // Then the SMS attempt opens a new SMS conversation, and its row confirms it.
-    const sent = await statusReaches(token, request.requestId, 'sent', RETRY_MS);
+    // Then the switch to SMS starts again at the participant method, and the next SMS attempt opens a new SMS
+    // conversation, whose row confirms it.
+    const sent = await statusReaches(token, request.requestId, 'sent', 2 * RETRY_MS);
     expect(openedUrls(messages.calls)).toEqual([`sms:${NEW_HANDLE}?body=${encodeURIComponent(request.text)}`]);
     expect(sent.attempts).toMatchObject([
       { n: 1, service: 'iMessage', method: 'participant', result: 'error' },
-      { n: 2, service: 'SMS', method: 'ui', result: 'sent' },
+      { n: 2, service: 'SMS', method: 'participant', result: 'error' },
+      { n: 3, service: 'SMS', method: 'ui', result: 'sent' },
     ]);
   }),
 );

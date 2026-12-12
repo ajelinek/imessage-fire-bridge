@@ -27,7 +27,7 @@ import { connectedAppsPanel } from './connected-apps-panel.js';
 import { KeepAwake } from './keep-awake.js';
 import { healthCheckPanel } from './health-check-panel.js';
 import { HealthCheck } from './health-check.js';
-import { consoleLogger, failureLine } from './logger.js';
+import { consoleLogger, failureLine, fileLogger } from './logger.js';
 import { MENU_ICON_FILES, menuFor, menuSectionsFor, type ConfirmAlert, type MenuIcon, type MenuIntents } from './menu.js';
 import { pendingSendsPanel } from './pending-sends-panel.js';
 import { permissionsPanel } from './permissions-panel.js';
@@ -39,6 +39,12 @@ import { onStatusViewChange } from './status-view.js';
 import { trustedPeoplePanel } from './trusted-people-panel.js';
 
 let tray: Tray | undefined;
+// The packaged app's lines also go to ~/Library/Logs/iMessage Fire Bridge/bridge.log, since the LaunchAgent discards
+// stdout; an unpackaged (emulator) launch logs to the console only.
+const logger = app.isPackaged ? fileLogger(join(app.getPath('logs'), 'bridge.log')) : consoleLogger;
+// Failures nothing awaited, and crashes (observed only: Electron's own handling still runs).
+process.on('unhandledRejection', (reason) => logger.error(failureLine('an unawaited task', reason)));
+process.on('uncaughtExceptionMonitor', (error) => logger.error(failureLine('the app (uncaught)', error)));
 // The Captioning window's size, and the popover's, in points, and how far below the tray icon the popover sits.
 const CAPTIONING_WINDOW_SIZE = { width: 440, height: 380 };
 const POPOVER_SIZE = { width: 520, height: 580 };
@@ -64,7 +70,7 @@ async function start(): Promise<void> {
   const captioning = new CaptioningWindow({ setting: () => core.captioning, createWindow: captioningWindow, ipc: ipcMain });
   // Off until the Settings panel turns it on, as the bridge's setting says.
   const blocker = { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id: number) => powerSaveBlocker.stop(id) };
-  const keepAwake = new KeepAwake({ core, blocker, logger: consoleLogger });
+  const keepAwake = new KeepAwake({ core, blocker, logger });
   // The popover's panels, in display order.
   const popover = new PopoverWindow({
     createWindow: popoverWindow,
@@ -106,7 +112,7 @@ function bridgeCore(): BridgeApp {
     bridge: fixedBridge(),
     keychain: {},
     openBrowser: (url) => shell.openExternal(url.href),
-    logger: consoleLogger,
+    logger,
     exit: (code) => app.exit(code),
     isOnline: () => net.isOnline(),
     confirm,
@@ -221,5 +227,5 @@ function iconImage(icon: MenuIcon): NativeImage {
 }
 
 function logFailure(action: string): (error: unknown) => void {
-  return (error) => consoleLogger.error(failureLine(action, error));
+  return (error) => logger.error(failureLine(action, error));
 }

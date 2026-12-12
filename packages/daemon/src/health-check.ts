@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BridgeApp } from './app.js';
+import { FULL_DISK_ACCESS_FIX } from './logger.js';
 import type { SendPause } from './send-pause.js';
 import { bridgeTrpc } from './trpc.js';
 
@@ -13,14 +14,21 @@ export type HealthOutcome = 'passed' | 'failed' | 'refused' | 'timedOut';
 export type HealthCheckView = { running: boolean; handle: string | undefined; status: string | undefined; outcome: HealthOutcome | undefined; message: string | undefined };
 /** Shortened by tests. */
 export type HealthCheckOptions = { pollMs?: number; timeoutMs?: number };
-export type HealthCheckCore = Pick<BridgeApp, 'status' | 'callBridge'> & { sendPause: Pick<SendPause, 'paused'> };
+export type HealthCheckCore = Pick<BridgeApp, 'status' | 'callBridge'> & {
+  sendPause: Pick<SendPause, 'paused'>;
+  permissions: Pick<BridgeApp['permissions'], 'check' | 'noFullDiskAccess'>;
+};
 
 type Ended = Pick<HealthCheckView, 'outcome' | 'message'>;
+type Followed = { status: string | undefined; reason: string | null | undefined };
 
 const POLL_MS = 2_000;
 const TIMEOUT_MS = 3 * 60_000;
 const SENT: readonly (string | undefined)[] = ['sent', 'delivered'];
 const NOT_SENT: readonly (string | undefined)[] = ['failed', 'unconfirmed', 'cancelled'];
+// Statuses before this Mac takes the request: still one of these at the timeout means the Mac never picked it up.
+const NOT_PICKED_UP: readonly (string | undefined)[] = [undefined, 'queued'];
+const LOG_PATH = '~/Library/Logs/iMessage Fire Bridge/bridge.log';
 const refused = (message: string): Ended => ({ outcome: 'refused', message });
 
 export class HealthCheck {
@@ -58,6 +66,9 @@ export class HealthCheck {
     if (to === '') return refused('Enter a phone number or email you own.');
     if (this.core.status?.state !== 'linked') return refused('This Mac isn’t linked: sign in first, then run the check again.');
     if (this.core.sendPause.paused === true) return refused('Sending is paused: turn off Pause All Sends, then run the check again.');
+    // Without Full Disk Access the Mac never takes a request, so the run would only wait out its timeout.
+    await this.core.permissions.check();
+    if (this.core.permissions.noFullDiskAccess) return refused(`This Mac can’t read Messages, so it can’t send or confirm the test text: ${FULL_DISK_ACCESS_FIX}, then run the check again.`);
     const requestId = randomUUID();
     try {
       const create = { requestId, to, text: HEALTH_CHECK_TEXT, askedBy: { kind: 'owner' } } as const;
@@ -72,14 +83,14 @@ export class HealthCheck {
     }
   }
 
-  private async follow(requestId: string): Promise<string | undefined> {
+  private async follow(requestId: string): Promise<Followed> {
     const { pollMs = POLL_MS, timeoutMs = TIMEOUT_MS } = this.options;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const { status } = await this.core.callBridge((options) => bridgeTrpc(options).outbox.status.query({ requestId }));
+      const { status, reason } = await this.core.callBridge((options) => bridgeTrpc(options).outbox.status.query({ requestId }));
       if (status !== this.state.status) this.update({ status });
       const left = deadline - Date.now();
-      if (status === 'delivered' || NOT_SENT.includes(status) || left <= 0) return status;
+      if (status === 'delivered' || NOT_SENT.includes(status) || left <= 0) return { status, reason };
       await delay(Math.min(pollMs, left));
     }
   }
@@ -90,9 +101,11 @@ export class HealthCheck {
   }
 }
 
-function endedAt(status: string | undefined): Ended {
+// The bridge's reason is a fixed code (e.g. accessibility_denied), never the text or handle.
+function endedAt({ status, reason }: Followed): Ended {
   if (status === 'delivered') return { outcome: 'passed', message: 'Delivered: the bridge works end to end.' };
-  if (NOT_SENT.includes(status)) return { outcome: 'failed', message: 'The test text wasn’t confirmed sent; see History for the reason.' };
+  if (NOT_SENT.includes(status)) return { outcome: 'failed', message: `The test text ended ${status}${reason ? ` (${reason})` : ''}; see History for its attempts.` };
   if (status === 'sent') return { outcome: 'timedOut', message: 'Sent, but delivery is not confirmed yet.' };
-  return { outcome: 'timedOut', message: 'No answer in time, so the test text was cancelled.' };
+  if (NOT_PICKED_UP.includes(status)) return { outcome: 'timedOut', message: `This Mac never picked up the test text, so it was cancelled. Check Permissions, and see ${LOG_PATH} for why.` };
+  return { outcome: 'timedOut', message: `The test text was still ${status} at the timeout, so it was cancelled; see ${LOG_PATH} for why.` };
 }

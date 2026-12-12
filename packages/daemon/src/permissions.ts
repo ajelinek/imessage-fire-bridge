@@ -65,6 +65,11 @@ export class PermissionCheck {
     return [...this.seenGranted].some((id) => this.status(id) === 'missing');
   }
 
+  /** Whether the last check found Full Disk Access off, so nothing in the Messages folder can be read. */
+  get noFullDiskAccess(): boolean {
+    return this.status('fullDiskAccess') === 'missing';
+  }
+
   /** Returns an unsubscribe function. */
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);

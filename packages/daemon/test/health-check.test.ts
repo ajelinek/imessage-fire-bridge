@@ -75,7 +75,8 @@ function coreAt(status: AppStatus | undefined, paused?: boolean): { core: Health
     calls.push(request);
     return Promise.reject(new Error('not linked'));
   };
-  return { core: { status, sendPause: { paused }, callBridge }, calls };
+  const permissions = { check: () => Promise.resolve(), noFullDiskAccess: false };
+  return { core: { status, sendPause: { paused }, permissions, callBridge }, calls };
 }
 
 test('a run to an owner-typed handle sends the one fixed test text and passes once it is delivered @F027-TS001 @happyPath', { timeout: RUN_TIMEOUT_MS }, () =>
@@ -116,6 +117,18 @@ test.each([
     expect(calls).toEqual([]);
   },
 );
+
+test('with Full Disk Access off, a run checks permissions, ends at once refused naming the fix, and calls the bridge for nothing', async () => {
+  const { core, calls } = coreAt(LINKED, false);
+  const checks: unknown[] = [];
+  const permissions = { check: () => Promise.resolve(void checks.push('check')), noFullDiskAccess: true };
+  const stand = healthStand(new HealthCheck({ ...core, permissions }, QUICK));
+
+  const after = await runFromPanel(stand, { handle: JANE });
+
+  expect(after).toMatchObject({ outcome: 'refused', status: null, message: expect.stringMatching(/Full Disk Access.*System Settings/) });
+  expect([checks, calls]).toEqual([['check'], []]);
+});
 
 test('opening the panel, a snapshot replay, the menu item and the app linking never run a check @F027-TS003', { timeout: RUN_TIMEOUT_MS }, async () => {
   await clearOutbox();

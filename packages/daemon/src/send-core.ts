@@ -101,13 +101,15 @@ export const SEND_USAGE = 'usage: pnpm --dir packages/daemon send:real -- --to <
 
 /**
  * A chat GUID, or a handle's one-to-one chat (SMS uses its SMS chat only), goes by chat; any other handle goes as a
- * participant, escalating to a new conversation (ui) once `lastMethod` was participant or ui. Throws for an invalid recipient.
+ * participant, escalating to a new conversation (ui) once `lastMethod` was participant or ui. A handle whose chat
+ * attempt failed goes as a participant next: chat.db can hold a chat Messages' scripting can't get (-1728), such as
+ * the owner's own number. Throws for an invalid recipient.
  */
 export function resolveSendTarget(chatDb: ChatDb, to: string, service: SendService = 'iMessage', lastMethod: SendMethod | null = null): SendTarget {
   const recipient = normalizeRecipient(to);
   if (recipient.kind === 'chat') return { method: 'chat', target: recipient.chatGuid };
   if (recipient.kind === 'invalid') throw new Error('the recipient is no handle or chat GUID');
-  const chatGuid = chatDb.oneToOneChat(recipient.handle, service === 'SMS' ? service : undefined);
+  const chatGuid = lastMethod === 'chat' ? undefined : chatDb.oneToOneChat(recipient.handle, service === 'SMS' ? service : undefined);
   if (chatGuid !== undefined) return { method: 'chat', target: chatGuid };
   return handleTarget(recipient.handle, service, lastMethod);
 }

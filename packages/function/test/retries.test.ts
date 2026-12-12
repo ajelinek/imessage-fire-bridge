@@ -6,7 +6,7 @@
 // exhaustion. TS005: no_match and send_error retry too. TS006: a request keeps the limits it was created with (F025: its
 // backoff is the settings' at each failure, settings.test.ts). TS007: an
 // RCS attempt is recorded as RCS. F014 TS006 (tagged @F014-TS006): a claim answers the method of the request's previous
-// attempt (lastMethod), so the Mac app can escalate a new recipient to a new conversation (ui), and a ui attempt's
+// attempt on the same service (lastMethod), so the Mac app can escalate a new recipient to a new conversation (ui), and a ui attempt's
 // reasons are recorded; API 8 or later.
 import { afterAll, beforeEach, expect, test } from 'vitest';
 import { API_VERSION } from '../src/api-contract.js';
@@ -167,16 +167,17 @@ test('a claim answers the previous attempt\'s method, none on the first, and a u
   expect(await mac.outbox.claim({ requestId })).toMatchObject({ claimed: true, attempt: 1, lastMethod: null });
   await mac.outbox.markSending({ requestId });
 
-  // And each later claim names the method of the attempt before it, whose reason the request waits for.
+  // And each later claim names the method of the attempt before it, whose reason the request waits for, except the
+  // first claim on SMS (attempt 3), which names none: the switch starts the methods afresh.
   const failures = [
-    { method: 'participant', reason: 'messages_error' },
-    { method: 'ui', reason: 'screen_locked' },
-    { method: 'ui', reason: 'accessibility_denied' },
+    { method: 'participant', reason: 'messages_error', lastMethod: 'participant' },
+    { method: 'ui', reason: 'screen_locked', lastMethod: null },
+    { method: 'ui', reason: 'accessibility_denied', lastMethod: 'ui' },
   ] as const;
-  for (const [index, { method, reason }] of failures.entries()) {
+  for (const [index, { method, reason, lastMethod }] of failures.entries()) {
     expect(await recordFailure(requestId, { method, reason })).toBe('retry_wait');
     expect(await agent.outbox.status({ requestId })).toMatchObject({ status: 'retry_wait', reason });
-    expect(await claimWhenDue(requestId)).toMatchObject({ claimed: true, attempt: index + 2, lastMethod: method });
+    expect(await claimWhenDue(requestId)).toMatchObject({ claimed: true, attempt: index + 2, lastMethod });
     await mac.outbox.markSending({ requestId });
   }
 

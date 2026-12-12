@@ -3,6 +3,7 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/express';
 import { createOAuthMetadata, InvalidClientError, mcpAuthRouter, metadataHandler } from '@modelcontextprotocol/server-legacy/auth';
+import type { TRPCError } from '@trpc/server';
 import { createExpressMiddleware } from '@trpc/server/adapters/express';
 import { getAuth } from 'firebase-admin/auth';
 import { onRequest } from 'firebase-functions/https';
@@ -90,7 +91,7 @@ function buildServer(): Express {
   // Stateless: legacy GET/DELETE get 405 from the handler. Firebase has already parsed the JSON body.
   server.all('/mcp', bearer, (req, res) => void handleMcp(req, res, req.body));
   server.post('/firebase-token', noStore, express.json(), appBearer, mintFirebaseToken);
-  server.use('/trpc', noStore, trpcBodyLimit, express.json({ limit: TRPC_BODY_LIMIT_BYTES }), appBearer, trpcApiVersion, createExpressMiddleware({ router: appRouter, createContext }));
+  server.use('/trpc', noStore, trpcBodyLimit, express.json({ limit: TRPC_BODY_LIMIT_BYTES }), appBearer, trpcApiVersion, createExpressMiddleware({ router: appRouter, createContext, onError: logServerError }));
   server.use((_req, res) => {
     res.status(404).send('Not found');
   });
@@ -195,4 +196,12 @@ function logRequest(req: Request, res: Response, next: NextFunction): void {
     console.log(`http ${req.method} ${req.originalUrl.split('?')[0]} ${res.statusCode} ${Date.now() - startedAt}ms ua="${agent}"${rpc}`);
   });
   next();
+}
+
+// A tRPC call that failed on the bridge's side (a 500): its procedure and the cause's stack, never the call's input.
+function logServerError({ error, path }: { error: TRPCError; path: string | undefined }): void {
+  if (error.code !== 'INTERNAL_SERVER_ERROR') return;
+  const cause = error.cause ?? error;
+  const code = (cause as { code?: unknown }).code;
+  console.error(`trpc ${path ?? '-'} failed${code === undefined ? '' : ` (${String(code)})`}: ${cause.stack ?? cause.message}`);
 }

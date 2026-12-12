@@ -1,5 +1,6 @@
 // Read-only queries on the Mac's Messages database (chat.db); times become epoch milliseconds here.
 // Nothing here logs: a node:sqlite error message can quote row data, so callers log only its class.
+import { accessSync, constants } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 /** One message row, joined to its chat (null fields when it has no chat link yet) and its handle. */
@@ -114,7 +115,9 @@ export class ChatDb {
   private readonly db: DatabaseSync;
   private readonly statements: RowStatements;
 
+  /** Throws EPERM without Full Disk Access and ENOENT with no chat.db, where node:sqlite would say only "unable to open". */
   constructor(path: string) {
+    accessSync(path, constants.R_OK);
     this.db = new DatabaseSync(path, { readOnly: true });
     const columns = this.db.prepare("SELECT name FROM pragma_table_info('message')").all() as { name: string }[];
     this.statements = rowStatements(new Set(columns.map(({ name }) => name)));

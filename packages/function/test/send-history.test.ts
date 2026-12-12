@@ -183,6 +183,13 @@ test('an unexplained send traces to the app that created it, revoked or gone @TS
   // And a request whose creator has no record names the id the record would have, with no name.
   const orphan = await queueAs('client-with-no-record');
   expect((await entryOf(orphan)).requestedBy).toEqual({ id: clientRecordId('client-with-no-record'), name: null, revoked: false });
+
+  // And a request stored with no creator at all still lists, as an unknown app, in history and pending sends alike.
+  const creatorless = await queueAs('client-later-dropped');
+  await writeFirestoreDocument(`outbox/${creatorless}`, {}, ['createdBy']);
+  const unknown = { id: 'unknown', name: null, revoked: false };
+  expect((await entryOf(creatorless)).requestedBy).toEqual(unknown);
+  expect((await mac.outbox.listPending({})).sends.find((send) => send.requestId === creatorless)?.requestedBy).toEqual(unknown);
 });
 
 test('history holds no text beyond the request\'s own and no attempt bodies @TS004', async () => {

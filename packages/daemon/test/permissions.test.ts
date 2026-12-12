@@ -225,7 +225,7 @@ test('a permission lost while the app runs raises the menu-bar badge first, open
 });
 
 test('a lost permission comes before a sync error and a failed send @TS005', () => {
-  const core = { permissions: { lost: true }, syncHealth: { lastSyncedAt: undefined, failing: true }, failedSends: { active: true } };
+  const core = { permissions: { lost: true, noFullDiskAccess: false }, syncHealth: { lastSyncedAt: undefined, failing: true }, failedSends: { active: true } };
   expect(attentionOf(core).map(({ id }) => id)).toEqual(['permissionLost', 'syncError', 'failedSends']);
 });
 
@@ -241,6 +241,29 @@ test('a permission missing since launch is shown missing but raises no badge @TS
     // And after several polls there is no badge, line or lost permission.
     await pollsPass(app.permissions, 3);
     expect([app.permissions.lost, menuIconShown(app), statusSectionShown(app).slice(2), menuShown(app).tooltip]).toEqual([false, 'solid', [], LINKED_TOOLTIP]);
+  });
+});
+
+test('Full Disk Access off comes first, in place of the retrying sync line it causes', () => {
+  const core = { permissions: { lost: false, noFullDiskAccess: true }, syncHealth: { lastSyncedAt: undefined, failing: true }, failedSends: { active: true } };
+  expect(attentionOf(core).map(({ id }) => id)).toEqual(['noFullDiskAccess', 'failedSends']);
+});
+
+test('Full Disk Access off since launch raises the badge with a line that names it and opens Permissions', { timeout: 60_000 }, async () => {
+  // Given the app linked with Full Disk Access never allowed in this run.
+  const mac = fakeMac();
+  mac.fullDiskAccess = false;
+  await withLinkedApp(mac, async ({ app }) => {
+    // Then the menu names the missing permission, and nothing says it was lost.
+    await vi.waitFor(() => expect(menuIconShown(app)).toBe('attention'), { timeout: FOLLOW_MS });
+    expect(app.permissions.lost).toBe(false);
+    expect(statusSectionShown(app).slice(2)).toEqual([{ line: 'No Full Disk Access: messages can’t sync or send — Check Permissions…', canBeChosen: true }]);
+    expect(menuShown(app).tooltip).toBe(`${LINKED_TOOLTIP}, no Full Disk Access`);
+
+    // And allowing it clears the line.
+    mac.fullDiskAccess = true;
+    await vi.waitFor(() => expect(menuIconShown(app)).toBe('solid'), { timeout: FOLLOW_MS });
+    expect([statusSectionShown(app).slice(2), menuShown(app).tooltip]).toEqual([[], LINKED_TOOLTIP]);
   });
 });
 

@@ -134,7 +134,10 @@ export class BridgeApp {
    * the app at an API mismatch.
    */
   callBridge<T>(request: (call: BridgeCallOptions) => Promise<T>): Promise<T> {
-    return this.syncCall(request);
+    return this.syncCall(request).catch((error: unknown) => {
+      this.options.logger.error(failureLine('a panel’s bridge call', error));
+      throw error;
+    });
   }
 
   /**

@@ -128,10 +128,11 @@ function fakeMessages(mac: MacFixture, chats: FixtureChat[]): FakeMessages {
     else write();
     return behavior === 'sendsThenTimesOut' ? TIMED_OUT : OK;
   }
-  // The chat a send to this target lands in: that chat, or for a participant send, a new one-to-one chat with it on the
-  // script's service.
+  // The chat a send to this target lands in: that chat, or for a participant send, the handle's one-to-one chat on the
+  // script's service, made if there is none.
   function chatFor(target: string, service: string): FixtureChat {
-    const chat = chats.find(({ guid }) => guid === target) ?? mac.messages.oneToOneChat(target, service);
+    const oneToOne = ({ service: on, handles }: FixtureChat) => on === service && handles.length === 1 && handles[0]?.id === target;
+    const chat = chats.find(({ guid }) => guid === target) ?? chats.find(oneToOne) ?? mac.messages.oneToOneChat(target, service);
     if (!chats.includes(chat)) chats.push(chat);
     return chat;
   }

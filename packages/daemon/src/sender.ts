@@ -9,7 +9,7 @@ import type { SendRequestFields } from './app-options.js';
 import { ChatDb } from './chat-db.js';
 import { runProcess, type RunProcess } from './keychain.js';
 import type { BridgeCallOptions, OutboxChange } from './link.js';
-import type { Logger } from './logger.js';
+import { messagesFailureCause, type Logger } from './logger.js';
 import { confirmWindowClearAt, findSentRow, sendAndConfirm, resolveSendTarget, type SendAttempt, type SendFailureReason, type SendMethod } from './send-core.js';
 import { bridgeTrpc } from './trpc.js';
 
@@ -259,10 +259,10 @@ export class Sender {
     return { sentMessageGuid: row.messageGuid, service: row.service, at: startedAt, error: row.error !== 0 };
   }
 
-  // A failure names its class only: a node:sqlite or bridge error message can quote the request.
+  // A failure names its cause only: a node:sqlite or bridge error message can quote the request.
   private logFailure(requestId: string, error: unknown): void {
-    const why = error instanceof Error ? error.name : 'error';
-    this.options.logger.error(`send ${why === 'AbortError' ? 'interrupted' : `failed (${why})`}: requestId=${requestId}`);
+    const interrupted = error instanceof Error && error.name === 'AbortError';
+    this.options.logger.error(`send ${interrupted ? 'interrupted' : `failed (${messagesFailureCause(error)})`}: requestId=${requestId}`);
   }
 }
 

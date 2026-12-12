@@ -1,6 +1,6 @@
 // Main-side feed for a tray popover panel whose data the bridge owns: it refetches on open, on outbox changes, on
 // linking, after each change and on refresh, with at most one fetch running. Failures show fixed lines, never the
-// error's text. Nothing here logs.
+// error's text. The core (callBridge) logs each failure.
 import type { AppStatus } from './app-status.js';
 import type { BridgeApp } from './app.js';
 import { BridgeRefusalError, type BridgeCallOptions } from './link.js';

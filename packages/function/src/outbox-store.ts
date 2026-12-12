@@ -21,7 +21,10 @@ export type AskedBy = { kind: 'owner' } | { kind: 'trusted_message'; messageGuid
 export const NO_TIMEZONE = 'no_timezone';
 export type RecipientFailure = 'invalid_recipient' | 'chat_not_found';
 type SendMethod = RecordAttemptInput['attempt']['method'];
-/** What outbox.claim answers. lastMethod is null on the first attempt; paused means it was due but sends are paused. */
+/**
+ * What outbox.claim answers. lastMethod is the previous attempt's method when it was claimed on the same service, else
+ * null (the first attempt, and the first after the switch to SMS); paused means it was due but sends are paused.
+ */
 export type Claimed = { claimed: true; to: string; text: string; textHash: string; attempt: number; service: SendService; lastMethod: SendMethod | null } | { claimed: false; paused?: true };
 export type Attempt = Omit<RecordAttemptInput['attempt'], 'at'> & { n: number; at: string | null };
 /** What outbox.status answers. Never carries the text. Times are ISO, null until reached. */
@@ -146,8 +149,11 @@ export function claimSend(requestId: string): Promise<Claimed> {
     transaction.update(stored.ref, { status: 'claimed', claimedAt: FieldValue.serverTimestamp(), nextAttemptAt: null, updatedAt: FieldValue.serverTimestamp() });
     const to = stored.get('to') as string;
     const attempts = storedAttempts(stored);
-    const service = serviceOf(to, attempts.length, limitsOf(stored));
-    const lastMethod = attempts.at(-1)?.method ?? null;
+    const limits = limitsOf(stored);
+    const service = serviceOf(to, attempts.length, limits);
+    // The previous attempt's method only when it was claimed on this service: the first SMS attempt starts afresh.
+    const previous = attempts.at(-1);
+    const lastMethod = previous !== undefined && serviceOf(to, attempts.length - 1, limits) === service ? previous.method : null;
     return { claimed: true, to, text: stored.get('text') as string, textHash: stored.get('textHash') as string, attempt: attempts.length + 1, service, lastMethod };
   });
 }

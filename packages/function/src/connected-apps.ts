@@ -9,12 +9,20 @@ import { REFRESH_TTL_SECONDS, tokenVersionOf } from './oauth.js';
 /** The app that requested a send, by the record id Connected Apps uses; name is null when it gave none or has no record. */
 export type RequestingApp = { id: string; name: string | null; revoked: boolean };
 
-/** The requesting apps keyed by client_id, read in one call. */
-export async function requestingApps(db: Firestore, clientIds: readonly string[]): Promise<Map<string, RequestingApp>> {
-  const distinct = [...new Set(clientIds)];
+/** Stands in for a request's app when the request names none (a malformed record), so one such row never fails a list. */
+export const UNKNOWN_APP: RequestingApp = { id: 'unknown', name: null, revoked: false };
+
+/** The requesting apps keyed by client_id, read in one call; an id that is not a string is skipped. */
+export async function requestingApps(db: Firestore, clientIds: readonly unknown[]): Promise<Map<string, RequestingApp>> {
+  const distinct = [...new Set(clientIds.filter((clientId): clientId is string => typeof clientId === 'string'))];
   if (distinct.length === 0) return new Map();
   const records = await db.getAll(...distinct.map((clientId) => clientRef(db, clientId)));
   return new Map(records.map((record, at) => [distinct[at] as string, { id: record.id, name: clientNameOf(record), revoked: record.get('revokedAt') !== undefined }]));
+}
+
+/** The app that made this request, from requestingApps' answer; UNKNOWN_APP when it names none. */
+export function creatorAppOf(stored: DocumentSnapshot, apps: ReadonlyMap<string, RequestingApp>): RequestingApp {
+  return apps.get(stored.get('createdBy') as string) ?? UNKNOWN_APP;
 }
 
 /** The listed apps, with the caller's own entry marked. */

@@ -32,12 +32,12 @@ test('a send that fails once is retried after the base delay and recorded sent, 
       sentMessageGuid: messages.written[0]?.guid,
       attempts: [
         { n: 1, service: 'iMessage', method: 'chat', result: 'error', error: 'osascript exit 1 (-1728)' },
-        { n: 2, service: 'iMessage', method: 'chat', result: 'sent' },
+        { n: 2, service: 'iMessage', method: 'participant', result: 'sent' },
       ],
     });
     expect(sendArgs(messages)).toEqual([
       [request.text, jane.guid],
-      [request.text, jane.guid],
+      [request.text, JANE],
     ]);
 
     // And the second send waited at least the base delay after the first.
@@ -59,7 +59,7 @@ test('a phone number whose iMessage attempts fail is sent by SMS, as a participa
     const sent = await statusReaches(token, request.requestId, 'sent', ALL_ATTEMPTS_MS);
     expect(sendArgs(messages)).toEqual([
       [request.text, jane.guid],
-      [request.text, jane.guid],
+      [request.text, JANE],
       [request.text, JANE],
     ]);
     expect(messages.calls.map(sentAsSms)).toEqual([false, false, true]);
@@ -68,7 +68,7 @@ test('a phone number whose iMessage attempts fail is sent by SMS, as a participa
       sentMessageGuid: messages.written[0]?.guid,
       attempts: [
         { n: 1, service: 'iMessage', method: 'chat', result: 'error' },
-        { n: 2, service: 'iMessage', method: 'chat', result: 'error' },
+        { n: 2, service: 'iMessage', method: 'participant', result: 'error' },
         { n: 3, service: 'SMS', method: 'participant', result: 'sent' },
       ],
     });
@@ -92,7 +92,7 @@ test('a send that fails every attempt ends failed, exhausted, after exactly its 
     expect(failed).toMatchObject({ reason: 'attempts_exhausted', sentMessageGuid: null, nextAttemptAt: null });
     expect(failed.attempts.map(({ n, service, method, result }) => ({ n, service, method, result }))).toEqual([
       { n: 1, service: 'iMessage', method: 'chat', result: 'error' },
-      { n: 2, service: 'iMessage', method: 'chat', result: 'error' },
+      { n: 2, service: 'iMessage', method: 'participant', result: 'error' },
       { n: 3, service: 'SMS', method: 'participant', result: 'error' },
       { n: 4, service: 'SMS', method: 'ui', result: 'error' },
     ]);

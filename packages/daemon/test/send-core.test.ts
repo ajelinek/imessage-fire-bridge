@@ -66,6 +66,10 @@ test('a chat GUID goes to that chat, a handle with a one-to-one chat to that cha
     // A handle only in a group has no one-to-one chat.
     expect(resolveSendTarget(chatDb(), GROUP_MEMBER)).toEqual({ method: 'participant', target: GROUP_MEMBER });
     expect(resolveSendTarget(chatDb(), NO_CHAT)).toEqual({ method: 'participant', target: NO_CHAT });
+    // After a failed chat attempt a handle goes as a participant; a chat GUID has nothing else to try.
+    expect(resolveSendTarget(chatDb(), JANE, 'iMessage', 'chat')).toEqual({ method: 'participant', target: JANE });
+    expect(resolveSendTarget(chatDb(), SMS_ONLY, 'SMS', 'chat')).toEqual({ method: 'participant', target: SMS_ONLY, service: 'SMS' });
+    expect(resolveSendTarget(chatDb(), group.guid, 'iMessage', 'chat')).toEqual({ method: 'chat', target: group.guid });
   }));
 
 test('a send passes the text and target to osascript only as argv, and its failure quotes neither @TS103 @TS106', async () => {

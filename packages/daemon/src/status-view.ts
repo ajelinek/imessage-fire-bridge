@@ -4,21 +4,23 @@
 import type { BridgeApp } from './app.js';
 
 /** What needs the owner's attention, most blocking first. */
-export type AttentionSource = { id: 'permissionLost' } | { id: 'syncError' } | { id: 'failedSends' };
+export type AttentionSource = { id: 'permissionLost' } | { id: 'noFullDiskAccess' } | { id: 'syncError' } | { id: 'failedSends' };
 /** lastSyncAt is undefined before the first pass; paused is undefined when not known. */
 export type StatusView = { lastSyncAt: number | undefined; pending: number; scheduled: number; paused: boolean | undefined; attention: AttentionSource[] };
 export type StatusCore = Pick<
   BridgeApp,
   'status' | 'openSendRequests' | 'sendPause' | 'syncHealth' | 'failedSends' | 'permissions' | 'onStatus' | 'onOutboxChange' | 'onSyncHealth'
 >;
-type AttentionCore = Pick<StatusCore, 'syncHealth'> & { failedSends: Pick<StatusCore['failedSends'], 'active'>; permissions: Pick<StatusCore['permissions'], 'lost'> };
+type AttentionCore = Pick<StatusCore, 'syncHealth'> & { failedSends: Pick<StatusCore['failedSends'], 'active'>; permissions: Pick<StatusCore['permissions'], 'lost' | 'noFullDiskAccess'> };
 
 const PENDING_STATUSES: ReadonlySet<unknown> = new Set(['queued', 'retry_wait', 'claimed', 'sending']);
 
 export function attentionOf(core: AttentionCore): AttentionSource[] {
   const sources: AttentionSource[] = [];
   if (core.permissions.lost) sources.push({ id: 'permissionLost' });
-  if (core.syncHealth?.failing === true) sources.push({ id: 'syncError' });
+  // Off from the start, which "lost" never shows; it is then why sync fails, so the retrying line is left out.
+  else if (core.permissions.noFullDiskAccess) sources.push({ id: 'noFullDiskAccess' });
+  if (core.syncHealth?.failing === true && !core.permissions.noFullDiskAccess) sources.push({ id: 'syncError' });
   if (core.failedSends.active) sources.push({ id: 'failedSends' });
   return sources;
 }

@@ -11,7 +11,7 @@ import { ChatDb, type ChangePosition, type ChatDbAttachment, type ChatDbRow } fr
 import { ContactsBook } from './contacts.js';
 import { HistoryState, type CloudCopyView } from './history-state.js';
 import { ApiVersionMismatchError, isRefusal } from './link.js';
-import { failureLine, type Logger } from './logger.js';
+import { failureLine, messagesFailureCause, type Logger } from './logger.js';
 import { ChangeScan, type ChangeCall } from './sync-changes.js';
 import { SYNC_ERROR_AFTER_MS, SyncHealth, type SyncHealthView } from './sync-health.js';
 import { addCounts, countsLine, pushedLine, rowsOf, trimmedCounts, unsentCounts, wipedLine, withheldCounts, type RowRange, type SyncCounts } from './sync-log.js';
@@ -478,9 +478,7 @@ function callFailure(error: unknown, signal: AbortSignal): unknown {
 }
 
 // Privacy: bridge refusals name only a path, a status or API versions; any other error (node:sqlite's can quote row
-// data) only its class.
+// data) only its cause, as messagesFailureCause gives it.
 function syncFailureLine(error: unknown, action = 'message sync'): string {
-  if (isRefusal(error)) return failureLine(action, error);
-  const code = (error as { code?: unknown } | undefined)?.code;
-  return `${action} failed: ${error instanceof Error ? error.name : typeof error}${typeof code === 'string' ? ` (${code})` : ''}`;
+  return isRefusal(error) ? failureLine(action, error) : `${action} failed: ${messagesFailureCause(error)}`;
 }

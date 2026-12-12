@@ -3,7 +3,7 @@
 // or the Mac app may change a request. Refusals carry a fixed message that quotes no input. Nothing here logs.
 import { FieldValue, Timestamp, type DocumentSnapshot, type Transaction } from 'firebase-admin/firestore';
 import { normalizeRecipient, OPEN_STATUSES, textHash, type OpenStatus, type OutboxStatus, type Recipient } from './api-contract.js';
-import { requestingApps, type RequestingApp } from './connected-apps.js';
+import { creatorAppOf, requestingApps, type RequestingApp } from './connected-apps.js';
 import { db } from './firebase.js';
 import { isoOf } from './message-reads.js';
 import { settingsDocument } from './message-store.js';
@@ -191,9 +191,8 @@ function mayChange(stored: DocumentSnapshot, { clientId, macApp }: Requester): b
 
 // Creators' apps are read in one call; the raw client_id never leaves the bridge.
 async function pendingSendsOf(page: DocumentSnapshot[], requester: Requester): Promise<PendingSend[]> {
-  const creatorOf = (stored: DocumentSnapshot) => stored.get('createdBy') as string;
-  const apps = await requestingApps(db, page.map(creatorOf));
-  return page.map((stored) => pendingSendOf(stored, apps.get(creatorOf(stored)) as RequestingApp, mayChange(stored, requester)));
+  const apps = await requestingApps(db, page.map((stored) => stored.get('createdBy')));
+  return page.map((stored) => pendingSendOf(stored, creatorAppOf(stored, apps), mayChange(stored, requester)));
 }
 
 function pendingSendOf(stored: DocumentSnapshot, requestedBy: RequestingApp, changeable: boolean): PendingSend {
